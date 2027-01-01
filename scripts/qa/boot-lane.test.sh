@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A value from the machine must not stand in for the keys these tests set or unset.
+unset CLEFFY_QA_ANTHROPIC_API_KEY
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REAL_STRIPE="$(command -v stripe || true)"

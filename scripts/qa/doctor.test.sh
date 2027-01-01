@@ -28,6 +28,16 @@ grep -qx "FAIL stripe listener: no $tmp/lane/start.json" <<<"$out" || fail "miss
 grep -qx "FAIL webhook secret: no $tmp/lane/start.json" <<<"$out" || fail "missing FAIL webhook secret line when start.json is absent"
 grep -q placeholder <<<"$out" && fail "doctor.sh printed a setting's value"
 
+alias_probe() {
+    # shellcheck disable=SC2016
+    env -u ANTHROPIC_API_KEY -u CLEFFY_QA_ANTHROPIC_API_KEY "$@" bash -c \
+        'source "$1"; printf "%s %s\n" "${ANTHROPIC_API_KEY-unset}" "${CLEFFY_QA_ANTHROPIC_API_KEY-unset}"' \
+        _ "$(dirname "$DOCTOR")/lane-lib.sh"
+}
+[ "$(alias_probe CLEFFY_QA_ANTHROPIC_API_KEY=alias)" = "alias unset" ] || fail "lane-lib.sh did not copy CLEFFY_QA_ANTHROPIC_API_KEY"
+[ "$(alias_probe CLEFFY_QA_ANTHROPIC_API_KEY=alias ANTHROPIC_API_KEY=own)" = "own unset" ] || fail "lane-lib.sh replaced a set ANTHROPIC_API_KEY"
+[ "$(alias_probe)" = "unset unset" ] || fail "lane-lib.sh set ANTHROPIC_API_KEY from nothing"
+
 serve() {
     local port_file="$tmp/port.$RANDOM"
     node -e '

@@ -386,7 +386,11 @@ work still require the full contract. Notebook-only mode remains a separate assi
 
 `scripts/qa/required-settings.txt` lists the environment variables the lane
 passes to edge functions. `doctor.sh` reports the name of each missing variable
-and exits with a failure. Lanes that set `CLEFFY_QA_SETTINGS_DOC=docs/qa-lane.md`
+and exits with a failure.
+
+Claude cloud sessions do not pass `ANTHROPIC_API_KEY` to commands. There, save the
+key as `CLEFFY_QA_ANTHROPIC_API_KEY`; the lane scripts copy it to
+`ANTHROPIC_API_KEY`. A set `ANTHROPIC_API_KEY` wins. Lanes that set `CLEFFY_QA_SETTINGS_DOC=docs/qa-lane.md`
 read the same names from this block.
 
 ```qa-lane-settings
