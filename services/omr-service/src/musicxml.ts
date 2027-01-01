@@ -622,6 +622,12 @@ const childElements = (parent: Elem, name?: string): Elem[] => {
     return out;
 };
 
+/**
+ * By default xmldom also turns U+0085, U+2028 and U+2029 into newlines, which XML 1.0 does not, so a number
+ * padded with one looks valid. U+0085 becomes U+2028 because `trim` and `\s` do not count it as a space.
+ */
+export const normalizeLineEndings = (xml: string): string => xml.replace(/\r\n?/g, '\n').replace(/\u0085/g, '\u2028');
+
 const firstChild = (parent: Elem, name: string): Elem | null => childElements(parent, name)[0] ?? null;
 
 const childText = (parent: Elem, name: string): string | null => {
@@ -742,7 +748,7 @@ interface PartCandidate {
  * do not become the play-along timeline.
  */
 export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore => {
-    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    const doc = new DOMParser({ normalizeLineEndings }).parseFromString(xml, 'text/xml');
     const root = doc.documentElement;
     if (!root || root.nodeName !== 'score-partwise') {
         throw new JobError(ERROR_CODES.musicXmlParseFailed, `Unsupported root <${root?.nodeName ?? 'none'}>`);
@@ -994,7 +1000,7 @@ type RawEvent =
     | { k: 'dyn'; rel: number; staff: EventStaff; v: number }
     | { k: 'accentDyn'; rel: number; staff: EventStaff; toPiano: boolean }
     | { k: 'wedge'; rel: number; staff: EventStaff; dir: 'crescendo' | 'diminuendo' | 'stop'; num: number }
-    | { k: 'tempo'; rel: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
+    | { k: 'tempo'; rel: number; offsetTicks?: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
     | { k: 'gradual'; rel: number; kind: 'rit' | 'accel' | 'atempo' }
     /** `exact` is false when `num` or `den` is only the leading digits of a damaged field, such as `4?`. */
     | { k: 'time'; rel: number; num: number; den: number; exact: boolean }
@@ -1087,6 +1093,53 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
     return Math.round(parsed);
 };
 
+const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
+/** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
+const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
+
+/** Null unless the element holds only a safe integer written as `pattern` allows. */
+const exactInteger = (element: Elem, pattern: RegExp): number | null => {
+    const text = element.textContent ?? '';
+    if (childElements(element).length > 0 || !pattern.test(text) || NON_XML_SPACE_RE.test(text)) {
+        return null;
+    }
+    const value = Number(text);
+    return Number.isSafeInteger(value) ? value : null;
+};
+
+/** Null when damaged: `childInt` still reads `8?` as 8 for notes, but an offset must not rely on it. */
+const exactDivisions = (declarations: readonly Elem[]): number | null => {
+    const [declared, ...rivals] = declarations;
+    return declared && rivals.length === 0 ? exactInteger(declared, WHOLE_DECIMAL_RE) || null : null;
+};
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/offset/ */
+const directionTempoOffsetTicks = (direction: Elem, divisions: number | null): number | undefined => {
+    const [sound, ...otherSounds] = childElements(direction, 'sound');
+    const [offset, ...otherOffsets] = childElements(direction, 'offset');
+    if (!sound || !offset || otherSounds.length > 0 || otherOffsets.length > 0) {
+        return undefined;
+    }
+    if (
+        standaloneSoundTempo(sound) === null ||
+        // MusicXML does not define `time-only` on these two, so there it is damage.
+        [direction, offset].some((element) => element.hasAttribute('time-only')) ||
+        NON_XML_SPACE_RE.test(sound.getAttribute('tempo') ?? '') ||
+        offset.getAttribute('sound') !== 'yes'
+    ) {
+        return undefined;
+    }
+    const count = exactInteger(offset, SIGNED_INTEGER_RE);
+    if (count === null || divisions === null) {
+        return undefined;
+    }
+    // Reduced first: `count * TICKS_PER_QUARTER` can pass the safe integers when the result does not.
+    const shared = gcd(TICKS_PER_QUARTER, divisions);
+    const ticks = (count / (divisions / shared)) * (TICKS_PER_QUARTER / shared);
+    return count % (divisions / shared) === 0 && Number.isSafeInteger(ticks) ? ticks : undefined;
+};
+
 const readTime = (time: Elem, rel: number): TimeEvent | null => {
     const num = childInt(time, 'beats');
     const den = childInt(time, 'beat-type');
@@ -1132,6 +1185,7 @@ const declareMeters = (before: StaffMeters, times: readonly Elem[], rel: number)
 const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     const raws: RawMeasure[] = [];
     let divisions = 1;
+    let offsetDivisions: number | null = divisions;
     let currentSig = { num: 4, den: 4 };
     let meters: StaffMeters = { shared: null, own: new Map() };
     let runningNumber: number | null = null;
@@ -1163,6 +1217,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const declaredDivisions = childInt(child, 'divisions');
                     if (declaredDivisions && declaredDivisions > 0) {
                         divisions = declaredDivisions;
+                    }
+                    const declarations = childElements(child, 'divisions');
+                    if (declarations.length > 0) {
+                        offsetDivisions = exactDivisions(declarations);
                     }
                     const times = childElements(child, 'time');
                     const event = times[0] ? readTime(times[0], cursor) : null;
@@ -1214,7 +1272,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm !== null) {
-                        events.push({ k: 'tempo', rel: cursor, qbpm, src: tempoSrc });
+                        const offsetTicks = directionTempoOffsetTicks(child, offsetDivisions);
+                        events.push({ k: 'tempo', rel: cursor, offsetTicks, qbpm, src: tempoSrc });
                     }
 
                     const wordsForTempo = child.getElementsByTagName('words').item(0) as Elem | null;
@@ -2253,7 +2312,9 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     break;
                 }
                 case 'tempo': {
-                    tempoMarks.push({ rel: ev.rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
+                    const target = ev.rel + (ev.offsetTicks ?? 0);
+                    const rel = target >= 0 && target < place.dTicks ? target : ev.rel;
+                    tempoMarks.push({ rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
                     break;
                 }
                 case 'gradual': {
