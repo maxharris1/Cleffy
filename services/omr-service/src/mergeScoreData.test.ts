@@ -59,6 +59,7 @@ describe('mergeScoreDataParts', () => {
         expect(merged.totalTicks).toBe(3840);
         expect(merged.notes.map((n) => n.t)).toEqual([0, 1920]);
         expect(merged.measures.map((m) => m.n)).toEqual([1, 2]);
+        expect(merged.measures.map((m) => m.tick)).toEqual([0, 1920]);
         expect(merged.measures.map((m) => m.page)).toEqual([0, 2]);
         expect(merged.systems.map((s) => s.page)).toEqual([0, 2]);
         expect(merged.timeSignatures[0]).toEqual({ tick: 0, num: 4, den: 4 });
@@ -120,6 +121,8 @@ describe('mergeScoreDataParts', () => {
         expect(merged.warnings).toContain('merged_inherited_time_signature');
         expect(merged.measures.map((m) => m.page)).toEqual([0, 1, 2]);
         expect(merged.notes.map((n) => n.p)).toEqual([60, 61, 62]);
+        expect(merged.notes.map((n) => n.t)).toEqual([0, 1920, 3840]);
+        expect(merged.totalTicks).toBe(5760);
         expect(merged.timeSignatures.some((s) => s.num === 3 && s.den === 4)).toBe(true);
     });
 
@@ -152,6 +155,89 @@ describe('mergeScoreDataParts', () => {
             [2, 2],
             [-1, -1],
         ]);
+        expect(merged.measures.map((m) => m.tick)).toEqual([0, 1920, 2400, 2880]);
+    });
+
+    it('removes no time when the shared sheet has a system but no measures', () => {
+        const later = basePart({
+            totalTicks: 3840,
+            notes: [
+                { t: 240, d: 480, p: 62, h: 0 },
+                { t: 1920, d: 480, p: 64, h: 0 },
+            ],
+            systems: [
+                { page: 0, y0: 0.1, y1: 0.3 },
+                { page: 1, y0: 0.1, y1: 0.3 },
+            ],
+            measures: [
+                { n: 1, tick: 0, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 0.5 },
+                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0.5, x1: 1 },
+            ],
+        });
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
+        ]);
+        expect(merged.notes.map((n) => n.t)).toEqual([0, 2160, 3840]);
+        expect(merged.measures.map((m) => m.tick)).toEqual([0, 1920, 3840]);
+        expect(merged.totalTicks).toBe(5760);
+    });
+});
+
+describe('mergeScoreDataParts with a shared middle sheet', () => {
+    const twoSheets = (attack: number, overrides: Partial<ScoreData> = {}): ScoreData =>
+        basePart({
+            totalTicks: 3840,
+            notes: [
+                { t: 0, d: 480, p: 60, h: 0 },
+                { t: 1920 + attack, d: 480, p: 62, h: 0 },
+            ],
+            measures: [
+                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
+                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
+            ],
+            systems: [
+                { page: 0, y0: 0.1, y1: 0.3 },
+                { page: 1, y0: 0.1, y1: 0.3 },
+            ],
+            ...overrides,
+        });
+    const mergeWith = (later: ScoreData): ScoreData =>
+        mergeScoreDataParts([
+            { pages: 'shard', score: twoSheets(0), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
+        ]);
+
+    it.each([0, 240, 960])('keeps a first attack %i ticks into the first kept bar', (attack) => {
+        const merged = mergeWith(twoSheets(attack));
+        expect(merged.measures.map((m) => m.tick)).toEqual([0, 1920, 3840]);
+        expect(merged.totalTicks).toBe(5760);
+        expect(merged.notes.map((n) => n.t)).toEqual([0, 1920, 3840 + attack]);
+    });
+
+    it('moves meter, key and clef changes with the first kept bar', () => {
+        const merged = mergeWith(
+            twoSheets(0, {
+                timeSignatures: [
+                    { tick: 0, num: 4, den: 4 },
+                    { tick: 1920, num: 2, den: 2 },
+                ],
+                keySignatures: [
+                    { tick: 0, fifths: 0 },
+                    { tick: 1920, fifths: 2 },
+                ],
+                clefs: [
+                    { tick: 0, staff: 0, sign: 'G', line: 2 },
+                    { tick: 1920, staff: 0, sign: 'F', line: 4 },
+                ],
+            }),
+        );
+        expect(merged.timeSignatures).toEqual([
+            { tick: 0, num: 4, den: 4 },
+            { tick: 3840, num: 2, den: 2 },
+        ]);
+        expect(merged.keySignatures).toEqual([{ tick: 3840, fifths: 2 }]);
+        expect(merged.clefs).toEqual([{ tick: 3840, staff: 0, sign: 'F', line: 4 }]);
     });
 });
 
@@ -180,5 +266,41 @@ describe('seamIsUnsafe', () => {
         ]);
         expect(result.unsafe).toBe(true);
         expect(result.reasons.some((r) => r.startsWith('meter_seam'))).toBe(true);
+    });
+
+    const onPages = (...pages: number[]): ScoreData =>
+        basePart({
+            totalTicks: pages.length * 1920,
+            measures: pages.map((page, i) => ({
+                n: i + 1,
+                tick: i * 1920,
+                dTicks: 1920,
+                page,
+                sys: page,
+                x0: 0,
+                x1: 1,
+            })),
+            systems: [0, 1].map((page) => ({ page, y0: 0.1, y1: 0.3 })),
+        });
+    const sharedSheetReasons = (later: ScoreData, from: number): string[] =>
+        seamIsUnsafe([
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from, to: from + 1 } },
+        ]).reasons;
+
+    it.each([
+        ['after another sheet', onPages(0, 1, 0, 1)],
+        ['after a bar with no page position', onPages(0, -1, 0, -1)],
+    ])('flags a shared sheet that returns %s', (_name, later) => {
+        expect(sharedSheetReasons(later, 2)).toEqual(['overlap_revisited sheet=2']);
+    });
+
+    it.each([
+        ['a linear range', onPages(0, 0, 1, 1), 2],
+        ['a repeat inside the shared sheet', onPages(0, 0, 0, 0, 1), 2],
+        ['a repeat after the shared sheet', onPages(0, 1, 1), 2],
+        ['a repeat in a range that shares no sheet', onPages(0, 1, 0, 1), 3],
+    ])('accepts %s', (_name, later, from) => {
+        expect(sharedSheetReasons(later, from)).toEqual([]);
     });
 });

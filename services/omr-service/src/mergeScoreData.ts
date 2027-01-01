@@ -189,6 +189,18 @@ export const splitSheetRanges = (pageCount: number, n: number): Array<{ from: nu
     return ranges;
 };
 
+/**
+ * True when a repeat brings the part back to its first sheet after playing
+ * music from another one. The earlier part holds only the first visit, so
+ * dropping the shared sheet would lose the return as well.
+ */
+const returnsToSharedSheet = (part: ScoreDataPart): boolean => {
+    const shared = part.sheets.from - 1;
+    const pages = withPdfPages(part).measures.map((m) => m.page);
+    const left = pages.findIndex((page, i) => page !== shared && pages[i - 1] === shared);
+    return left >= 0 && pages.includes(shared, left);
+};
+
 /** Whether parallel merge should fall back to a full serial Audiveris run. */
 export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons: string[] } => {
     const reasons: string[] = [];
@@ -206,6 +218,9 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
             if (later.score.timeSignatures.some((s) => s.tick === 0)) {
                 reasons.push(`meter_seam ${earlierSig.num}/${earlierSig.den} vs ${laterSig.num}/${laterSig.den}`);
             }
+        }
+        if (earlier.sheets.to >= later.sheets.from && returnsToSharedSheet(later)) {
+            reasons.push(`overlap_revisited sheet=${later.sheets.from}`);
         }
     }
     return { unsafe: reasons.length > 0, reasons };
@@ -233,29 +248,31 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
     const timeSignatures = score.timeSignatures.filter((s) => !inDropped(s.tick));
     const keySignatures = (score.keySignatures ?? []).filter((s) => !inDropped(s.tick));
     const clefs = (score.clefs ?? []).filter((s) => !inDropped(s.tick));
-    const minTick = Math.min(...measures.map((m) => m.tick), ...(notes.length > 0 ? notes.map((n) => n.t) : [0]), 0);
-    const shift = minTick > 0 ? minTick : 0;
+    const withoutDroppedTime = (t: number) =>
+        droppedRanges.reduce((tick, r) => (r.end <= t ? tick - (r.end - r.start) : tick), t);
 
     const rebasedMeasures = measures.map((m) => ({
         ...m,
-        tick: m.tick - shift,
+        tick: withoutDroppedTime(m.tick),
         sys: retainedIndex[m.sys] ?? -1,
     }));
     const totalTicks =
         rebasedMeasures.length > 0
             ? Math.max(...rebasedMeasures.map((m) => m.tick + m.dTicks))
-            : Math.max(1, score.totalTicks - shift);
+            : withoutDroppedTime(score.totalTicks);
 
     return {
         ...score,
         measures: rebasedMeasures,
         systems,
-        notes: notes.map((n) => ({ ...n, t: n.t - shift })),
-        timeSignatures: timeSignatures.map((s) => ({ ...s, tick: s.tick - shift })),
+        notes: notes.map((n) => ({ ...n, t: withoutDroppedTime(n.t) })),
+        timeSignatures: timeSignatures.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
         ...(keySignatures.length > 0
-            ? { keySignatures: keySignatures.map((s) => ({ ...s, tick: s.tick - shift })) }
+            ? { keySignatures: keySignatures.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
             : { keySignatures: undefined }),
-        ...(clefs.length > 0 ? { clefs: clefs.map((s) => ({ ...s, tick: s.tick - shift })) } : { clefs: undefined }),
+        ...(clefs.length > 0
+            ? { clefs: clefs.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
+            : { clefs: undefined }),
         totalTicks,
     };
 };
