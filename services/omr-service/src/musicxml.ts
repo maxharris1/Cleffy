@@ -1013,8 +1013,8 @@ export interface MeasureRepeatMarks {
     repeatForward: boolean;
     /** `:|` */
     repeatBackward: boolean;
-    /** <repeat times>, i.e. total passes; 2 unless stated. */
-    repeatTimes: number;
+    /** <repeat times>, i.e. total passes; 2 unless stated, null when stated but unsupported. */
+    repeatTimes: number | null;
     /** Volta passes this bar belongs to, e.g. [1] or [1,3]; null when not in one. */
     endingStart: number[] | null;
     /** A volta bracket closes here. */
@@ -1027,6 +1027,16 @@ const NO_REPEAT_MARKS: MeasureRepeatMarks = {
     repeatTimes: 2,
     endingStart: null,
     endingStop: false,
+};
+
+export const isSupportedRepeatTimes = (times: number | null): times is number =>
+    times !== null && Number.isInteger(times) && times >= 2 && times <= 16;
+
+const REPEAT_TIMES_RE = /^\s*\+?\d+\s*$/;
+
+const parseRepeatTimes = (text: string): number | null => {
+    const times = REPEAT_TIMES_RE.test(text) ? Number(text) : null;
+    return isSupportedRepeatTimes(times) ? times : null;
 };
 
 /**
@@ -1314,9 +1324,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                             repeat.repeatForward = true;
                         } else if (direction === 'backward') {
                             repeat.repeatBackward = true;
-                            const times = Number.parseInt(repeatEl.getAttribute('times') ?? '', 10);
-                            if (Number.isFinite(times) && times >= 2 && times <= 16) {
-                                repeat.repeatTimes = times;
+                            if (repeatEl.hasAttribute('times') && repeat.repeatTimes !== null) {
+                                repeat.repeatTimes = parseRepeatTimes(repeatEl.getAttribute('times') ?? '');
                             }
                         }
                     }
