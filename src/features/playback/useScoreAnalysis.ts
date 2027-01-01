@@ -172,6 +172,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 return;
             }
 
+            const submissionAtScoreRead = visit.submission;
+            // The score row can be later than the status read before it, so its own version counts too.
+            const recordVersion = ({ status: rowStatus, serverUpdatedAt }: CachedScoreAnalysis) => {
+                if (serverUpdatedAt && outranksGenerate(visit, rowStatus, serverUpdatedAt) && submissionAtScoreRead) {
+                    submissionAtScoreRead.superseded = true;
+                }
+            };
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
             const supersedeIfNew = (known: CachedScoreAnalysis | null, delivered: CachedScoreAnalysis) => {
                 if (isFirstRow && submissionAtRead && isNewScore(known, delivered, submissionAtRead)) {
@@ -179,11 +186,15 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 }
             };
             if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
+                recordVersion(cached);
                 supersedeIfNew(visit.shownCopy, cached);
                 show(cached, cached.score);
                 return;
             }
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
+            if (full) {
+                recordVersion(full);
+            }
             if (full?.status === 'ready' && full.score) {
                 supersedeIfNew(visit.shownCopy ?? cached, full);
                 show(full, full.score);

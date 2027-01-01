@@ -654,6 +654,144 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state).toEqual(backlogFull);
     });
 
+    describe('when the score row is later than the status read before it', () => {
+        const statusRow = readyRow();
+        const scoreRow: Row = { ...statusRow, updated_at: laterThan(statusRow) };
+        const repeats: [string, () => Promise<void>][] = [
+            [
+                'failed poll',
+                async () => {
+                    fake.fail = true;
+                    await poll();
+                },
+            ],
+            ['poll', poll],
+        ];
+        /** Opens on `statusRow`, with the full read held until the returned release. */
+        const openHoldingScore = async () => {
+            fake.row = statusRow;
+            const releaseFull = hold<Row>('full');
+            const { result } = renderAnalysis();
+            await settle();
+            fake.row = scoreRow;
+            return { result, releaseFull };
+        };
+        const clickGenerate = (result: Rendered['result']) => {
+            const release = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            expect(result.current.state).toEqual({ kind: 'pending' });
+            return release;
+        };
+
+        it.each(repeats)('shows backlog_full when a %s repeats the score on screen', async (_name, repeat) => {
+            const { result, releaseFull } = await openHoldingScore();
+            await releaseFull(scoreRow);
+            expect(result.current.state.kind).toBe('ready');
+            const release = clickGenerate(result);
+            await repeat();
+            expect(result.current.state.kind).toBe('ready');
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        });
+
+        it('shows backlog_full when a late broadcast repeats the score on screen', async () => {
+            const { result, releaseFull } = await openHoldingScore();
+            await releaseFull(scoreRow);
+            const release = clickGenerate(result);
+            const updated_at = String(scoreRow?.updated_at);
+            act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at })));
+            await settle();
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        });
+
+        it.each(repeats)(
+            'shows backlog_full when a %s repeats a score opened from the cache',
+            async (_name, repeat) => {
+                await cacheScore({ fetchedAt: laterThan(scoreRow), serverUpdatedAt: String(scoreRow?.updated_at) });
+                fake.row = statusRow;
+                const { result } = renderAnalysis();
+                await settle();
+                expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+                fake.row = scoreRow;
+                const release = clickGenerate(result);
+                await repeat();
+
+                await release(refused('backlog_full'));
+                expect(result.current.state).toEqual(backlogFull);
+            },
+        );
+
+        it('shows backlog_full when a poll repeats a failure the full read had found', async () => {
+            const { result, releaseFull } = await openHoldingScore();
+            const failedRow: Row = { ...scoreRow, status: 'failed', error: 'internal', score: null };
+            await releaseFull(failedRow);
+            expect(result.current.state).toEqual({ kind: 'failed', code: 'internal' });
+            const release = clickGenerate(result);
+            fake.row = failedRow;
+            await poll();
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        });
+
+        it('shows backlog_full when the score was requested before the click and then repeated', async () => {
+            const { result, releaseFull } = await openHoldingScore();
+            const release = clickGenerate(result);
+            await releaseFull(scoreRow);
+            fake.fail = true;
+            act(() => result.current.refresh());
+            await settle();
+            expect(result.current.state.kind).toBe('ready');
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        });
+
+        it.each<[string, Partial<CachedScoreAnalysis>]>([
+            ['tempo', { bpmDefault: 80 }],
+            ['server time only', {}],
+        ])('keeps a score with a newer %s that a failed poll put on screen', async (_name, newer) => {
+            const { result, releaseFull } = await openHoldingScore();
+            await releaseFull(scoreRow);
+            const release = clickGenerate(result);
+            await cacheScore({ fetchedAt: now(), serverUpdatedAt: laterThan(scoreRow, 1), ...newer });
+            fake.fail = true;
+            await poll();
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96, ...newer });
+        });
+
+        it('keeps a later score that a poll after the click found behind an unchanged status', async () => {
+            const { result, release } = await generateFrom(statusRow);
+            // Drop the first copy, so the poll reads the full row again.
+            await getDb().scoreCache.clear();
+            const releaseFull = hold<Row>('full');
+            await poll();
+            await releaseFull({ ...scoreRow, bpm_default: 80 });
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 80 });
+        });
+
+        it('keeps a later score requested after the click, even when its broadcast follows', async () => {
+            const releaseStatus = hold<Row>('status');
+            const { result } = renderAnalysis();
+            const release = clickGenerate(result);
+            fake.row = scoreRow;
+            await releaseStatus(statusRow);
+            const updated_at = String(scoreRow?.updated_at);
+            act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at })));
+            await settle();
+
+            await release(refused('backlog_full'));
+            expect(result.current.state.kind).toBe('ready');
+        });
+    });
+
     it('shows backlog_full on a second click when a poll re-reads the score a failed poll had shown', async () => {
         const row = readyRow();
         await cacheScore({ bpmDefault: 80, serverUpdatedAt: yesterday });
