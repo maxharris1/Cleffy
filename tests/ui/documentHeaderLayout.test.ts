@@ -51,7 +51,7 @@ describe.skipIf(!CHROMIUM || !CSS)('DocumentHeader touch targets', () => {
     beforeAll(async () => {
         browser = await chromium.launch({ executablePath: CHROMIUM });
         dir = mkdtempSync(join(tmpdir(), 'cleffy-document-header-'));
-    });
+    }, 60_000);
 
     afterAll(async () => {
         await browser?.close();
