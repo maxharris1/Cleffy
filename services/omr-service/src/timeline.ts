@@ -81,12 +81,10 @@ export const resolveTempos = (
     const out: ScoreTempo[] = [];
     const push = (tick: number, bpm: number, src?: ScoreTempo['src']): void => {
         const rounded = Math.round(Math.min(400, Math.max(10, bpm)));
-        const last = out[out.length - 1];
-        if (last && last.tick === tick) {
-            last.bpm = rounded;
-            return;
+        if (out.at(-1)?.tick === tick) {
+            out.pop();
         }
-        if (last && last.bpm === rounded) {
+        if (out.at(-1)?.bpm === rounded) {
             return;
         }
         out.push({ tick, bpm: rounded, ...(src ? { src } : {}) });
@@ -108,7 +106,7 @@ export const resolveTempos = (
             continue;
         }
         if (mark.kind === 'atempo') {
-            if (steady !== null) {
+            if (steady !== null && current !== steady) {
                 push(mark.tick, steady, 'ramp');
                 current = steady;
             }

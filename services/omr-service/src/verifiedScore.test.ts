@@ -815,6 +815,129 @@ describe('buildVerifiedScoreData', () => {
         expect(standalone).toEqual(directed);
     });
 
+    describe('tempo marks that cancel out on one beat', () => {
+        const BAR_TICKS = 4 * TICKS_PER_QUARTER;
+        const directed = (...rates: number[]): string => rates.map((rate) => soundMark(rate, 'direction')).join('');
+        const FORWARD = '<barline location="left"><repeat direction="forward"/></barline>';
+        const BACKWARD = '<barline location="right"><repeat direction="backward"/></barline>';
+
+        const quarterBars = (count: number, marksAt: (q: number) => string, repeated = false): string =>
+            singlePart(
+                Array.from({ length: count }, (_, bar) => {
+                    const beats = [0, 1, 2, 3].map((beat) => marksAt(bar * 4 + beat) + quarter('C', 4)).join('');
+                    const attributes = `<attributes><divisions>4</divisions>${timeSignature('4')}</attributes>`;
+                    return `<measure number="${bar + 1}">${bar === 0 ? attributes : ''}${repeated && bar === 0 ? FORWARD : ''}${beats}${repeated && bar === count - 1 ? BACKWARD : ''}</measure>`;
+                }).join(''),
+            );
+
+        const importBoth = (xml: string) => {
+            const score = buildVerifiedScoreData({ format: 'musicxml', xml });
+            expect(buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) })).toEqual(score);
+            expect(scoreDataSchema.safeParse(score).success).toBe(true);
+            return score;
+        };
+
+        const secondsAt = (tempos: ReadonlyArray<{ tick: number; bpm: number }> | undefined, tick: number): number =>
+            (tempos ?? []).reduce((seconds, tempo, i, all) => {
+                const end = Math.min(tick, all[i + 1]?.tick ?? tick);
+                return seconds + (Math.max(0, end - tempo.tick) * 60) / (tempo.bpm * TICKS_PER_QUARTER);
+            }, 0);
+        const secondsOf = (rates: readonly number[]): number => rates.reduce((seconds, bpm) => seconds + 60 / bpm, 0);
+
+        const THREE_RATES = Array.from({ length: 512 }, (_, q) => 82 + (q % 3));
+        const FOUR_RATES = Array.from({ length: 256 }, (_, q) => 82 + (q % 4));
+        const changing =
+            (rates: readonly number[], ...last: number[]) =>
+            (q: number): string =>
+                q < rates.length ? directed(rates[q]!) : q === rates.length ? directed(...last) : '';
+
+        it('keeps one rate through a single bar', () => {
+            const score = importBoth(quarterBars(1, changing([82], 131, 82)));
+
+            expect(score.tempos).toEqual([{ tick: 0, bpm: 82, src: 'sound' }]);
+            expect(score.defaultBpm).toBe(82);
+            expect(secondsAt(score.tempos, score.totalTicks)).toBeCloseTo((4 * 60) / 82, 9);
+        });
+
+        it('admits 512 changes followed by a cancelled pair', () => {
+            const score = importBoth(quarterBars(129, changing(THREE_RATES, 131, 83)));
+
+            expect(score.tempos).toEqual(
+                THREE_RATES.map((bpm, q) => ({ tick: q * TICKS_PER_QUARTER, bpm, src: 'sound' })),
+            );
+            expect(score.defaultBpm).toBe(82);
+            expect(score.totalTicks).toBe(129 * BAR_TICKS);
+            expect(secondsAt(score.tempos, 128 * BAR_TICKS)).toBeCloseTo(secondsOf(THREE_RATES), 9);
+            expect(secondsAt(score.tempos, score.totalTicks)).toBeCloseTo(secondsOf(THREE_RATES) + (4 * 60) / 83, 9);
+        });
+
+        it('admits 256 changes and a cancelled pair in each pass of a repeat', () => {
+            const score = importBoth(quarterBars(65, changing(FOUR_RATES, 131, 85), true));
+            const passTicks = 65 * BAR_TICKS;
+            const untilPair = secondsOf(FOUR_RATES);
+            const pass = untilPair + (4 * 60) / 85;
+
+            expect(score.warnings).toContain('repeats_unrolled');
+            expect(score.totalTicks).toBe(2 * passTicks);
+            expect(score.tempos).toHaveLength(512);
+            expect(score.tempos).toEqual(
+                [0, passTicks].flatMap((start) =>
+                    FOUR_RATES.map((bpm, q) => ({ tick: start + q * TICKS_PER_QUARTER, bpm, src: 'sound' })),
+                ),
+            );
+            expect(secondsAt(score.tempos, 64 * BAR_TICKS)).toBeCloseTo(untilPair, 9);
+            expect(secondsAt(score.tempos, passTicks)).toBeCloseTo(pass, 9);
+            expect(secondsAt(score.tempos, passTicks + 64 * BAR_TICKS)).toBeCloseTo(pass + untilPair, 9);
+            expect(secondsAt(score.tempos, score.totalTicks)).toBeCloseTo(2 * pass, 9);
+        });
+
+        it.each<[string, string]>([
+            ['513 changes', quarterBars(129, changing(THREE_RATES, 131))],
+            ['513 changes, the last replacing another on its beat', quarterBars(129, changing(THREE_RATES, 131, 84))],
+            ['257 changes in each pass of a repeat', quarterBars(65, changing(FOUR_RATES, 131), true)],
+        ])('still rejects %s', (_name, xml) => {
+            const inputs: VerifiedScoreInput[] = [
+                { format: 'musicxml', xml },
+                { format: 'mxl', bytes: mxlOf(xml) },
+            ];
+            for (const input of inputs) {
+                expect(() => buildVerifiedScoreData(input)).toThrow(
+                    expect.objectContaining({ code: ERROR_CODES.internal }),
+                );
+            }
+        });
+
+        it.each<[string, string, boolean]>([
+            ['a printed number', directed(80), false],
+            ['only a word', '', true],
+        ])('leaves everything else in the score alone when its opening tempo is %s', (_name, printed, inferred) => {
+            const text = (content: string): string =>
+                `<direction><direction-type>${content}</direction-type></direction>`;
+            const held = quarter('E', 4).replace(
+                '</note>',
+                '<notations><fermata/><articulations><staccato/></articulations></notations></note>',
+            );
+            const withPair = (pair: string): string => {
+                const bars = [
+                    `<attributes><divisions>4</divisions>${timeSignature('4')}</attributes>${FORWARD}${text('<words>Allegro</words>')}${printed}${text('<dynamics><p/></dynamics>')}${quarter('C', 4)}${pair}${quarter('D', 4)}${held}${quarter('F', 4)}`,
+                    text('<words>rit.</words>') + quarter('G', 4).repeat(4),
+                    text('<words>a tempo</words>') + quarter('A', 4).repeat(4) + BACKWARD,
+                ];
+                return singlePart(bars.map((content, i) => `<measure number="${i + 1}">${content}</measure>`).join(''));
+            };
+            const without = importBoth(withPair(''));
+            const withCancelled = importBoth(
+                withPair(printed ? directed(131, 80) : text('<words>Adagio</words>') + text('<words>Allegro</words>')),
+            );
+
+            expect(without.warnings).toContain('repeats_unrolled');
+            expect(without.warnings.includes('tempo_inferred')).toBe(inferred);
+            expect(without.holds).toHaveLength(2);
+            expect(without.tempos?.some((tempo) => tempo.src === 'ramp')).toBe(true);
+            expect(withCancelled).toEqual(without);
+        });
+    });
+
     it.each<[string, string]>([
         ['an offset child', '<sound tempo="90"><offset>2</offset></sound>'],
         ['a time-only restriction', '<sound tempo="90" time-only="2"/>'],
