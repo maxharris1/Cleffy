@@ -88,6 +88,7 @@ export interface PlayheadDeps {
 const FOLLOW_TOP_FRAC = 0.05;
 const FOLLOW_BOTTOM_FRAC = 0.85;
 /** Where the system lands after a follow scroll. */
+const FOLLOW_ANCHOR_X = 0.35;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
 
@@ -106,7 +107,12 @@ export class PlayheadController {
     private lastLayout: DocumentLayout | null = null;
     private forceFollow = false;
 
-    private anim: { from: { x: number; y: number }; to: { x: number; y: number }; startedAt: number } | null = null;
+    private anim: {
+        from: { x: number; y: number };
+        to: { x: number; y: number };
+        startedAt: number;
+        resuming: boolean;
+    } | null = null;
 
     private unsubscribeStore: () => void;
 
@@ -120,8 +126,9 @@ export class PlayheadController {
         // "Resume follow" is just a store write (the transport needs no handle
         // on this controller): suspended → on glides back to the playhead.
         this.unsubscribeStore = useViewerStore.subscribe((state, prev) => {
-            if (state.followMode === 'on' && prev.followMode !== 'on') {
-                this.forceFollow = true;
+            if (state.followMode !== prev.followMode) {
+                this.forceFollow = state.followMode === 'on';
+                this.anim = null;
             }
             if (
                 state.followMode !== prev.followMode ||
@@ -192,11 +199,12 @@ export class PlayheadController {
         const tick = engine ? engine.getPositionTicks() : 0;
         const renderScale = this.deps.getRenderScale();
         const layoutNow = this.deps.getLayout();
+        const tickMoved = tick !== this.lastTick;
         // Page geometry is part of the frame's identity: a paused transport
         // holds one tick forever, so without this the overlays would stay
         // wherever (or hidden) they were when the pages first measured.
         if (
-            tick === this.lastTick &&
+            !tickMoved &&
             renderScale === this.lastRenderScale &&
             score === this.lastScore &&
             layoutNow === this.lastLayout &&
@@ -212,15 +220,15 @@ export class PlayheadController {
         const rect = playheadRect(score, tick);
         const measureIndex = rect ? rect.measureIndex : measureIndexAtTick(score.measures, tick);
         const measureChanged = measureIndex !== this.lastMeasureIndex;
-        if (measureChanged || this.forceFollow) {
-            const store = useViewerStore.getState();
-            store.setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
-            if (rect && store.followMode === 'on') {
-                this.followTo(rect, measureChanged, renderScale);
-            }
+        const followSystem = measureChanged || this.forceFollow;
+        if (followSystem) {
+            useViewerStore.getState().setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             this.lastMeasureIndex = measureIndex;
-            this.forceFollow = false;
         }
+        if (rect && (followSystem || tickMoved) && useViewerStore.getState().followMode === 'on') {
+            this.followTo(rect, measureChanged, renderScale);
+        }
+        this.forceFollow = false;
 
         if (!rect) {
             lineEl.style.display = 'none';
@@ -233,7 +241,6 @@ export class PlayheadController {
             // Pages have not been measured yet (the controller can outrun the
             // PDF's first layout pass). Drop the memo so the next frame retries
             // instead of latching "hidden" until the tick moves.
-            this.lastTick = -1;
             this.lastLayout = null;
             lineEl.style.display = 'none';
             highlightEl.style.display = 'none';
@@ -253,7 +260,6 @@ export class PlayheadController {
         highlightEl.style.height = `${height}px`;
     }
 
-    /** Bring the playhead's system near the top of the viewport, jumping if a new measure would start out of sight. */
     private followTo(rect: PlayheadRect, measureChanged: boolean, renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
@@ -276,20 +282,39 @@ export class PlayheadController {
         const bandHeight = Math.max(1, height - bandTop - Math.max(0, obscured.bottom));
 
         const line = lineOnScreen(view, pageLayout, rect);
+        const halfWidth = (LINE_HALF_WIDTH_PX * view.scale) / renderScale;
+        const inViewX = (x: number, margin = halfWidth) => x >= margin && x <= width - margin;
+        const comfort = Math.max(halfWidth, width * 0.05);
+        const anchorY = (bandTop + bandHeight * FOLLOW_ANCHOR_Y) / height;
+        const targetAt = (x: number) =>
+            clampScroll(
+                scrollForPagePoint(view, pageLayout, x, rect.y0, width, height, FOLLOW_ANCHOR_X, anchorY),
+                layout,
+                width,
+                height,
+                obscured,
+            );
+
+        if (!measureChanged && !this.forceFollow) {
+            const visible = inViewX(line.x);
+            const afterX = this.anim ? line.x + view.scrollX - this.anim.to.x : line.x;
+            // Re-follow can start far off screen. Keep its destination while it still shows both edges.
+            if (this.anim?.resuming && inViewX(afterX)) {
+                return;
+            }
+            if (!visible || !inViewX(afterX, comfort)) {
+                this.keepLineInViewX(view, targetAt(rect.x).scrollX, visible);
+            }
+            return;
+        }
+
         const fits =
             line.top >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
             line.bottom <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
-            line.x >= width * 0.05 &&
-            line.x <= width * 0.95;
+            inViewX(line.x, comfort);
         const showsLine = (at: ViewState): boolean => {
             const { top, bottom, x } = lineOnScreen(at, pageLayout, rect);
-            const halfWidth = (LINE_HALF_WIDTH_PX * at.scale) / renderScale;
-            return (
-                top >= bandTop &&
-                bottom <= height - Math.max(0, obscured.bottom) &&
-                x >= halfWidth &&
-                x <= width - halfWidth
-            );
+            return top >= bandTop && bottom <= height - Math.max(0, obscured.bottom) && inViewX(x);
         };
         // A glide still heading for the last measure can carry this one out of sight.
         const viewAfterGlide = this.anim
@@ -299,23 +324,41 @@ export class PlayheadController {
             return;
         }
 
-        const anchorY = (bandTop + bandHeight * FOLLOW_ANCHOR_Y) / height;
-        const target = clampScroll(
-            scrollForPagePoint(view, pageLayout, rect.x0, rect.y0, width, height, 0.35, anchorY),
-            layout,
-            width,
-            height,
-            obscured,
-        );
+        const barline = targetAt(rect.x0);
+        const target = inViewX(lineOnScreen(barline, pageLayout, rect).x) ? barline : targetAt(rect.x);
         if (prefersReducedMotion() || (measureChanged && !showsLine(view) && showsLine(target))) {
             this.anim = null;
-            store.setView({ scale: view.scale, scrollX: target.scrollX, scrollY: target.scrollY });
+            store.setView(target);
             return;
         }
+        this.glideTo(view, target.scrollX, target.scrollY, this.forceFollow && !inViewX(line.x));
+    }
+
+    private keepLineInViewX(view: ViewState, scrollX: number, visible: boolean): void {
+        if (visible && !prefersReducedMotion()) {
+            if (scrollX !== (this.anim?.to.x ?? view.scrollX)) {
+                this.glideTo(view, scrollX, this.anim?.to.y ?? view.scrollY);
+            }
+            return;
+        }
+        if (this.anim && this.anim.to.y !== view.scrollY) {
+            this.anim.resuming = false;
+            this.anim.from.x = scrollX;
+            this.anim.to.x = scrollX;
+            return;
+        }
+        this.anim = null;
+        if (scrollX !== view.scrollX) {
+            useViewerStore.getState().setView({ ...view, scrollX });
+        }
+    }
+
+    private glideTo(view: ViewState, x: number, y: number, resuming = false): void {
         this.anim = {
             from: { x: view.scrollX, y: view.scrollY },
-            to: { x: target.scrollX, y: target.scrollY },
+            to: { x, y },
             startedAt: performance.now(),
+            resuming,
         };
     }
 
@@ -365,10 +408,6 @@ export class PlayheadController {
         if (Math.abs(target.scrollX - anim.to.x) < 0.5 && Math.abs(target.scrollY - anim.to.y) < 0.5) {
             return;
         }
-        this.anim = {
-            from: { x: view.scrollX, y: view.scrollY },
-            to: { x: target.scrollX, y: target.scrollY },
-            startedAt: performance.now(),
-        };
+        this.glideTo(view, target.scrollX, target.scrollY, anim.resuming);
     }
 }
