@@ -1,5 +1,5 @@
 import { RenderingCancelledException, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 
 import { measureIndexAtPagePoint, measureStartTick } from '@/features/playback/scoreTime';
 import type { StudioSnapshot } from '@/features/playback/studio/timeline';
@@ -23,14 +23,22 @@ export interface ScoreStripProps {
 
 type System = ScoreData['systems'][number];
 
-interface Raster {
+interface PageView {
     readonly doc: PDFDocumentProxy;
     readonly pageIndex: number;
+    readonly pxPerBase: number;
+}
+
+interface Raster {
+    readonly view: PageView;
+    readonly buffer: HTMLCanvasElement;
+    readonly speculative: boolean;
     readonly failed: boolean;
 }
 
 const SYSTEM_PAD = 0.025;
 const MAX_DPR = 2;
+const MAX_PREPARED_PIXELS = 3_145_728;
 const TOP_OF_FIRST_PAGE: System = { page: 0, y0: 0, y1: 0.38 };
 
 const tallestSystemOnPage = (systems: readonly System[], pageIndex: number) =>
@@ -63,12 +71,68 @@ const freeCanvas = (canvas: HTMLCanvasElement) => {
     canvas.height = 0;
 };
 
+const samePage = (a: PageView | null, b: PageView | null) =>
+    a !== null && b !== null && a.doc === b.doc && a.pageIndex === b.pageIndex;
+
+const sameView = (a: PageView | null, b: PageView | null) => samePage(a, b) && a!.pxPerBase === b!.pxPerBase;
+
+const pageBitmap = (pageSize: PageSize, stripScale: number) =>
+    bitmapDims(
+        pageSize,
+        Math.max(0.01, Math.round(stripScale * 100) / 100),
+        Math.min(window.devicePixelRatio || 1, MAX_DPR),
+    );
+
+const drawPage = (view: PageView, speculative: boolean, onSettled: (raster: Raster) => void) => {
+    const buffer = document.createElement('canvas');
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+
+    const draw = async () => {
+        try {
+            const page = await view.doc.getPage(view.pageIndex + 1);
+            if (cancelled) {
+                return;
+            }
+            const viewport = page.getViewport({ scale: view.pxPerBase });
+            const width = Math.floor(viewport.width);
+            const height = Math.floor(viewport.height);
+            if (speculative && width * height > MAX_PREPARED_PIXELS) {
+                freeCanvas(buffer);
+                onSettled({ view, buffer, speculative, failed: true });
+                return;
+            }
+            buffer.width = width;
+            buffer.height = height;
+            renderTask = page.render({ canvas: buffer, viewport, background: 'rgba(255,255,255,1)' });
+            await renderTask.promise;
+            if (!cancelled) {
+                onSettled({ view, buffer, speculative, failed: false });
+            }
+        } catch (err) {
+            freeCanvas(buffer);
+            if (!cancelled && !(err instanceof RenderingCancelledException)) {
+                console.warn(`PDF page ${view.pageIndex + 1} failed to render`, err);
+                onSettled({ view, buffer, speculative, failed: true });
+            }
+        }
+    };
+    void draw();
+
+    return () => {
+        cancelled = true;
+        renderTask?.cancel();
+        freeCanvas(buffer);
+    };
+};
+
 export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, className = '' }: ScoreStripProps) => {
     const { doc, pageSizes, status, error } = usePdf();
     const boxRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const [box, setBox] = useState<PageSize>({ width: 0, height: 0 });
     const [raster, setRaster] = useState<Raster | null>(null);
+    const [latest, setLatest] = useState<Raster | null>(null);
 
     const anchor = snapshot.pageAnchor;
     const [held, setHeld] = useState({ score, systemIndex: 0 });
@@ -100,61 +164,60 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
         };
     }, []);
 
-    const pageWidth = pageSize?.width ?? 0;
-    const pageHeight = pageSize?.height ?? 0;
-    const renderScale = strip ? Math.max(0.01, Math.round(strip.scale * 100) / 100) : 0;
+    const shown: PageView | null =
+        doc && pageSize && strip ? { doc, pageIndex, pxPerBase: pageBitmap(pageSize, strip.scale).pxPerBase } : null;
+
+    const nextPage = (): PageView | null => {
+        const nextIndex = snapshot.performedIndex === loopRange?.b ? loopRange.a : snapshot.performedIndex + 1;
+        const bar = score.measures[nextIndex];
+        const nextSystem = bar && bar.page >= 0 ? score.systems[bar.sys] : undefined;
+        const nextSize = nextSystem && pageSizes[nextSystem.page];
+        if (!doc || !anchor || !nextSize || nextSystem.page === pageIndex) {
+            return null;
+        }
+        const { width, height, pxPerBase } = pageBitmap(
+            nextSize,
+            fitStrip(box, nextSize, nextSystem, score.systems).scale,
+        );
+        return width * height <= MAX_PREPARED_PIXELS ? { doc, pageIndex: nextSystem.page, pxPerBase } : null;
+    };
+
+    const onShownPage = raster && samePage(raster.view, shown) ? raster : null;
+    const unprepared = latest !== null && latest.speculative && latest.failed;
+    const settled = latest && !unprepared && sameView(latest.view, shown) ? latest : onShownPage;
+    const drawn = settled !== null && !settled.failed;
+    const upToDate = settled !== null && sameView(settled.view, shown);
+    const next = drawn && upToDate ? nextPage() : null;
+    if (raster !== settled) {
+        setRaster(settled);
+    }
+    if (latest && !sameView(latest.view, shown) && !sameView(latest.view, next)) {
+        setLatest(null);
+    }
+
+    const viewToDraw = upToDate ? next : shown;
+    const pageToDraw = viewToDraw?.pageIndex ?? -1;
+    const drawPxPerBase = viewToDraw?.pxPerBase ?? 0;
+    const drawsOnDemand = unprepared && sameView(latest.view, shown);
+    const startDraw = useEffectEvent((view: PageView) => drawPage(view, upToDate, setLatest));
     useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!doc || !canvas || renderScale === 0) {
+        if (!doc || pageToDraw < 0) {
             return;
         }
-        let cancelled = false;
-        let renderTask: RenderTask | null = null;
-        const buffer = document.createElement('canvas');
+        return startDraw({ doc, pageIndex: pageToDraw, pxPerBase: drawPxPerBase });
+    }, [doc, pageToDraw, drawPxPerBase, drawsOnDemand]);
 
-        const draw = async () => {
-            try {
-                const page = await doc.getPage(pageIndex + 1);
-                if (cancelled) {
-                    return;
-                }
-                const { pxPerBase } = bitmapDims(
-                    { width: pageWidth, height: pageHeight },
-                    renderScale,
-                    Math.min(window.devicePixelRatio || 1, MAX_DPR),
-                );
-                const viewport = page.getViewport({ scale: pxPerBase });
-                buffer.width = Math.floor(viewport.width);
-                buffer.height = Math.floor(viewport.height);
-                renderTask = page.render({ canvas: buffer, viewport, background: 'rgba(255,255,255,1)' });
-                await renderTask.promise;
-                if (cancelled) {
-                    return;
-                }
-                canvas.width = buffer.width;
-                canvas.height = buffer.height;
-                canvas.getContext('2d')?.drawImage(buffer, 0, 0);
-                setRaster({ doc, pageIndex, failed: false });
-            } catch (err) {
-                if (!cancelled && !(err instanceof RenderingCancelledException)) {
-                    console.warn(`PDF page ${pageIndex + 1} failed to render`, err);
-                    setRaster({ doc, pageIndex, failed: true });
-                }
-            } finally {
-                freeCanvas(buffer);
-            }
-        };
-        void draw();
+    // React runs this before the paint and before the cleanup above frees the bitmap.
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || !settled || settled.failed) {
+            return;
+        }
+        canvas.width = settled.buffer.width;
+        canvas.height = settled.buffer.height;
+        canvas.getContext('2d')?.drawImage(settled.buffer, 0, 0);
+    }, [settled]);
 
-        return () => {
-            cancelled = true;
-            renderTask?.cancel();
-            freeCanvas(buffer);
-        };
-    }, [doc, pageIndex, pageWidth, pageHeight, renderScale]);
-
-    const settled = raster?.doc === doc && raster?.pageIndex === pageIndex ? raster : null;
-    const drawn = settled !== null && !settled.failed;
     const glides = drawn && !(reducedMotion ?? prefersReducedMotion());
 
     const seekToTap = (event: MouseEvent<HTMLDivElement>) => {
@@ -187,6 +250,7 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
                     style={{ width: strip.width, height: strip.frameHeight }}
                 >
                     <div
+                        key={pageIndex}
                         onClick={onSeek ? seekToTap : undefined}
                         className={`absolute left-0 top-0 ${onSeek ? 'cursor-pointer' : ''} ${
                             glides ? 'transition-transform duration-200 ease-out' : 'transition-none'

@@ -184,7 +184,8 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         await withFixture('', async (page) => {
             const studio = page.getByRole('button', { name: 'Studio', exact: true });
             const next = page.getByRole('button', { name: 'Next measure' });
-            const host = page.getByRole('region', { name: 'Studio strip host' });
+            const host = page.getByRole('region', { name: 'Studio', exact: true });
+            const back = host.getByRole('button', { name: 'Back to score' });
             const stripMarks = () =>
                 page.locator('canvas[data-strip-page]').evaluate((canvas) => {
                     const rect = (element: Element) => element.getBoundingClientRect();
@@ -192,7 +193,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                     const frame = rect(canvas.closest('[data-strip-frame]')!);
                     const line = rect(document.querySelector('[data-strip-playhead]')!);
                     const bar = rect(document.querySelector('[data-strip-highlight]')!);
-                    const room = rect(document.querySelector('[aria-label="Studio strip host"]')!);
+                    const room = rect(document.querySelector('[aria-label="Studio"]')!);
                     const inside = (inner: DOMRect, outer: DOMRect) =>
                         inner.left >= outer.left - 1 &&
                         inner.right <= outer.right + 1 &&
@@ -209,6 +210,8 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 });
 
             await studio.click();
+            await back.waitFor();
+            await host.getByRole('heading', { name: 'Practice study' }).waitFor();
             await waitForStrip(page, 0);
             const first = await stripMarks();
             expect(first.x).toBeCloseTo(0.1761, 2);
@@ -219,6 +222,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await measureLabel(page, n).waitFor();
             }
             await waitForStrip(page, 1);
+            expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
             const turned = await stripMarks();
             expect(turned.x).toBeCloseTo(0.0894, 2);
             expect(turned.x0).toBeCloseTo(0.0242, 2);
@@ -236,6 +240,12 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
             await waitForNotation(page, 1);
             await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(0.6648, 2);
+
+            await studio.click();
+            await waitForStrip(page, 1);
+            await back.click();
+            expect(await host.count()).toBe(0);
+            expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
         });
     }, 60_000);
 
@@ -371,6 +381,45 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             },
         );
     }, 60_000);
+
+    it.each([
+        [1280, 800],
+        [390, 844],
+    ])(
+        'explains a possible metronome misread before and after preview at %ix%i',
+        async (width, height) => {
+            await withFixture(
+                '?state=check_pickup',
+                async (page) => {
+                    const advice =
+                        'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
+                    const hasOverflow = () =>
+                        page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+                    const play = page.getByRole('button', { name: 'Play', exact: true });
+
+                    await page.getByRole('status').getByText(advice, { exact: true }).waitFor();
+                    expect(await play.isDisabled()).toBe(true);
+                    expect(await hasOverflow()).toBe(false);
+
+                    await page.getByRole('button', { name: 'Preview anyway' }).click();
+                    expect(await page.getByText(advice, { exact: true }).count()).toBe(0);
+                    expect(await play.isDisabled()).toBe(false);
+
+                    const toggle = page.getByRole('button', { name: '1 thing to know about this play-along' });
+                    const listed = page.getByRole('list').getByText(advice, { exact: true });
+                    await toggle.click();
+                    await listed.waitFor();
+                    await toggle.click();
+                    expect(await listed.count()).toBe(0);
+                    await toggle.click();
+                    await listed.waitFor();
+                    expect(await hasOverflow()).toBe(false);
+                },
+                { viewport: { width, height } },
+            );
+        },
+        60_000,
+    );
 
     it('opens the ready state for an unknown state name', async () => {
         await withFixture('?state=nonsense', async (page) => {

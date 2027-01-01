@@ -100,7 +100,7 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
     },
     {
         code: 'check_pickup',
-        text: 'The opening bar may be a pickup that was misread, so the first notes can come in at the wrong time.',
+        text: 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.',
     },
     {
         code: 'measure_overfull',
