@@ -487,16 +487,39 @@ describe('opening pickup after picture-only covers', () => {
     it.each([
         [2, [inStaff, BARE_COVER, inStaff, inStaff], [0, 2, 3]],
         [3, [inStaff, inStaff, EMPTY_PAGE_COVER, inStaff], [0, 1, 3]],
-    ])('keeps all 48 attacks and their anchors with sheet %i blank', async (blank, sheets, pages) => {
+    ])('keeps all 48 attacks and their anchors with sheet %i blank', async (_blank, sheets, pages) => {
         const { score, timings } = await analyzeBook(sheets);
         const serial = serialBook(sheets);
         expect(timings?.parallelPath).toBe('merged');
         expect(score.notes).toHaveLength(48);
         expectAnchors(score, serial, pages);
         expect(attacksByBar(score)).toEqual(attacksByBar(serial));
-        if (blank === 2) {
-            expect(score.notes).toEqual(serial.notes);
-        }
+        expect(score.notes).toEqual(serial.notes);
+    });
+
+    const expectSerialTiming = async (sheets: string[], attacks: number) => {
+        const { score, timings } = await analyzeBook(sheets);
+        const serial = serialBook(sheets);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.measures.map((m) => m.tick)).toEqual(serial.measures.map((m) => m.tick));
+        expect(score.totalTicks).toBe(serial.totalTicks);
+        expect(score.notes).toHaveLength(attacks);
+        expect(score.notes).toEqual(serial.notes);
+        return score;
+    };
+
+    it('starts bar five on time after the shared sheet of a four-page book', async () => {
+        const score = await expectSerialTiming([inStaff, inStaff, inStaff, inStaff], 64);
+        expect(score.measures[4]?.tick).toBe(7680);
+        expect(score.totalTicks).toBe(15360);
+    });
+
+    it.each([
+        ['five music sheets', [inStaff, inStaff, inStaff, inStaff, inStaff], 80],
+        ['a cover then three music sheets', [BARE_COVER, inStaff, inStaff, inStaff], 48],
+        ['a shared sheet followed only by blanks', [inStaff, inStaff, BARE_COVER, BARE_COVER], 32],
+    ])('matches serial bar starts, notes and length for %s', async (_name, sheets, attacks) => {
+        await expectSerialTiming(sheets, attacks);
     });
 
     it.each([

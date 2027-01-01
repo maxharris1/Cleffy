@@ -233,29 +233,31 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
     const timeSignatures = score.timeSignatures.filter((s) => !inDropped(s.tick));
     const keySignatures = (score.keySignatures ?? []).filter((s) => !inDropped(s.tick));
     const clefs = (score.clefs ?? []).filter((s) => !inDropped(s.tick));
-    const minTick = Math.min(...measures.map((m) => m.tick), ...(notes.length > 0 ? notes.map((n) => n.t) : [0]), 0);
-    const shift = minTick > 0 ? minTick : 0;
+    const withoutDroppedTime = (t: number) =>
+        droppedRanges.reduce((tick, r) => (r.end <= t ? tick - (r.end - r.start) : tick), t);
 
     const rebasedMeasures = measures.map((m) => ({
         ...m,
-        tick: m.tick - shift,
+        tick: withoutDroppedTime(m.tick),
         sys: retainedIndex[m.sys] ?? -1,
     }));
     const totalTicks =
         rebasedMeasures.length > 0
             ? Math.max(...rebasedMeasures.map((m) => m.tick + m.dTicks))
-            : Math.max(1, score.totalTicks - shift);
+            : withoutDroppedTime(score.totalTicks);
 
     return {
         ...score,
         measures: rebasedMeasures,
         systems,
-        notes: notes.map((n) => ({ ...n, t: n.t - shift })),
-        timeSignatures: timeSignatures.map((s) => ({ ...s, tick: s.tick - shift })),
+        notes: notes.map((n) => ({ ...n, t: withoutDroppedTime(n.t) })),
+        timeSignatures: timeSignatures.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
         ...(keySignatures.length > 0
-            ? { keySignatures: keySignatures.map((s) => ({ ...s, tick: s.tick - shift })) }
+            ? { keySignatures: keySignatures.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
             : { keySignatures: undefined }),
-        ...(clefs.length > 0 ? { clefs: clefs.map((s) => ({ ...s, tick: s.tick - shift })) } : { clefs: undefined }),
+        ...(clefs.length > 0
+            ? { clefs: clefs.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
+            : { clefs: undefined }),
         totalTicks,
     };
 };
