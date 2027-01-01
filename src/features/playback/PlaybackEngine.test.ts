@@ -79,6 +79,7 @@ class MockOscillator {
 
 class MockContext implements AudioContextLike {
     currentTime = 0;
+    readonly sampleRate = 48000;
     state = 'running';
     destination = {};
     readonly gains: MockGain[] = [];
@@ -925,7 +926,7 @@ describe('tempo edit during a held note', () => {
             expectRelease(ctx.sources[0], 1.09875, 1.44875);
         });
 
-        it('leaves a two-bar note started before looping and its truncated repeat alone', async () => {
+        it('leaves a two-bar note started before looping alone and retimes its truncated repeat', async () => {
             const { ctx, engine } = makeEngine({ score: { ...silentScore(2), notes: [{ ...note, d: 3840 }] } });
             await engine.play();
             await advance(ctx, 0.58);
@@ -935,7 +936,7 @@ describe('tempo edit during a held note', () => {
 
             expect(ctx.sources[0]?.stopTimes).toEqual([expect.closeTo(4.43, 3)]);
             expectRelease(ctx.sources[0], 4.08, 4.43);
-            expectRelease(ctx.sources[1], 4.08, 4.43);
+            expectRelease(ctx.sources[1], 4.0676, 4.4176);
         });
 
         it('retimes the current downbeat queued before the wrap', async () => {
@@ -947,6 +948,90 @@ describe('tempo edit during a held note', () => {
 
             expect(ctx.sources).toHaveLength(2);
             expectRelease(ctx.sources[1], 4.58, 4.93);
+        });
+    });
+
+    describe('cut short by the loop', () => {
+        const loop = { startTick: 480, endTick: 1440 };
+        const clipped = { ...silentScore(2), notes: [{ ...note, t: 480, d: 1920 }] };
+
+        const playTo = async (time: number, attackLagSec = 0) => {
+            const made = makeEngine({ score: clipped, attackLagSec });
+            made.engine.setLoop(loop);
+            await made.engine.play();
+            await advance(made.ctx, time - 0.005);
+            made.ctx.currentTime = time;
+            return made;
+        };
+
+        const audible = (ctx: MockContext) => ctx.sources.filter((s) => (s.startedAt ?? Infinity) < s.stoppedAt);
+
+        it.each([
+            { name: 'slowing down', bpm: 60, lag: 0, release: 1.18, stop: 1.53, next: 1.18 },
+            { name: 'speeding up', bpm: 240, lag: 0.02, release: 1.01, stop: 1.36, next: 1.01 },
+        ])('releases at the moved loop end when $name with the wrap queued', async (trial) => {
+            const { ctx, engine } = await playTo(0.98, trial.lag);
+            const [held, queued] = ctx.sources;
+            expect(ctx.sources).toHaveLength(2);
+            expectRelease(held, 1.08 - trial.lag, 1.43 - trial.lag);
+            expect(queued?.startedAt).toBeCloseTo(1.08 - trial.lag, 3);
+            engine.setBpm(trial.bpm);
+
+            expect(held?.startedAt).toBeCloseTo(0.08 - trial.lag, 3);
+            expectRelease(held, trial.release, trial.stop);
+            expect(queued?.stoppedAt).toBe(0.98);
+            expect(queued?.output?.disconnected).toBe(true);
+            await advance(ctx, 0.3);
+            expect(audible(ctx)).toHaveLength(2);
+            expect(audible(ctx)[1]?.startedAt).toBeCloseTo(trial.next, 3);
+        });
+
+        it('retimes the current pass after the wrap and leaves the fading pass alone', async () => {
+            const { ctx, engine } = await playTo(1.18);
+            const [fading, current] = ctx.sources;
+            expectRelease(fading, 1.08, 1.43);
+            expectRelease(current, 2.08, 2.43);
+            const before = structuredClone([fading?.output?.gain.targets, fading?.stopTimes]);
+            engine.setBpm(60);
+
+            expect([fading?.output?.gain.targets, fading?.stopTimes]).toEqual(before);
+            expect(ctx.sources).toHaveLength(2);
+            expect(current?.startedAt).toBeCloseTo(1.08, 3);
+            expectRelease(current, 2.98, 3.33);
+        });
+
+        it('follows small edits with the gain and moves the stop once it drifts a render block', async () => {
+            const { ctx, engine } = await playTo(0.98);
+            const [held] = ctx.sources;
+            const stopMoves: number[] = [];
+            for (const [i, bpm] of [121, 122, 123, 124].entries()) {
+                ctx.currentTime = 0.98 + i * 0.01;
+                engine.setBpm(bpm);
+                const loopEnd = ctx.currentTime + ((loop.endTick - engine.getPositionTicks()) * 60) / (bpm * 480);
+                const time = expect.closeTo(loopEnd, 6);
+                expect(held?.output?.gain.targets).toEqual([
+                    { kind: 'set', target: note.v ** 1.6, time },
+                    { kind: 'target', target: 0, time },
+                ]);
+                expect(Math.abs((held?.stoppedAt ?? 0) - (loopEnd + 0.35))).toBeLessThan(128 / ctx.sampleRate);
+                stopMoves.push((held?.stopTimes.length ?? 0) - 1);
+            }
+            expect(stopMoves).toEqual([0, 0, 0, 1]);
+            await advance(ctx, 0.1);
+            expect(audible(ctx)).toHaveLength(2);
+        });
+
+        it.each([
+            { name: 'clearing', edited: null },
+            { name: 'extending', edited: { startTick: 480, endTick: 2400 } },
+        ])('keeps its original end tick after $name the loop', async ({ edited }) => {
+            const { ctx, engine } = await playTo(0.58);
+            engine.setLoop(edited);
+            expectRelease(ctx.sources[0], 1.08, 1.43);
+            engine.setBpm(60);
+
+            expect(ctx.sources).toHaveLength(1);
+            expectRelease(ctx.sources[0], 1.58, 1.93);
         });
     });
 
