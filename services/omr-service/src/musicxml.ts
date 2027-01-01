@@ -274,6 +274,8 @@ export interface TieAtom {
     part: string;
     staff: number;
     voice: string;
+    /** On a tie start: how far its bar overruns its meter, which the tie sounds through to reach its stop. */
+    overrunBridge?: number;
 }
 
 export interface MeasureTieData {
@@ -435,12 +437,14 @@ const createTieMerger = (minTick: number) => {
         },
         /** Lengthens the note this one is tied to; false when it needs an attack of its own. */
         continueTie: (atom: TieAtom): boolean => {
-            const tie = appliesOn(atom.tieStop, bar.pass) ? findOpenTie(atom, bar.tick + atom.rel) : undefined;
+            const start = bar.tick + atom.rel;
+            const tie = appliesOn(atom.tieStop, bar.pass) ? findOpenTie(atom, start) : undefined;
             if (!tie) {
                 return false;
             }
             openTies.delete(tieKey(tie.link));
-            tie.note.d += atom.dur;
+            const gap = start - (tie.note.t + tie.note.d);
+            tie.note.d += gap === tie.link.overrunBridge ? gap + atom.dur : atom.dur;
             leaveOpenOrGate(atom, tie.note);
             return true;
         },
@@ -716,13 +720,25 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     const leadStaves = countDeclaredStaves(lead);
 
     // The lead part is the timeline authority: its measures define barlines.
-    const leadResult = parsePart(lead, { partId: '0', fallbackHand: 0, timeline: null, tickOffset, warnings });
+    const leadRaws = scanPart(lead, warnings);
+    const secondaries = targets
+        .slice(1)
+        .map(({ part, fallbackHand }) => ({ fallbackHand, raws: scanPart(part, warnings) }));
+    const leadResult = placeAndEmit(leadRaws, {
+        partId: '0',
+        fallbackHand: 0,
+        timeline: null,
+        otherParts: secondaries.map(({ raws }) => raws),
+        tickOffset,
+        warnings,
+    });
     const notes = [...leadResult.notes];
-    for (const [index, target] of targets.slice(1).entries()) {
-        const secondary = parsePart(target.part, {
+    for (const [index, { raws, fallbackHand }] of secondaries.entries()) {
+        const secondary = placeAndEmit(raws, {
             partId: String(index + 1),
-            fallbackHand: target.fallbackHand,
+            fallbackHand,
             timeline: leadResult.measures,
+            otherParts: [],
             tickOffset,
             warnings,
         });
@@ -879,6 +895,7 @@ interface PartContext {
     fallbackHand: 0 | 1;
     /** Barline authority from the lead part (secondary parts snap to it). */
     timeline: Array<{ n: number; tick: number; dTicks: number }> | null;
+    otherParts: ReadonlyArray<readonly RawMeasure[]>;
     tickOffset: number;
     warnings: Set<string>;
 }
@@ -937,6 +954,9 @@ type RawEvent =
     | { k: 'key'; rel: number; fifths: number }
     | { k: 'clef'; rel: number; staff: 0 | 1; sign: 'G' | 'F' | 'C'; line: number };
 
+type NoteEvent = Extract<RawEvent, { k: 'note' }>;
+type TimeEvent = Extract<RawEvent, { k: 'time' }>;
+
 /**
  * Repeat structure engraved on a measure's barlines. Service-side only — this
  * never reaches ScoreData, which stores the performance, not the notation.
@@ -973,6 +993,10 @@ interface RawMeasure {
     contentTicks: number;
     /** Signature in force after this measure's own <attributes>. */
     sig: { num: number; den: number };
+    /** False from a damaged, unreadable or mid-bar signature until the next clean one. */
+    meterReadable: boolean;
+    voiceEnds: ReadonlyMap<string, number>;
+    unnamedForwardEnd: number;
     /** Document order, preserved: resolution may reorder, scanning must not. */
     events: RawEvent[];
     repeat: MeasureRepeatMarks;
@@ -1003,10 +1027,11 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
  * onsets: absolute ticks depend on padding, padding depends on the signature, and
  * the signature is exactly what meter reconciliation wants to change.
  */
-const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
+const scanPart = (part: Elem, warnings: Set<string>): RawMeasure[] => {
     const raws: RawMeasure[] = [];
     let divisions = 1;
     let currentSig = { num: 4, den: 4 };
+    let meterReadable = false;
     let runningNumber: number | null = null;
     /** Open slurs per staff — phrasing runs across barlines. */
     const slurDepth = new Map<number, number>();
@@ -1024,6 +1049,11 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
         let lastNoteStart = 0;
         const chord: ChordTone[] = [];
         let underSlur = false;
+        const voiceEnds = new Map<string, number>();
+        let unnamedForwardEnd = 0;
+        const extendVoice = (voice: string, end: number): void => {
+            voiceEnds.set(voice, Math.max(voiceEnds.get(voice) ?? 0, end));
+        };
 
         for (const child of childElements(measure)) {
             switch (child.nodeName) {
@@ -1032,8 +1062,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     if (declaredDivisions && declaredDivisions > 0) {
                         divisions = declaredDivisions;
                     }
-                    const time = firstChild(child, 'time');
+                    const times = childElements(child, 'time');
+                    const time = times[0];
                     if (time) {
+                        meterReadable = false;
                         const num = childInt(time, 'beats');
                         const den = childInt(time, 'beat-type');
                         if (num && den) {
@@ -1043,7 +1075,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 childElements(time, 'beat-type').length === 1 &&
                                 isWholeNumber(childText(time, 'beats')) &&
                                 isWholeNumber(childText(time, 'beat-type'));
-                            events.push({ k: 'time', rel: cursor, num, den, exact });
+                            const event: TimeEvent = { k: 'time', rel: cursor, num, den, exact };
+                            events.push(event);
+                            meterReadable = times.length === 1 && isUsableMeter(event);
                         }
                     }
                     const key = firstChild(child, 'key');
@@ -1181,13 +1215,19 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                 case 'forward': {
                     const dur = childInt(child, 'duration') ?? 0;
                     cursor += ticksOf(dur, divisions);
+                    const voice = childText(child, 'voice');
+                    if (voice) {
+                        extendVoice(voice, cursor);
+                    } else {
+                        unnamedForwardEnd = Math.max(unnamedForwardEnd, cursor);
+                    }
                     maxCursor = Math.max(maxCursor, cursor);
                     break;
                 }
                 case 'barline': {
                     const repeatEl = firstChild(child, 'repeat');
                     if (repeatEl) {
-                        ctx.warnings.add('repeats_ignored');
+                        warnings.add('repeats_ignored');
                         const direction = (repeatEl.getAttribute('direction') ?? '').toLowerCase();
                         if (direction === 'forward') {
                             repeat.repeatForward = true;
@@ -1232,6 +1272,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const durTicks = ticksOf(childInt(child, 'duration') ?? 0, divisions);
                     const start = isChord ? lastNoteStart : cursor;
                     const isRest = firstChild(child, 'rest') !== null;
+                    const voice = childText(child, 'voice') ?? '1';
+                    extendVoice(voice, start + durTicks);
 
                     const noteStaff = childInt(child, 'staff') ?? 1;
                     if (!isChord) {
@@ -1259,7 +1301,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 dur: durTicks,
                                 midi,
                                 staff: noteStaff,
-                                voice: childText(child, 'voice') ?? '1',
+                                voice,
                                 chord: isChord,
                                 tieStart: tiePasses(child, 'start'),
                                 tieStop: tiePasses(child, 'stop'),
@@ -1293,6 +1335,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             isPickup: measure.getAttribute('implicit') === 'yes' || displayNumber === 0,
             contentTicks: maxCursor,
             sig: { ...currentSig },
+            meterReadable,
+            voiceEnds,
+            unnamedForwardEnd,
             events,
             repeat,
         });
@@ -1325,16 +1370,11 @@ const MAX_METER_NUM = 32;
 const OPENING_METER_DENOMINATORS = new Set([1, 2, 4, 8, 16, 32]);
 const CORRECTION_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
 
+const isUsableMeter = (ev: TimeEvent): boolean =>
+    ev.rel === 0 && ev.exact && ev.num > 0 && ev.num <= MAX_METER_NUM && OPENING_METER_DENOMINATORS.has(ev.den);
+
 const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
-    raw?.events.some(
-        (ev) =>
-            ev.k === 'time' &&
-            ev.rel === 0 &&
-            ev.exact &&
-            ev.num > 0 &&
-            ev.num <= MAX_METER_NUM &&
-            OPENING_METER_DENOMINATORS.has(ev.den),
-    ) ?? false;
+    raw?.events.some((ev) => ev.k === 'time' && isUsableMeter(ev)) ?? false;
 
 /** Apply a ratio to a signature, preferring to move the numerator. */
 const resignature = (
@@ -1364,6 +1404,7 @@ interface MeterVerdict {
     to: number;
     sig: { num: number; den: number };
     corrected: boolean;
+    suspect: boolean;
 }
 
 const MIN_METER_VOTES = 8;
@@ -1388,7 +1429,7 @@ const MIN_OVER_MODAL_COUNT = 6;
  */
 const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnings: Set<string>): MeterVerdict => {
     const declared = raws[from]?.sig ?? { num: 4, den: 4 };
-    const fallback: MeterVerdict = { from, to, sig: declared, corrected: false };
+    const fallback: MeterVerdict = { from, to, sig: declared, corrected: false, suspect: false };
     const expected = barTicksOf(declared);
 
     // Pickups are legitimately short, and so is the final bar of a part.
@@ -1434,10 +1475,10 @@ const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnin
     if (!corrected) {
         // Noticed and did not act — worth far more to the reader than silence.
         warnings.add('meter_suspect');
-        return fallback;
+        return { ...fallback, suspect: true };
     }
     warnings.add('meter_corrected');
-    return { from, to, sig: corrected, corrected: true };
+    return { from, to, sig: corrected, corrected: true, suspect: false };
 };
 
 /**
@@ -1627,6 +1668,94 @@ const placeMeasures = (
         measureStart += length;
     }
     return out;
+};
+
+const MAX_OVERRUN_BRIDGE_TICKS = 480;
+
+const endOf = (note: NoteEvent): number => note.rel + note.dur;
+
+const notesIn = (raw: RawMeasure): NoteEvent[] => raw.events.filter((ev) => ev.k === 'note');
+
+const printsRepeat = ({ repeat }: RawMeasure): boolean =>
+    repeat.repeatForward || repeat.repeatBackward || repeat.endingStart !== null || repeat.endingStop;
+
+const oneVoiceSoundsFrom = (raw: RawMeasure, from: number): boolean => {
+    const reached = new Map<string, number>();
+    for (const note of notesIn(raw).sort((a, b) => a.rel - b.rel)) {
+        const end = reached.get(note.voice) ?? from;
+        if (note.rel <= end) {
+            reached.set(note.voice, Math.max(end, endOf(note)));
+        }
+    }
+    return [...reached.values()].some((end) => end >= raw.contentTicks);
+};
+
+/**
+ * The lead part's tie starts that end at their bar's nominal barline while
+ * another voice delays the next downbeat, each with the ticks of that delay.
+ * Anything ambiguous is left out, and its tie then adds only written lengths.
+ */
+const findOverrunBridges = (
+    raws: readonly RawMeasure[],
+    verdicts: readonly MeterVerdict[],
+    otherParts: PartContext['otherParts'],
+): Map<NoteEvent, number> => {
+    const bridges = new Map<NoteEvent, number>();
+    if ([raws, ...otherParts].some((part) => part.some(printsRepeat))) {
+        return bridges;
+    }
+    const eventsAt = (pos: number): RawEvent[] => [raws, ...otherParts].flatMap((part) => part[pos]?.events ?? []);
+
+    for (const { from, to, sig, corrected, suspect } of verdicts) {
+        const expected = barTicksOf(sig);
+        for (let pos = from; pos <= to && !corrected && !suspect; pos++) {
+            const raw = raws[pos];
+            const next = raws[pos + 1];
+            if (!raw || !next || raw.isPickup || next.isPickup || !raw.meterReadable || !next.meterReadable) {
+                continue;
+            }
+            const overrun = raw.contentTicks - expected;
+            if (overrun <= TIE_SLACK_TICKS || overrun > MAX_OVERRUN_BRIDGE_TICKS) {
+                continue;
+            }
+            for (const start of notesIn(raw)) {
+                const stop = notesIn(next).find(
+                    (note) =>
+                        note.rel === 0 &&
+                        note.midi === start.midi &&
+                        note.staff === start.staff &&
+                        note.voice === start.voice &&
+                        note.tieStop === true &&
+                        note.tieStart === false,
+                );
+                if (!stop || start.tieStart !== true || start.tieStop !== false || endOf(start) !== expected) {
+                    continue;
+                }
+                const ownVoiceIsDone = raw.voiceEnds.get(start.voice) === expected && raw.unnamedForwardEnd <= expected;
+                const graceIntervenes =
+                    raw.events.some((ev) => ev.k === 'grace' && ev.voice === start.voice && ev.rel >= expected) ||
+                    next.events.some((ev) => ev.k === 'grace' && ev.voice === start.voice && ev.rel === 0);
+                const pitchRecurs =
+                    eventsAt(pos).some(
+                        (ev) =>
+                            (ev.k === 'note' && ev !== start && ev.midi === start.midi && endOf(ev) > start.rel) ||
+                            (ev.k === 'grace' && ev.midi === start.midi && ev.rel >= start.rel),
+                    ) ||
+                    eventsAt(pos + 1).some(
+                        (ev) =>
+                            (ev.k === 'note' &&
+                                ev !== stop &&
+                                ev.midi === stop.midi &&
+                                (ev.rel < stop.dur || ev.tieStop !== false)) ||
+                            (ev.k === 'grace' && ev.midi === stop.midi && ev.rel <= stop.dur),
+                    );
+                if (ownVoiceIsDone && !graceIntervenes && !pitchRecurs && oneVoiceSoundsFrom(raw, expected)) {
+                    bridges.set(start, overrun);
+                }
+            }
+        }
+    }
+    return bridges;
 };
 
 /**
@@ -2029,7 +2158,9 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
 
     // Secondary parts take their barlines from the lead, so only the lead's
     // signatures are worth second-guessing.
-    const sigs = ctx.timeline ? raws.map((raw) => raw.sig) : effectiveSigs(raws, reconcileMeter(raws, ctx.warnings));
+    const verdicts = ctx.timeline ? [] : reconcileMeter(raws, ctx.warnings);
+    const sigs = effectiveSigs(raws, verdicts);
+    const overrunBridges = findOverrunBridges(raws, verdicts, ctx.otherParts);
     const placements = placeMeasures(raws, sigs, ctx);
 
     let staffCount = 1;
@@ -2132,6 +2263,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     const boost = Math.max(accents.has(`${ev.staff}:${start}`) ? 0.2 : 0, ev.arts.boost);
                     const velocity =
                         boost > 0 ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost)) : sustained;
+                    const overrunBridge = overrunBridges.get(ev);
                     const atom: TieAtom = {
                         rel: ev.rel,
                         dur: ev.dur,
@@ -2144,6 +2276,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                         part: ctx.partId,
                         staff: ev.staff,
                         voice: ev.voice,
+                        ...(overrunBridge !== undefined ? { overrunBridge } : {}),
                     };
                     atoms.push(atom);
                     if (merger.continueTie(atom)) {
@@ -2257,8 +2390,6 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         openingMeterUnverified,
     };
 };
-
-const parsePart = (part: Elem, ctx: PartContext): PartResult => placeAndEmit(scanPart(part, ctx), ctx);
 
 const ticksOf = (duration: number, divisions: number): number =>
     Math.max(0, Math.round((duration * TICKS_PER_QUARTER) / Math.max(1, divisions)));
