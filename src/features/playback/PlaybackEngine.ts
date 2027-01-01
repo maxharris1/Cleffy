@@ -150,6 +150,7 @@ export class PlaybackEngine {
     private pendingAnchor: Anchor | null = null;
     private loopPass = 0;
     private pausedTick = 0;
+    private pausedHoldFraction = 0;
     private nextNoteIndex = 0;
     private nextBeat: BeatTick | null = null;
     private loop: LoopRegion | null = null;
@@ -248,6 +249,8 @@ export class PlaybackEngine {
         this.pendingPlay = null;
 
         const startTick = request.restore === 'ended' ? (this.loop ? this.loop.startTick : 0) : this.pausedTick;
+        const held = request.restore === 'ended' ? 0 : this.pausedHoldFraction;
+        this.pausedHoldFraction = 0;
         const now = ctx.currentTime;
         const startAt = now + START_DELAY_S;
 
@@ -264,15 +267,15 @@ export class PlaybackEngine {
                 const before = secondsAtTick(this.map, startTick - click.offsetTicks);
                 this.scheduleClick(startAt + (before - leadStart), click.accent, 'count-in');
             }
-            this.anchor = this.anchorAt(startTick, startAt + leadSeconds);
+            this.anchor = this.anchorAt(startTick, startAt + leadSeconds, held);
             this.setStatus(leadSeconds > 0 ? 'counting' : 'playing');
         } else {
-            this.anchor = this.anchorAt(startTick, startAt);
+            this.anchor = this.anchorAt(startTick, startAt, held);
             this.setStatus('playing');
         }
         this.pendingAnchor = null;
-        this.resetCursors(startTick);
-        this.scheduleSustainingNotesAt(startTick);
+        this.resetCursors(this.anchor);
+        this.scheduleSustainingNotesAt(this.anchor);
         this.startScheduler();
     }
 
@@ -280,10 +283,11 @@ export class PlaybackEngine {
         if (this.cancelPendingPlay()) {
             return;
         }
-        if (this.status !== 'playing' && this.status !== 'counting') {
+        if (!this.ctx || (this.status !== 'playing' && this.status !== 'counting')) {
             return;
         }
         this.pausedTick = this.getPositionTicks();
+        this.pausedHoldFraction = this.holdFraction(this.pausedTick, this.ctx.currentTime);
         this.stopScheduler();
         this.cancelActiveNotes();
         this.cancelClicks();
@@ -313,13 +317,14 @@ export class PlaybackEngine {
             this.cancelClicks();
             this.anchor = this.anchorAt(clamped, this.ctx.currentTime + 0.05);
             this.pendingAnchor = null;
-            this.resetCursors(clamped);
-            this.scheduleSustainingNotesAt(clamped);
+            this.resetCursors(this.anchor);
+            this.scheduleSustainingNotesAt(this.anchor);
             if (this.status === 'counting') {
                 this.setStatus('playing');
             }
         } else {
             this.pausedTick = clamped;
+            this.pausedHoldFraction = 0;
             if (this.status === 'ended') {
                 this.setStatus('paused');
             }
@@ -344,9 +349,9 @@ export class PlaybackEngine {
             const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
             const beforeEntry = now < this.anchor.ctxTime;
             this.withdrawUpcomingNotes(now, positionNow);
-            const previous = this.map;
+            const held = this.holdFraction(positionNow, now);
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
-            this.anchor = this.anchorAfterTempoChange(positionNow, now, previous);
+            this.anchor = this.anchorAt(positionNow, now, held);
             for (const entry of this.active) {
                 if (entry.beatAt <= now) {
                     this.retimeRelease(entry, now);
@@ -549,22 +554,23 @@ export class PlaybackEngine {
         return anchor.ctxTime + (secondsAtTick(this.map, tick) - anchor.baseSeconds);
     }
 
-    /** An anchor at a tick, pinned to a context time. */
-    private anchorAt(tick: number, ctxTime: number): Anchor {
-        return { tick, ctxTime, baseSeconds: secondsAtTick(this.map, tick) };
+    private holdFraction(tick: number, now: number): number {
+        const i = this.map.ticks.indexOf(tick);
+        const duration = this.map.hold[i] ?? 0;
+        if (!duration) {
+            return 0;
+        }
+        const clock = this.anchor.baseSeconds + Math.max(0, now - this.anchor.ctxTime);
+        return Math.min(1, Math.max(0, (clock - (this.map.at[i] ?? 0)) / duration));
     }
 
-    private anchorAfterTempoChange(tick: number, now: number, previous: TempoMap): Anchor {
-        const anchor = this.anchorAt(tick, now);
-        const i = previous.ticks.indexOf(tick);
-        const duration = previous.hold[i] ?? 0;
-        if (duration > 0) {
-            const clockNow = this.anchor.baseSeconds + (now - this.anchor.ctxTime);
-            const elapsed = clockNow - (previous.at[i] ?? 0);
-            const fraction = Math.min(1, Math.max(0, elapsed / duration));
-            anchor.baseSeconds += fraction * (this.map.hold[i] ?? 0);
-        }
-        return anchor;
+    private anchorAt(tick: number, ctxTime: number, held = 0): Anchor {
+        const duration = held ? (this.map.hold[this.map.ticks.indexOf(tick)] ?? 0) : 0;
+        return { tick, ctxTime, baseSeconds: secondsAtTick(this.map, tick) + held * duration };
+    }
+
+    private firstUnplayedTick(anchor = this.anchor): number {
+        return anchor.baseSeconds > secondsAtTick(this.map, anchor.tick) ? anchor.tick + 1 : anchor.tick;
     }
 
     /**
@@ -576,13 +582,14 @@ export class PlaybackEngine {
         return nominal > 0 ? bpm / nominal : 1;
     }
 
-    private resetCursors(tick: number): void {
+    private resetCursors(anchor: Anchor): void {
+        const tick = this.firstUnplayedTick(anchor);
         this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, tick);
         this.nextBeat = this.metronome ? this.firstBeatAtOrAfter(tick) : null;
     }
 
     private rescheduleBeats(now: number, position = this.getPositionTicks()): void {
-        this.nextBeat = this.firstBeatAtOrAfter(Math.max(this.anchor.tick, Math.floor(position)));
+        this.nextBeat = this.firstBeatAtOrAfter(Math.max(this.firstUnplayedTick(), Math.floor(position)));
         if (this.pendingAnchor && this.loop) {
             this.scheduleBeatsUpTo(this.loop.endTick, this.pendingAnchor.ctxTime, now, this.anchor);
             this.nextBeat = this.firstBeatAtOrAfter(this.pendingAnchor.tick);
@@ -611,12 +618,8 @@ export class PlaybackEngine {
 
             if (this.loop && this.timeOfTick(this.loop.endTick) < horizon && !this.pendingAnchor) {
                 // Seamless wrap: future content re-anchors at the loop start.
-                this.pendingAnchor = {
-                    tick: this.loop.startTick,
-                    ctxTime: this.timeOfTick(this.loop.endTick),
-                    baseSeconds: secondsAtTick(this.map, this.loop.startTick),
-                };
-                this.resetCursors(this.loop.startTick);
+                this.pendingAnchor = this.anchorAt(this.loop.startTick, this.timeOfTick(this.loop.endTick));
+                this.resetCursors(this.pendingAnchor);
                 // Do not scheduleSustainingNotesAt here — notes that began before the
                 // loop start would ghost-retrigger on every wrap.
                 continue;
@@ -635,7 +638,7 @@ export class PlaybackEngine {
 
     private withdrawUpcomingNotes(now: number, position: number): void {
         const notes = this.score.notes;
-        let next = firstNoteIndexAtOrAfter(notes, Math.max(this.anchor.tick, Math.floor(position)));
+        let next = firstNoteIndexAtOrAfter(notes, Math.max(this.firstUnplayedTick(), Math.floor(position)));
         for (let note = notes[next]; note && this.timeOfTick(note.t) <= now; note = notes[next]) {
             next += 1;
         }
@@ -656,7 +659,7 @@ export class PlaybackEngine {
 
     private requeueUpcomingNotes(now: number, beforeEntry: boolean, beatFrom?: number): void {
         if (beforeEntry) {
-            this.scheduleSustainingNotesAt(this.anchor.tick);
+            this.scheduleSustainingNotesAt(this.anchor);
         }
         if (beatFrom === undefined) {
             this.schedulerTick(now);
@@ -695,22 +698,22 @@ export class PlaybackEngine {
      * When a loop is active, ignore notes that began before the loop start
      * so play/seek at A does not revive pre-loop tails.
      */
-    private scheduleSustainingNotesAt(tick: number): void {
+    private scheduleSustainingNotesAt(anchor: Anchor): void {
         const regionStart = this.loop ? this.loop.startTick : 0;
         const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
-        const startAt = this.timeOfTick(tick);
+        const firstUnplayed = this.firstUnplayedTick(anchor);
         for (const [noteIndex, note] of this.score.notes.entries()) {
-            if (note.t >= tick) {
+            if (note.t >= firstUnplayed) {
                 break;
             }
             if (note.t < regionStart) {
                 continue;
             }
             const noteEnd = Math.min(note.t + note.d, regionEnd);
-            if (noteEnd <= tick) {
+            if (noteEnd <= anchor.tick) {
                 continue;
             }
-            this.scheduleNote(noteIndex, note, startAt, noteEnd);
+            this.scheduleNote(noteIndex, note, anchor.ctxTime, noteEnd);
         }
     }
 
