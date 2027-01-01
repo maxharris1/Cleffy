@@ -2,6 +2,7 @@ import AdmZip from 'adm-zip';
 import { describe, expect, it } from 'vitest';
 
 import { buildScoreData } from './buildScoreData.js';
+import { mergeScoreDataParts } from './mergeScoreData.js';
 import { dropUnreachedGraces, emitTiedNotes, parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import type { MusicalScore, TieAtom } from './musicxml.js';
 
@@ -1756,5 +1757,136 @@ describe('explicit ties across overfull bars', () => {
             expect(bridgedAtoms(score.measureTies)).toEqual([]);
             expect(score.notes.filter((n) => n.p === A5)).toEqual([{ t: 480, d: plain(1680), p: A5, h: 1 }]);
         });
+    });
+});
+
+describe('pitched notes with no usable duration', () => {
+    const CODE = 'missing_duration';
+    const PITCH = /<pitch>.*?<\/pitch>/;
+    const attrs = (divisions: number): string =>
+        `<attributes><divisions>${divisions}</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>`;
+    const tone = (step: string, duration: string, { octave = 4, voice = 1, staff = 1, mark = '' } = {}): string =>
+        `<note>${mark}<pitch><step>${step}</step><octave>${octave}</octave></pitch>${duration}<voice>${voice}</voice><staff>${staff}</staff></note>`;
+    const lasting = (value: number | string): string => `<duration>${value}</duration>`;
+    const bar = (first: string, { divisions = 1, number = 1, upper = '', lower = '' } = {}): string => {
+        const quarter = lasting(divisions);
+        const whole = lasting(4 * divisions);
+        const rest = ['D', 'E', 'F'].map((step) => tone(step, quarter)).join('');
+        return `<measure number="${number}">${attrs(divisions)}${first}${rest}${upper}
+            <backup>${whole}</backup>${lower || tone('C', whole, { octave: 3, voice: 5, staff: 2 })}</measure>`;
+    };
+    const mxl = (xml: string): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile('score.xml', Buffer.from(xml, 'utf8'));
+        return zip.toBuffer();
+    };
+    const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
+    const unflagged = <T extends { warnings: string[] }>(score: T): T => ({
+        ...score,
+        warnings: score.warnings.filter((code) => code !== CODE),
+    });
+    const readers: [string, (xml: string) => MusicalScore][] = [
+        ['raw', parseMusicXmlString],
+        ['compressed', (xml) => parseMxlFiles([mxl(xml)])],
+    ];
+
+    const expectOnlyTheWarningAdded = (omitted: string, music: (note: string) => string): void => {
+        const flagged = wrap(music(omitted));
+        const droppedAsUnpitched = wrap(music(omitted.replace(PITCH, '<unpitched/>')));
+        for (const [, read] of readers) {
+            const score = read(flagged);
+            const expected = read(droppedAsUnpitched);
+            expect(flags(score.warnings)).toEqual([CODE]);
+            expect(flags(expected.warnings)).toEqual([]);
+            expect(unflagged(score)).toStrictEqual(expected);
+            expect(flags(buildScoreData(score, null).warnings)).toEqual([CODE]);
+            expect(unflagged(buildScoreData(score, null))).toStrictEqual(buildScoreData(expected, null));
+        }
+    };
+
+    it.each(readers)('flags the lost note in a %s export whose bar still looks full', (_, read) => {
+        const score = read(wrap(bar(tone('C', ''))));
+        expect(score.notes.map((n) => [n.p, n.t, n.d])).toEqual([
+            [62, 0, plain(480)],
+            [48, 0, plain(1920)],
+            [64, 480, plain(480)],
+            [65, 960, plain(480)],
+        ]);
+        expect(score.measures.map((m) => m.dTicks)).toEqual([1920]);
+        expect(score.warnings).toEqual([CODE]);
+    });
+
+    it.each([
+        ['absent', '', 1],
+        ['empty', lasting(''), 1],
+        ['zero', lasting(0), 1],
+        ['negative', lasting(-1), 1],
+        ['unparseable', lasting('abc'), 1],
+        ['positive but under half a tick', lasting(1), 10_000],
+    ])('only adds the warning when the length is %s', (_, duration, divisions) => {
+        expectOnlyTheWarningAdded(tone('C', duration), (omitted) => bar(omitted, { divisions }));
+    });
+
+    it('only adds the warning for a chord member', () => {
+        expectOnlyTheWarningAdded(tone('G', '', { mark: '<chord/>' }), (omitted) =>
+            bar(tone('C', lasting(1)) + omitted),
+        );
+    });
+
+    it('only adds the warning for a second voice under a full first voice', () => {
+        expectOnlyTheWarningAdded(tone('A', '', { octave: 3, voice: 2 }), (omitted) =>
+            bar(tone('C', lasting(1)), {
+                upper: `<backup>${lasting(4)}</backup>${omitted}<forward>${lasting(4)}</forward>`,
+            }),
+        );
+    });
+
+    it('flags repeated omissions across bars and staves once', () => {
+        const lower = tone('C', '', { octave: 3, voice: 5, staff: 2 });
+        const xml = wrap(bar(tone('C', '') + tone('C', lasting(0)), { lower }) + bar(tone('C', ''), { number: 2 }));
+        for (const [, read] of readers) {
+            expect(flags(read(xml).warnings)).toEqual([CODE]);
+        }
+    });
+
+    it('flags once across merged movements and merged page sections', () => {
+        const clean = mxl(wrap(bar(tone('C', lasting(1)))));
+        const lossy = mxl(wrap(bar(tone('C', ''))));
+        const movements = parseMxlFiles([lossy, clean, lossy]);
+        expect(flags(movements.warnings)).toEqual([CODE]);
+        expect(movements.warnings).toContain('multiple_movements_concatenated');
+
+        const section = (file: Buffer, page: number) => ({
+            pages: 'pdf' as const,
+            score: buildScoreData(parseMxlFiles([file]), null),
+            sheets: { from: page, to: page },
+        });
+        expect(flags(mergeScoreDataParts([section(clean, 1), section(lossy, 2), section(lossy, 3)]).warnings)).toEqual([
+            CODE,
+        ]);
+        expect(flags(mergeScoreDataParts([section(clean, 1), section(clean, 2)]).warnings)).toEqual([]);
+    });
+
+    it.each([
+        ['a grace note', tone('C', '', { mark: '<grace/>' }) + tone('C', lasting(1))],
+        ['a cue note', tone('C', '', { mark: '<cue/>' })],
+        ['a rest', tone('C', '').replace(PITCH, '<rest/>')],
+        ['an unpitched note', tone('C', '').replace(PITCH, '<unpitched/>')],
+        ['a pitch outside the MIDI range', tone('C', '', { octave: 12 })],
+        ['a retained length', tone('C', lasting(1))],
+    ])('stays silent for %s', (_, first) => {
+        expect(flags(parseMusicXmlString(wrap(bar(first))).warnings)).toEqual([]);
+    });
+
+    it('stays silent when the shortest retained length is one tick', () => {
+        const score = parseMusicXmlString(wrap(bar(tone('C', lasting(1)), { divisions: 480 })));
+        expect(score.notes.some((n) => n.p === 60)).toBe(true);
+        expect(flags(score.warnings)).toEqual([]);
+    });
+
+    it('stays silent for an omission in a part that is not played', () => {
+        const ignored = `<part id="P2"><measure number="1">${tone('G', '')}</measure></part>`;
+        const score = parseMusicXmlString(wrap(bar(tone('C', lasting(1))), ignored));
+        expect(score.warnings).toEqual(['multi_part_collapsed']);
     });
 });

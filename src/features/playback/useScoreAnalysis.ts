@@ -34,6 +34,7 @@ interface Submission {
 interface Visit {
     docId: string;
     submission: Submission | null;
+    processing: { at: number; progress: number | null } | null;
     /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
     latestRowAt: number | null;
 }
@@ -98,6 +99,20 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         setState({ kind: enabled ? 'none' : 'unavailable' });
     }
 
+    const setVisitState = useCallback((visit: Visit, next: ScoreAnalysisState, at = 0) => {
+        if (visit.processing && at > 0 && at < visit.processing.at) {
+            return;
+        }
+        if (next.kind !== 'processing') {
+            visit.processing = null;
+            setState(next);
+            return;
+        }
+        const progress = next.progress ?? (visit.processing?.at === at ? visit.processing.progress : null);
+        visit.processing = { at, progress };
+        setState({ kind: 'processing', progress });
+    }, []);
+
     const applyStatus = useCallback(
         async (docIdNow: string): Promise<void> => {
             const visit = visitRef.current;
@@ -107,6 +122,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             // Only a read that started after the click can supersede, so each read takes its own snapshot.
             const submissionAtRead = visit.submission;
             const latestRowAtRead = visit.latestRowAt;
+            let rowAt = 0;
             /** Version of the row this read found, in epoch µs. */
             let foundRowAt = 0;
             const recordVersion = (
@@ -114,7 +130,8 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 updatedAt: string,
                 submission: Submission | null,
             ) => {
-                foundRowAt = Math.max(foundRowAt, toMicros(updatedAt));
+                rowAt = toMicros(updatedAt);
+                foundRowAt = Math.max(foundRowAt, rowAt);
                 if (outranksGenerate(visit, rowStatus, updatedAt) && submission) {
                     submission.superseded = true;
                 }
@@ -123,7 +140,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 // A newer row that arrived while this read was out is already on screen or being read.
                 const isOvertaken = visit.latestRowAt !== latestRowAtRead && (visit.latestRowAt ?? 0) > foundRowAt;
                 if (visitRef.current === visit && !isOvertaken) {
-                    setState(next);
+                    setVisitState(visit, next, rowAt);
                 }
             };
             let status;
@@ -208,7 +225,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 );
             }
         },
-        [setState],
+        [setVisitState],
     );
 
     // A layout effect, so the old visit ends with the commit. Passive cleanup can
@@ -217,7 +234,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submission: null, latestRowAt: null };
+        visitRef.current = { docId, submission: null, latestRowAt: null, processing: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
@@ -246,7 +263,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         }
         const submission: Submission = { clickedAt: new Date().toISOString(), superseded: false };
         visit.submission = submission;
-        setState({ kind: 'pending' });
+        setVisitState(visit, { kind: 'pending' });
         let result;
         try {
             result = await requestScoreAnalysis(docId);
@@ -261,13 +278,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         }
         // backlog_full — show copy, Generate/Retry remains available via failed UI.
         if (!result.ok && result.code === 'backlog_full') {
-            setState({ kind: 'failed', code: 'backlog_full' });
+            setVisitState(visit, { kind: 'failed', code: 'backlog_full' });
             return;
         }
         if (!result.ok) {
-            setState({ kind: 'failed', code: result.code ?? 'internal' });
+            setVisitState(visit, { kind: 'failed', code: result.code ?? 'internal' });
         }
-    }, [docId, enabled]);
+    }, [docId, enabled, setVisitState]);
 
     const refresh = useCallback(() => {
         if (enabled) {
@@ -282,7 +299,8 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
             }
-            if (toMicros(msg.updated_at) < (visit.latestRowAt ?? 0)) {
+            const at = toMicros(msg.updated_at);
+            if (at < (visit.latestRowAt ?? 0)) {
                 return;
             }
             if (outranksGenerate(visit, msg.status, msg.updated_at) && visit.submission) {
@@ -290,13 +308,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
             switch (msg.status) {
                 case 'pending':
-                    setState({ kind: 'pending' });
+                    setVisitState(visit, { kind: 'pending' }, at);
                     return;
                 case 'processing':
-                    setState({ kind: 'processing', progress: msg.progress ?? null });
+                    setVisitState(visit, { kind: 'processing', progress: msg.progress ?? null }, at);
                     return;
                 case 'failed':
-                    setState({ kind: 'failed', code: msg.error ?? 'internal' });
+                    setVisitState(visit, { kind: 'failed', code: msg.error ?? 'internal' }, at);
                     return;
                 case 'ready':
                     void applyStatus(docId);
@@ -307,7 +325,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 }
             }
         },
-        [docId, enabled, applyStatus],
+        [docId, enabled, applyStatus, setVisitState],
     );
 
     return { state, generate, refresh, applyBroadcast };
