@@ -133,6 +133,7 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
 
 const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
 const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+const CUMULATIVE_BARS_REVIEW_REASON = 'Several bars run long in a row. Check the beat before playing.';
 const DEFAULT_REVIEW_METER = { num: 4, den: 4 } as const;
 
 const reviewMeterAt = (timeSignatures: readonly ScoreTimeSig[], tick: number): { num: number; den: number } => {
@@ -146,20 +147,23 @@ const reviewMeterAt = (timeSignatures: readonly ScoreTimeSig[], tick: number): {
     return active;
 };
 
-const hasLongNonfinalMeasure = (score: ScoreData): boolean => {
-    const eighthTicks = score.ticksPerQuarter / 2;
+const longBarReviewReason = (score: ScoreData): string | null => {
+    let runExcess = 0;
+    let runReachedQuarter = false;
     for (let i = 0; i < score.measures.length - 1; i++) {
         const measure = score.measures[i];
         if (!measure) {
             continue;
         }
         const sig = reviewMeterAt(score.timeSignatures, measure.tick);
-        const expectedTicks = (sig.num * score.ticksPerQuarter * 4) / sig.den;
-        if (measure.dTicks - expectedTicks >= eighthTicks) {
-            return true;
+        const excess = measure.dTicks - (sig.num * score.ticksPerQuarter * 4) / sig.den;
+        if (excess >= score.ticksPerQuarter / 2) {
+            return LONG_BAR_REVIEW_REASON;
         }
+        runExcess = excess > 0 ? runExcess + excess : 0;
+        runReachedQuarter ||= runExcess >= score.ticksPerQuarter;
     }
-    return false;
+    return runReachedQuarter ? CUMULATIVE_BARS_REVIEW_REASON : null;
 };
 
 /** Why playback should wait for a review, worst reason first, or null when it need not. */
@@ -171,8 +175,9 @@ export const reviewBeforePlayReason = (score: ScoreData): string | null => {
         if (REVIEW_BEFORE_PLAY.has(entry.code)) {
             return entry.text;
         }
-        if (entry.code === 'measure_overfull' && hasLongNonfinalMeasure(score)) {
-            return LONG_BAR_REVIEW_REASON;
+        const longBarReason = entry.code === 'measure_overfull' ? longBarReviewReason(score) : null;
+        if (longBarReason) {
+            return longBarReason;
         }
     }
     return null;

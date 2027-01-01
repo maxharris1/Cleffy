@@ -275,10 +275,10 @@ describe('PlayheadController following', () => {
             advance(ms);
         };
         const step = (next: number) => seek(tickOf(next));
-        const zoom = (next: number) => {
+        const zoom = (next: number, nextTick = tick) => {
             renderScale = next;
             controller.wake();
-            advance(0);
+            advance(0, nextTick);
         };
         const setLayout = (next: DocumentLayout) => {
             layout = next;
@@ -323,17 +323,24 @@ describe('PlayheadController following', () => {
             player.settle();
             expect(player.lineShows()).toBe(!held);
 
-            const remeasure = () => {
+            const remeasure = (nextTick?: number) => {
                 const centered = reanchorView(store().view, estimate, actual, width, height, obscured);
                 const reanchored = clampScroll(centered, actual, width, height, obscured);
                 store().setView(reanchored);
                 const writes = watchScroll();
                 player.setLayout(actual);
-                player.zoom(reanchored.scale);
+                player.zoom(reanchored.scale, nextTick);
                 return { reanchored, writes };
             };
             return { ...player, remeasure };
         };
+        const playing = (options: Parameters<typeof paused>[0] = {}) => {
+            const player = paused(options);
+            store().setPlaybackStatus('playing');
+            player.advance(0);
+            return player;
+        };
+        const withinBar = tickOf(7) + 12;
 
         describe.each([false, true])('reduced motion %s', (reduce) => {
             it.each([
@@ -357,6 +364,78 @@ describe('PlayheadController following', () => {
                 expect(frames).toHaveLength(0);
                 player.controller.destroy();
             });
+        });
+
+        describe.each([false, true])('when the tick moves on the same frame, reduced motion %s', (reduce) => {
+            describe.each([
+                { name: 'portrait' },
+                { name: 'spread', spread: true },
+                { name: 'a tall line', scale: 2.05 },
+            ])('$name', ({ name, ...options }) => {
+                it.each(['advances', 'pauses'])(
+                    'shows the line on the first frame and 400 ms later as it %s',
+                    (then) => {
+                        vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                        const player = playing(options);
+                        if (then === 'pauses') {
+                            store().setPlaybackStatus('paused');
+                        }
+                        const { reanchored } = player.remeasure(withinBar);
+                        expect(player.lineShows(reanchored), name).toBe(false);
+                        expect(player.lineShows(), JSON.stringify(player.onScreen(player.lineEl))).toBe(true);
+                        expect(store().view.scale).toBe(reanchored.scale);
+                        if (then === 'pauses') {
+                            expect(frames).toHaveLength(0);
+                        }
+                        player.advance(400, then === 'pauses' ? withinBar : tickOf(7) + 300);
+                        expect(player.lineShows()).toBe(true);
+                        player.controller.destroy();
+                    },
+                );
+            });
+        });
+
+        it('leaves a line that stays visible in place when the tick moves too', () => {
+            const player = playing({ estimated: { ...page, width: page.width * 1.25 } });
+            const { writes } = player.remeasure(withinBar);
+            player.advance(400);
+            expect(player.lineShows()).toBe(true);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it.each(['off', 'suspended', 'held', 'panned'] as const)(
+            'does not scroll while %s as the tick moves',
+            (mode) => {
+                const player = playing({ held: mode === 'held' });
+                if (mode === 'panned') {
+                    player.controller.notifyUserGesture();
+                    expect(store().followMode).toBe('suspended');
+                } else if (mode !== 'held') {
+                    store().setFollowMode(mode);
+                }
+                const { writes } = player.remeasure(withinBar);
+                player.advance(400);
+                expect(player.lineShows()).toBe(false);
+                expect(writes).not.toHaveBeenCalled();
+                player.controller.destroy();
+            },
+        );
+
+        it('glides back on an explicit resume after a correction on a moving tick', () => {
+            const player = playing();
+            player.controller.notifyUserGesture();
+            const { reanchored } = player.remeasure(withinBar);
+            expect(player.lineShows()).toBe(false);
+            store().setFollowMode('on');
+            player.advance(0);
+            expect(store().view).toEqual(reanchored);
+            player.advance(400);
+            expect(player.lineShows()).toBe(true);
+            player.step(8);
+            player.settle();
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
         });
 
         it('leaves a visible line outside the comfort band in place', () => {
@@ -433,6 +512,21 @@ describe('PlayheadController following', () => {
             player.advance(400);
             expect(player.lineShows()).toBe(false);
             expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it.each([
+            { change: 'raster refresh', columns: 1, renderScale: 3 },
+            { change: 'column switch', columns: 2, renderScale: RENDER_SCALE },
+        ] as const)('keeps the height of the view on a $change as the tick moves', ({ columns, renderScale }) => {
+            store().setPlaybackStatus('paused');
+            const player = open({ measure: 7, scale: 2 });
+            store().setView({ ...store().view, scrollY: 0 });
+            player.setLayout(computeDocumentLayout([page, page], columns));
+            player.zoom(renderScale, withinBar);
+            player.advance(400);
+            expect(store().view.scrollY).toBe(0);
+            expect(player.lineShows()).toBe(false);
             player.controller.destroy();
         });
     });

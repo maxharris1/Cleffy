@@ -260,11 +260,11 @@ export class PlayheadController {
             } else {
                 if (checkStart) {
                     this.followTo(rect, 'start', renderScale);
+                } else if (!this.userFramed && pagesResized(previousLayout, layoutNow)) {
+                    this.followTo(rect, 'resize', renderScale);
                 }
                 if (tickMoved) {
                     this.followTo(rect, 'tick', renderScale);
-                } else if (!checkStart && !this.userFramed && pagesResized(previousLayout, layoutNow)) {
-                    this.followTo(rect, 'resize', renderScale);
                 }
             }
         }
