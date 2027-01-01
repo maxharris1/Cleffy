@@ -85,6 +85,15 @@ export interface LoopRegion {
     endTick: number;
 }
 
+/** All three values describe the same instant. */
+export interface PlaybackPosition {
+    tick: number;
+    /** Elapsed score time at the practice tempo. Keeps counting through a fermata, where `tick` stands still. */
+    seconds: number;
+    /** Practice BPM that `seconds` is measured at, not the local tempo at `tick`. */
+    bpm: number;
+}
+
 export interface PlaybackEngineOptions {
     score: ScoreData;
     bpm: number;
@@ -189,6 +198,11 @@ export class PlaybackEngine {
 
     /** Current musical position in ticks (drives the playhead each frame). */
     getPositionTicks(): number {
+        return this.getPosition().tick;
+    }
+
+    getPosition(): PlaybackPosition {
+        const bpm = this.bpmValue;
         if (
             !this.ctx ||
             this.status === 'idle' ||
@@ -196,13 +210,20 @@ export class PlaybackEngine {
             this.status === 'ended' ||
             this.status === 'loading'
         ) {
-            return this.pausedTick;
+            const { tick, baseSeconds } = this.anchorAt(this.pausedTick, 0, this.pausedHoldFraction);
+            return { tick, seconds: baseSeconds, bpm };
         }
-        this.advanceAnchor(this.ctx.currentTime);
-        const raw = tickAtSeconds(this.map, this.anchor.baseSeconds + (this.ctx.currentTime - this.anchor.ctxTime));
+        const now = this.ctx.currentTime;
+        this.advanceAnchor(now);
+        const clock = this.anchor.baseSeconds + (now - this.anchor.ctxTime);
+        const { totalTicks } = this.score;
         // Never regress below the anchor (count-in and the 50 ms seek ramp sit
         // "before" it) and never overshoot the final barline.
-        return Math.min(this.score.totalTicks, Math.max(this.anchor.tick, raw));
+        return {
+            tick: Math.min(totalTicks, Math.max(this.anchor.tick, tickAtSeconds(this.map, clock))),
+            seconds: Math.min(secondsAtTick(this.map, totalTicks), Math.max(this.anchor.baseSeconds, clock)),
+            bpm,
+        };
     }
 
     async play(options?: { countIn?: boolean }): Promise<void> {
@@ -594,6 +615,10 @@ export class PlaybackEngine {
     }
 
     private holdFraction(tick: number, now: number): number {
+        // Playback ends on reaching the final barline, so a hold there never starts.
+        if (tick >= this.score.totalTicks) {
+            return 0;
+        }
         const i = this.map.ticks.indexOf(tick);
         const duration = this.map.hold[i] ?? 0;
         if (!duration) {
