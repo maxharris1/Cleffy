@@ -10,6 +10,7 @@ export interface ScoreDataPart {
     sheets: { from: number; to: number };
     /** Unresolved tie-starts at end of this part's MusicXML (from parse). */
     openTiesAtEnd?: number;
+    returnWithoutOpening?: number;
 }
 
 const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
@@ -217,6 +218,30 @@ const returnsToSharedSheet = (part: ScoreDataPart): boolean => {
     return left >= 0 && pages.includes(shared, left);
 };
 
+export const firstReturnWithoutOpening = (
+    marks: readonly { repeatForward: boolean; repeatBackward: boolean }[],
+): number | undefined => {
+    for (let i = 0; i < marks.length; i++) {
+        const mark = marks[i]!;
+        if (mark.repeatForward) {
+            return undefined;
+        }
+        if (mark.repeatBackward) {
+            return i;
+        }
+    }
+    return undefined;
+};
+
+const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): boolean => {
+    if (later.returnWithoutOpening === undefined) {
+        return false;
+    }
+    const page = withPdfPages(later).measures.find((m) => m.srcIndex === later.returnWithoutOpening)?.page ?? -1;
+    const overlaps = earlier.sheets.to >= later.sheets.from;
+    return !(overlaps && page === later.sheets.from - 1);
+};
+
 /** Whether parallel merge should fall back to a full serial Audiveris run. */
 export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons: string[] } => {
     const reasons: string[] = [];
@@ -237,6 +262,9 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
         }
         if (earlier.sheets.to >= later.sheets.from && returnsToSharedSheet(later)) {
             reasons.push(`overlap_revisited sheet=${later.sheets.from}`);
+        }
+        if (orphanReturnPastOverlap(earlier, later)) {
+            reasons.push(`repeat_opens_before sheet=${later.sheets.from}`);
         }
     }
     return { unsafe: reasons.length > 0, reasons };
