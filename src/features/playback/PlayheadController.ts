@@ -91,7 +91,7 @@ const FOLLOW_BOTTOM_FRAC = 0.85;
 const FOLLOW_ANCHOR_X = 0.35;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
-const FLOAT_NOISE_PX = 0.01;
+const FLOAT_NOISE_PX = 1e-7;
 
 /** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
 const LINE_HALF_WIDTH_PX = 1;
