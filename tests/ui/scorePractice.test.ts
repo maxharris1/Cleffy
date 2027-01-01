@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
 const ROOT = process.cwd();
 const PAST_TEMPO_SAVE_MS = 700;
+const PAST_GLIDE_MS = 250;
 
 describe('the score practice fixture stays out of production', () => {
     it('is named by no app source, page entry or build config', () => {
@@ -203,6 +204,35 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             };
         });
 
+    const watchStrip = (page: Page) =>
+        page.evaluate(() => {
+            const frames = { seen: 0, hidden: new Set<string>() };
+            const sample = () => {
+                const frame = document.querySelector('[data-strip-frame]')?.getBoundingClientRect();
+                const marks = document.querySelectorAll('[data-strip-highlight], [data-strip-playhead]');
+                if (frame && marks.length === 2) {
+                    frames.seen += 1;
+                    for (const mark of marks) {
+                        const { top, bottom } = mark.getBoundingClientRect();
+                        if (top < frame.top - 1 || bottom > frame.bottom + 1) {
+                            const label = document.querySelector('[aria-label="Studio"]')!.textContent;
+                            frames.hidden.add(/m\. \d+/.exec(label)?.[0] ?? label);
+                        }
+                    }
+                }
+                requestAnimationFrame(sample);
+            };
+            requestAnimationFrame(sample);
+            Object.assign(window, { __stripFrames: frames });
+        });
+
+    const watchedFrames = (page: Page) =>
+        page.evaluate(() => {
+            const { seen, hidden } = (window as unknown as { __stripFrames: { seen: number; hidden: Set<string> } })
+                .__stripFrames;
+            return { seen, hidden: [...hidden] };
+        });
+
     const handGuide = (page: Page, name: 'Left' | 'Right') =>
         page.getByRole('group', { name: `${name} hand guide`, exact: true });
 
@@ -298,52 +328,65 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         );
     }, 60_000);
 
-    it('follows the music from page 1 to page 2 in the Studio strip, then hands back to the score', async () => {
-        await withFixture('', async (page) => {
-            const studio = page.getByRole('button', { name: 'Studio', exact: true });
-            const next = page.getByRole('button', { name: 'Next measure' });
-            const host = page.getByRole('region', { name: 'Studio', exact: true });
-            const back = host.getByRole('button', { name: 'Back to score' });
+    it.each([
+        { width: 1280, height: 800 },
+        { width: 390, height: 844 },
+    ])(
+        'follows the music in the Studio strip at $width px wide, then hands back to the score',
+        async (viewport) => {
+            const drive = async (page: Page) => {
+                const studio = page.getByRole('button', { name: 'Studio', exact: true });
+                const next = page.getByRole('button', { name: 'Next measure' });
+                const host = page.getByRole('region', { name: 'Studio', exact: true });
+                const back = host.getByRole('button', { name: 'Back to score' });
 
-            await studio.click();
-            await back.waitFor();
-            await host.getByRole('heading', { name: 'Practice study' }).waitFor();
-            await waitForStrip(page, 0);
-            const first = await stripMarks(page);
-            expect(first.x).toBeCloseTo(0.1761, 2);
-            expect(first.fits).toBe(true);
+                await studio.click();
+                await back.waitFor();
+                await host.getByRole('heading', { name: 'Practice study' }).waitFor();
+                await waitForStrip(page, 0);
+                const first = await stripMarks(page);
+                expect(first.x).toBeCloseTo(0.1761, 2);
+                expect(first.fits).toBe(true);
 
-            for (let n = 1; n <= 8; n++) {
-                await next.click();
-                await measureLabel(page, n).waitFor();
-            }
-            await waitForStrip(page, 1);
-            expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
-            const turned = await stripMarks(page);
-            expect(turned.x).toBeCloseTo(0.0894, 2);
-            expect(turned.x0).toBeCloseTo(0.0242, 2);
-            expect(turned.x1).toBeCloseTo(0.2889, 2);
-            expect(turned.top).toBeCloseTo(0.0715, 2);
-            expect(turned.bottom).toBeCloseTo(0.4315, 2);
-            expect(turned.fits).toBe(true);
+                await watchStrip(page);
+                for (let n = 1; n <= 8; n++) {
+                    await next.click();
+                    await measureLabel(page, n).waitFor();
+                    await page.waitForTimeout(PAST_GLIDE_MS);
+                }
+                const watched = await watchedFrames(page);
+                expect(watched.hidden).toEqual([]);
+                expect(watched.seen).toBeGreaterThan(20);
+                await waitForStrip(page, 1);
+                expect(await host.getByText('m. 8 / 14', { exact: true }).isVisible()).toBe(true);
+                const turned = await stripMarks(page);
+                expect(turned.x).toBeCloseTo(0.0894, 2);
+                expect(turned.x0).toBeCloseTo(0.0242, 2);
+                expect(turned.x1).toBeCloseTo(0.2889, 2);
+                expect(turned.top).toBeCloseTo(0.0715, 2);
+                expect(turned.bottom).toBeCloseTo(0.4315, 2);
+                expect(turned.fits).toBe(true);
 
-            const sheet = (await page.locator('canvas[data-strip-page="1"]').boundingBox())!;
-            await page.mouse.click(sheet.x + 0.8 * sheet.width, sheet.y + 0.25 * sheet.height);
-            await measureLabel(page, 10).waitFor();
+                const sheet = (await page.locator('canvas[data-strip-page="1"]').boundingBox())!;
+                await page.mouse.click(sheet.x + 0.8 * sheet.width, sheet.y + 0.25 * sheet.height);
+                await measureLabel(page, 10).waitFor();
 
-            await page.keyboard.press('Escape');
-            expect(await host.count()).toBe(0);
-            expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
-            await waitForNotation(page, 1);
-            await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(0.6648, 2);
+                await page.keyboard.press('Escape');
+                expect(await host.count()).toBe(0);
+                expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
+                await waitForNotation(page, 1);
+                await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(0.6648, 2);
 
-            await studio.click();
-            await waitForStrip(page, 1);
-            await back.click();
-            expect(await host.count()).toBe(0);
-            expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
-        });
-    }, 60_000);
+                await studio.click();
+                await waitForStrip(page, 1);
+                await back.click();
+                expect(await host.count()).toBe(0);
+                expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
+            };
+            await withFixture('', drive, { viewport });
+        },
+        60_000,
+    );
 
     it('keeps a muted hand, slower tempo and loop from Studio on a phone', async () => {
         await withFixture(
