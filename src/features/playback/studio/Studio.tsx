@@ -198,6 +198,7 @@ export const Studio = ({
     const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
     const Guide = guide ?? openPiano ?? PitchHandReadout;
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
+    const pageStatic = snapshot.performedIndex >= 0 && snapshot.pageAnchor === null;
     const guideProps: StudioGuideProps = {
         snapshot,
         pitchRange: studioPitchRange(score),
@@ -299,6 +300,17 @@ export const Studio = ({
                     Back to score
                 </button>
                 <h1 className="min-w-0 flex-1 truncate font-display text-lg font-semibold">{title}</h1>
+                <p
+                    role="status"
+                    aria-live="polite"
+                    className="text-xs font-medium leading-4 text-amber-700 empty:-ml-2"
+                >
+                    {pageStatic ? (
+                        <>
+                            Static page<span className="sr-only">. The page cannot follow playback here.</span>
+                        </>
+                    ) : null}
+                </p>
                 {localPiano ? (
                     <>
                         <button
@@ -306,7 +318,7 @@ export const Studio = ({
                             aria-label="Piano"
                             aria-pressed={pianoMode !== 'hands'}
                             onClick={togglePiano}
-                            className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-sm font-medium transition-colors motion-reduce:transition-none ${
+                            className={`flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-sm font-medium leading-tight transition-colors motion-reduce:transition-none ${
                                 pianoMode === 'hands' ? 'hover:bg-ink/5' : 'bg-accent-soft text-accent'
                             }`}
                         >
