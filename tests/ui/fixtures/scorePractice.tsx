@@ -215,10 +215,28 @@ const LONG_BAR_SCORE: Partial<ScoreData> = {
     warnings: ['measure_overfull'],
 };
 
+const CUMULATIVE_BARS = [
+    { tick: 0, dTicks: 2080 },
+    { tick: 2080, dTicks: 2080 },
+    { tick: 4160, dTicks: 2080 },
+    { tick: 6240, dTicks: 1920 },
+    { tick: 8160, dTicks: 1920 },
+    { tick: 10080, dTicks: 1920 },
+];
+
+const CUMULATIVE_BARS_SCORE: Partial<ScoreData> = {
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    totalTicks: 12000,
+    measures: SCORE.measures.slice(1, 7).map((measure, i) => ({ ...measure, ...CUMULATIVE_BARS[i]! })),
+    notes: CUMULATIVE_BARS.map(({ tick }) => ({ t: tick, d: 1728, p: 72, h: 0 })),
+    warnings: ['measure_overfull'],
+};
+
 const STATES = new Map([
     ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
     ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
     ['long_bar', readyWith(LONG_BAR_SCORE)],
+    ['cumulative_bars', readyWith(CUMULATIVE_BARS_SCORE)],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
     ['five_lines', readyWith(FIVE_LINES_SCORE)],
     ['missing_tempo', readyWith({ defaultBpm: null, tempos: undefined })],
