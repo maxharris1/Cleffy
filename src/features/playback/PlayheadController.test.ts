@@ -692,6 +692,116 @@ describe('PlayheadController following', () => {
         player.controller.destroy();
     });
 
+    describe('a tall system in a zoomed view', () => {
+        const SYSTEM_HEIGHT = (tinyScore.systems[2]!.y1 - tinyScore.systems[2]!.y0) * LAYOUT.layouts[1]!.height;
+        const STRIPS = { top: 60, bottom: 80 };
+        const NOISE_PX = 1e-6;
+        const tall = (lineHeight: number, viewport: { width: number; height: number }, obscured: ObscuredEdges) => ({
+            viewport,
+            obscured,
+            scale: lineHeight / SYSTEM_HEIGHT,
+            bandBottom: viewport.height - obscured.bottom,
+        });
+        const between = { width: 1280, height: 740 };
+        const expectInBand = (
+            player: ReturnType<typeof open>,
+            { obscured, bandBottom }: ReturnType<typeof tall>,
+            when: string,
+        ) => {
+            const { top, bottom } = player.onScreen(player.lineEl);
+            expect(top, when).toBeGreaterThanOrEqual(obscured.top - NOISE_PX);
+            expect(bottom, when).toBeLessThanOrEqual(bandBottom + NOISE_PX);
+        };
+
+        describe.each([false, true])('reduced motion %s', (reduce) => {
+            it.each([
+                { name: '560px between two strips', setup: tall(560, between, STRIPS), top: 100 },
+                {
+                    name: '95% of a desktop score',
+                    setup: tall(634, { width: 1280, height: 667 }, { top: 0, bottom: 0 }),
+                    top: 33,
+                },
+                {
+                    name: '95% of a landscape score',
+                    setup: tall(308.75, { width: 896, height: 325 }, { top: 0, bottom: 0 }),
+                    top: 16.25,
+                },
+                { name: 'an exact fit', setup: tall(600, between, STRIPS), top: 60 },
+                {
+                    name: 'an exact fit 600.3px tall',
+                    setup: tall(600.3, { width: 1280, height: 600.3 + 140 }, STRIPS),
+                    top: 60,
+                },
+                {
+                    name: 'an exact fit 604.2px tall',
+                    setup: tall(604.2, { width: 1280, height: 604.2 + 140 }, STRIPS),
+                    top: 60,
+                },
+            ])('shows all of $name on the first frame and after settling', ({ setup, top }) => {
+                vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                const player = open({ measure: 3, ...setup });
+                player.step(5);
+                expectInBand(player, setup, 'first frame');
+                const first = store().view;
+                player.settle();
+                expectInBand(player, setup, 'settled');
+                expect(store().view).toEqual(first);
+                expect(store().view.scale).toBe(setup.scale);
+                expect(player.onScreen(player.lineEl).top).toBeCloseTo(top, 5);
+                player.controller.destroy();
+            });
+
+            it.each([
+                { name: 'still fits above the lower edge', setup: tall(520, between, STRIPS), top: 132 },
+                { name: 'is half a pixel too tall', setup: tall(600.5, between, STRIPS), top: 132 },
+                { name: 'is 0.005px too tall', setup: tall(600.005, between, STRIPS), top: 132 },
+                { name: 'is 0.00001px too tall', setup: tall(600.00001, between, STRIPS), top: 132 },
+                {
+                    name: 'is 0.008px too tall at 4.3x',
+                    setup: tall(613.008, { width: 1280, height: 753 }, STRIPS),
+                    top: 133.56,
+                },
+            ])('keeps the usual anchor when the line $name', ({ setup, top }) => {
+                vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                const player = open({ measure: 3, ...setup });
+                player.step(5);
+                player.settle();
+                expect(player.onScreen(player.lineEl).top).toBeCloseTo(top, 5);
+                player.controller.destroy();
+            });
+        });
+
+        it.each([
+            { name: '0.008px under the top strip', top: 59.992, jumps: true },
+            { name: '0.008px under the bottom strip', top: 660.008 - SYSTEM_HEIGHT, jumps: true },
+            { name: 'flush with the top strip', top: 60, jumps: false },
+            { name: 'flush with the bottom strip', top: 660 - SYSTEM_HEIGHT, jumps: false },
+        ])('on the first frame, a line $name jumps: $jumps', ({ top, jumps }) => {
+            const player = open({ measure: 3, viewport: between, obscured: STRIPS });
+            store().setView({ ...store().view, scrollY: topOfSystem(2) - top });
+            player.step(5);
+            expect(player.onScreen(player.lineEl).top).toBeCloseTo(jumps ? 132 : top, 5);
+            player.settle();
+            expect(player.onScreen(player.lineEl).top).toBeCloseTo(132, 5);
+            player.controller.destroy();
+        });
+
+        it('keeps an already visible line whole on every frame of the glide', () => {
+            const setup = tall(560, between, STRIPS);
+            const player = open({ measure: 3, ...setup });
+            const before = { ...store().view, scrollY: topOfSystem(2, setup.scale) - 62 };
+            store().setView(before);
+            player.step(5);
+            expect(store().view.scrollY).toBe(before.scrollY);
+            for (let frame = 0; frame < 20; frame++) {
+                player.advance(20);
+                expectInBand(player, setup, `frame ${frame}`);
+            }
+            expect(player.onScreen(player.lineEl).top).toBeCloseTo(100, 5);
+            player.controller.destroy();
+        });
+    });
+
     it('still jumps to a visible destination with reduced motion', () => {
         vi.stubGlobal('matchMedia', () => ({ matches: true }));
         const player = open({ measure: 2, viewport: DESKTOP });

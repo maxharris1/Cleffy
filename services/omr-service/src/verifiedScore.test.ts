@@ -1133,4 +1133,189 @@ describe('buildVerifiedScoreData', () => {
         expect(error).toBeInstanceOf(JobError);
         expect(error).toMatchObject({ code });
     });
+
+    describe('unsupported playback jumps', () => {
+        const FIVE_BAR_STEPS = ['C', 'D', 'E', 'F', 'G'] as const;
+        const fiveBars = (extras: Record<number, { start?: string; end?: string }> = {}): string =>
+            singlePart(
+                FIVE_BAR_STEPS.map((step, index) => {
+                    const bar = index + 1;
+                    const attrs =
+                        bar === 1 ? `<attributes><divisions>1</divisions>${timeSignature('4')}</attributes>` : '';
+                    const { start = '', end = '' } = extras[bar] ?? {};
+                    return `<measure number="${bar}">${attrs}${start}${wholeNote(step)}${end}</measure>`;
+                }).join(''),
+            );
+        const dir = (content: string): string => `<direction>${content}</direction>`;
+
+        const daCapoStandaloneXml = fiveBars({
+            3: { end: '<sound fine="yes"/>' },
+            5: { end: '<sound dacapo="yes"/>' },
+        });
+
+        const jumpCases: Array<[string, string, 'dacapo' | 'dalsegno' | 'tocoda']> = [
+            ['standalone dacapo="yes" with fine="yes"', daCapoStandaloneXml, 'dacapo'],
+            [
+                'directed dacapo="yes" with fine="yes"',
+                fiveBars({
+                    3: { end: dir('<sound fine="yes"/>') },
+                    5: { end: dir('<sound dacapo="yes"/>') },
+                }),
+                'dacapo',
+            ],
+            [
+                'standalone dalsegno with paired segno and valid tempo',
+                fiveBars({
+                    2: { start: '<sound segno="A"/>' },
+                    5: { end: '<sound dalsegno="A" tempo="96"/>' },
+                }),
+                'dalsegno',
+            ],
+            [
+                'directed dalsegno with paired segno and valid tempo',
+                fiveBars({
+                    2: { start: dir('<sound segno="A"/>') },
+                    5: { end: dir('<sound dalsegno="A" tempo="96"/>') },
+                }),
+                'dalsegno',
+            ],
+            [
+                'directed tocoda with paired coda',
+                fiveBars({
+                    3: { end: dir('<sound tocoda="coda1"/>') },
+                    5: { start: dir('<sound coda="coda1"/>') },
+                }),
+                'tocoda',
+            ],
+            [
+                'standalone tocoda with paired coda',
+                fiveBars({
+                    3: { end: '<sound tocoda="coda1"/>' },
+                    5: { start: '<sound coda="coda1"/>' },
+                }),
+                'tocoda',
+            ],
+            [
+                'directed dacapo="yes" with valid tempo and dynamics',
+                fiveBars({
+                    5: { end: dir('<sound dacapo="yes" tempo="120" dynamics="80"/>') },
+                }),
+                'dacapo',
+            ],
+            ['dacapo with padded yes value', fiveBars({ 5: { end: '<sound dacapo=" yes"/>' } }), 'dacapo'],
+            ['empty dalsegno attribute', fiveBars({ 5: { end: '<sound dalsegno=""/>' } }), 'dalsegno'],
+            ['empty tocoda attribute in direction', fiveBars({ 3: { end: dir('<sound tocoda=""/>') } }), 'tocoda'],
+        ];
+
+        it.each(
+            jumpCases.flatMap(([name, xml, attr]): Array<[string, VerifiedScoreInput, string]> => [
+                [name, { format: 'musicxml', xml }, attr],
+                [`${name} (MXL)`, { format: 'mxl', bytes: mxlOf(xml) }, attr],
+            ]),
+        )('rejects unsupported jump without returning a score: %s', (_name, input, attr) => {
+            let result: unknown;
+            let error: unknown;
+            try {
+                result = buildVerifiedScoreData(input);
+            } catch (caught) {
+                error = caught;
+            }
+            expect(result).toBeUndefined();
+            expect(error).toBeInstanceOf(JobError);
+            expect(error).toMatchObject({ code: ERROR_CODES.musicXmlParseFailed });
+            expect((error as Error).message).toContain(`Unsupported playback jump: ${attr} on <sound>`);
+        });
+
+        it('ignores jump text in prose directions and XML comments in both formats', () => {
+            const plain = buildVerifiedScoreData({ format: 'musicxml', xml: fiveBars() });
+            const xml = fiveBars({
+                3: { end: dir('<direction-type><words>D.C. al Fine</words></direction-type>') },
+                5: { end: '<!-- <sound dacapo="yes" dalsegno="A" tocoda="coda1"/> -->' },
+            });
+            const fromXml = buildVerifiedScoreData({ format: 'musicxml', xml });
+            const fromMxl = buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) });
+
+            expect(fromXml).toEqual(plain);
+            expect(fromMxl).toEqual(fromXml);
+        });
+
+        it.each<
+            [
+                string,
+                string,
+                (
+                    score: ReturnType<typeof buildVerifiedScoreData>,
+                    plain: ReturnType<typeof buildVerifiedScoreData>,
+                ) => void,
+            ]
+        >([
+            [
+                'ordinary tempo and dynamics on sound',
+                fiveBars({ 1: { start: dir('<sound tempo="84" dynamics="70"/>') } }),
+                (score, plain) => {
+                    expect(score.tempos).toEqual([{ tick: 0, bpm: 84, src: 'sound' }]);
+                    expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 3, 4]);
+                    expect(score.warnings).toEqual(plain.warnings);
+                    expect(score.notes).toEqual(plain.notes.map((note) => ({ ...note, v: 0.57 })));
+                },
+            ],
+            [
+                'legacy inactive dacapo="no" standalone and in a direction',
+                fiveBars({
+                    3: { end: '<sound dacapo="no"/>' },
+                    5: { end: dir('<sound dacapo="no"/>') },
+                }),
+                (score, plain) => {
+                    expect(score).toEqual(plain);
+                },
+            ],
+            [
+                'isolated destination markers without a jump',
+                fiveBars({
+                    2: { start: '<sound segno="A"/>' },
+                    3: { end: dir('<sound fine="yes"/>') },
+                    5: { start: '<sound coda="c"/>' },
+                }),
+                (score, plain) => {
+                    expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 3, 4]);
+                    expect(score).toEqual(plain);
+                },
+            ],
+            [
+                'barline repeats with alternate endings',
+                REPEAT_XML,
+                (score) => {
+                    expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 0, 2]);
+                    expect(score.notes.map((note) => note.p)).toEqual([69, 71, 69, 60]);
+                    expect(score.warnings).toContain('repeats_unrolled');
+                },
+            ],
+            [
+                'barline repeats with ties across alternate endings',
+                TIED_ENDINGS_XML,
+                (score) => {
+                    expect(score.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 0, 1, 3, 4]);
+                    expect(score.warnings).toContain('repeats_unrolled');
+                    expect(score.notes).toHaveLength(15);
+                    expect(score.notes[3]).toEqual({ t: 1920, d: 2592, p: 43, h: 1 });
+                    expect(score.notes[10]).toEqual({ t: 7680, d: 4320, p: 43, h: 1 });
+                },
+            ],
+        ])('keeps playback unchanged: %s', (_name, xml, check) => {
+            const plain = buildVerifiedScoreData({ format: 'musicxml', xml: fiveBars() });
+            const fromXml = buildVerifiedScoreData({ format: 'musicxml', xml });
+            const fromMxl = buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) });
+
+            expect(scoreDataSchema.safeParse(fromXml).success).toBe(true);
+            expect(fromMxl).toEqual(fromXml);
+            check(fromXml, plain);
+        });
+
+        it('leaves the optical parser path unchanged for scores carrying jump attributes', () => {
+            const optical = buildScoreData(parseMusicXmlString(daCapoStandaloneXml), null);
+
+            expect(optical.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 3, 4]);
+            expect(optical.notes.map((note) => note.p)).toEqual([60, 62, 64, 65, 67]);
+        });
+    });
 });
