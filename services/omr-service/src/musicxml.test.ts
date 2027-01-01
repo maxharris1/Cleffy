@@ -1025,35 +1025,68 @@ describe('tempo', () => {
             firstMeasure: 0,
             printed: false,
             worded: false,
-            relativeFirst: false,
+            lastRelativeBeforeRate: null,
+            markedDownbeats: [],
+            endsOnWord: false,
             rampOpenAtEnd: false,
         };
 
         it.each([
             ['no marks', ['', ''], {}],
-            ['a printed number', [soundTempo(120)], { printed: true }],
-            ['a heading', [words('Allegro')], { worded: true }],
-            ['a heading overruled by a number', [words('Allegro'), soundTempo(120)], { printed: true, worded: true }],
-            ['a leading rit.', [words('rit.'), ''], { relativeFirst: true }],
-            ['a leading "a tempo"', [words('a tempo'), soundTempo(120)], { printed: true, relativeFirst: true }],
+            ['a printed number', [soundTempo(120)], { printed: true, markedDownbeats: [0] }],
+            ['a heading', [words('Allegro')], { worded: true, markedDownbeats: [0] }],
+            [
+                'a heading overruled by a number',
+                [words('Allegro'), soundTempo(120)],
+                { printed: true, worded: true, markedDownbeats: [1] },
+            ],
+            ['a leading rit.', [words('rit.'), ''], { lastRelativeBeforeRate: 0, markedDownbeats: [0] }],
+            [
+                'relative marks on both sides of the first number',
+                [words('rit.'), words('a tempo'), soundTempo(120), words('rit.'), words('a tempo')],
+                { printed: true, lastRelativeBeforeRate: 1, markedDownbeats: [0, 1, 2, 3, 4] },
+            ],
+            [
+                'a rit. replaced by a number on the same beat',
+                [words('rit.') + soundTempo(120)],
+                { printed: true, markedDownbeats: [0] },
+            ],
             [
                 'a rit. left first by an overruled heading',
                 [words('Allegro'), words('rit.'), soundTempo(120)],
-                { printed: true, worded: true, relativeFirst: true },
+                { printed: true, worded: true, lastRelativeBeforeRate: 1, markedDownbeats: [1, 2] },
             ],
             [
                 'a rit. that runs into the last barline',
                 [soundTempo(120), words('rit.'), ''],
-                { printed: true, rampOpenAtEnd: true },
+                { printed: true, rampOpenAtEnd: true, markedDownbeats: [0, 1] },
             ],
-            ['a rit. ended by "a tempo"', [soundTempo(120), words('rit.'), words('a tempo')], { printed: true }],
+            [
+                'a rit. ended by "a tempo"',
+                [soundTempo(120), words('rit.'), words('a tempo')],
+                { printed: true, markedDownbeats: [0, 1, 2] },
+            ],
             [
                 'a rit. that reaches its four-bar limit at the last barline',
                 [soundTempo(120), words('rit.'), '', '', ''],
-                { printed: true },
+                { printed: true, markedDownbeats: [0, 1] },
             ],
         ])('reads %s', (_name, leads, expected) => {
             expect(factsOf(...leads)).toEqual([{ ...none, ...expected }]);
+        });
+
+        it.each([
+            ['a heading after the last note', '', 'Allegro', { worded: true, endsOnWord: true }],
+            [
+                'a heading after the last note that a number overrules',
+                soundTempo(120),
+                'Allegro',
+                { printed: true, worded: true, markedDownbeats: [0] },
+            ],
+            ['an "a tempo" after the last note as one in the next bar', '', 'a tempo', { lastRelativeBeforeRate: 1 }],
+        ])('reads %s', (_name, lead, tail, expected) => {
+            const xml = wrap(bar(ATTRS_44 + lead).replace('</measure>', `${words(tail)}</measure>`));
+            expect(parseMusicXmlString(xml).movementTempos).toEqual([{ ...none, ...expected }]);
         });
 
         it('keeps each movement apart, with the bar it starts on', () => {
@@ -1063,10 +1096,21 @@ describe('tempo', () => {
                 return zip.toBuffer();
             };
             expect(
-                parseMxlFiles([movement(words('Allegro'), ''), movement(soundTempo(90), words('rit.'))]).movementTempos,
+                parseMxlFiles([
+                    movement(words('Allegro'), ''),
+                    movement(words('a tempo'), soundTempo(90), words('rit.')),
+                ]).movementTempos,
             ).toEqual([
-                { ...none, worded: true },
-                { ...none, firstMeasure: 2, printed: true, rampOpenAtEnd: true },
+                { ...none, worded: true, markedDownbeats: [0] },
+                {
+                    firstMeasure: 2,
+                    printed: true,
+                    worded: false,
+                    lastRelativeBeforeRate: 2,
+                    markedDownbeats: [2, 3, 4],
+                    endsOnWord: false,
+                    rampOpenAtEnd: true,
+                },
             ]);
         });
     });

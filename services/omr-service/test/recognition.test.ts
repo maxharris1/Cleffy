@@ -852,15 +852,46 @@ describe('opening pickup after picture-only covers', () => {
             expect(timings?.parallelFallbackReasons).toEqual(['tempo_word_vs_number sheet=2']);
         });
 
-        it.each<[string, BarMarks]>([
+        it.each<[string, BarMarks, number[]?]>([
             ['an unmarked linear book', {}],
             ['a slowdown with no rate to bend', { 4: { directions: words('rit.') } }],
             [
                 'a repeat that prints its own opening rate',
                 repeatFiveToSeven({ 1: { directions: quarter(110) }, 5: { directions: quarter(101) } }),
             ],
-        ])('keeps the two-range merge for %s', async (_name, marks) => {
-            const { score, timings, fullRead } = await analyzeWaltz(marks);
+            [
+                'a repeat that prints its own opening rate after a slowdown settled on the shared sheet',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    3: { directions: words('rit.') },
+                    4: { directions: words('a tempo') },
+                    5: { directions: quarter(101) },
+                }),
+            ],
+            [
+                'a repeat whose own opening rate ends a slowdown',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    4: { directions: words('rit.') },
+                    5: { directions: quarter(101) },
+                }),
+            ],
+            [
+                'a repeat with its own rate that opens a new movement after a word heading',
+                repeatFiveToSeven({ 1: { directions: words('Allegro') }, 5: { directions: quarter(101) } }),
+                [5],
+            ],
+            [
+                'a repeat with its own rate that opens a new movement after an unfinished slowdown',
+                repeatFiveToSeven({
+                    1: { directions: quarter(110) },
+                    4: { directions: words('rit.') },
+                    5: { directions: words('Allegro') },
+                }),
+                [5],
+            ],
+        ])('keeps the two-range merge for %s', async (_name, marks, movementStarts) => {
+            const { score, timings, fullRead } = await analyzeWaltz(marks, movementStarts);
             expect(timings?.parallelPath).toBe('merged');
             expect(timings?.parallelFallbackReasons).toBeUndefined();
             const positions = (book: ScoreData) =>

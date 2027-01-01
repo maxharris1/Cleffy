@@ -379,13 +379,15 @@ describe('seamIsUnsafe', () => {
             firstMeasure: 0,
             printed: false,
             worded: false,
-            relativeFirst: false,
+            lastRelativeBeforeRate: null,
+            markedDownbeats: [],
+            endsOnWord: false,
             rampOpenAtEnd: false,
             ...overrides,
         });
         const PRINTED = facts({ printed: true });
         const WORDED = facts({ worded: true });
-        const RELATIVE = facts({ relativeFirst: true });
+        const RELATIVE = facts({ lastRelativeBeforeRate: 1 });
         const OPEN_RAMP = facts({ printed: true, rampOpenAtEnd: true });
         const reasonsFor = (
             earlier: MovementTempoFacts[] | undefined,
@@ -403,6 +405,38 @@ describe('seamIsUnsafe', () => {
             ['a relative mark after a word', [WORDED], [RELATIVE], 'tempo_context_at_start sheet=2'],
             ['a word then a number', [WORDED], [PRINTED], 'tempo_word_vs_number sheet=2'],
             ['a number then a word', [PRINTED], [WORDED], 'tempo_word_vs_number sheet=2'],
+            [
+                'a relative mark past the shared sheet, before the later range has a rate',
+                [PRINTED],
+                [facts({ printed: true, lastRelativeBeforeRate: 1, markedDownbeats: [2] })],
+                'tempo_context_at_start sheet=2',
+            ],
+            [
+                'a gradual change that runs past the first bar after the join',
+                [OPEN_RAMP],
+                [facts({ printed: true, markedDownbeats: [0, 2] })],
+                'tempo_ramp_at_seam sheets=1-2',
+            ],
+            [
+                'an overruled word that ends the shared movement and sets the rate of the next one',
+                [PRINTED],
+                [facts({ worded: true, endsOnWord: true }), facts({ firstMeasure: 1 })],
+                'tempo_word_vs_number sheet=2',
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 132, src: 'word' as const }] },
+            ],
+            [
+                'an "a tempo" that ends the shared movement and sets the rate of the next one',
+                [PRINTED],
+                [facts({ lastRelativeBeforeRate: 1 }), facts({ firstMeasure: 1 })],
+                'tempo_context_at_start sheet=2',
+            ],
+            [
+                'a movement that may continue across a shared sheet with no music',
+                [WORDED],
+                [PRINTED],
+                'tempo_word_vs_number sheet=2',
+                onPages(1, 2),
+            ],
             [
                 'a number in the movement that opens on the shared sheet',
                 [facts(), WORDED],
@@ -423,7 +457,55 @@ describe('seamIsUnsafe', () => {
             ['a relative mark with no earlier rate', [facts()], [RELATIVE]],
             ['a relative mark that opens the earlier range', [RELATIVE], [facts()]],
             ['a gradual change open at the end of the later range', [PRINTED], [OPEN_RAMP]],
-            ['a later movement', [PRINTED], [PRINTED, facts({ worded: true, relativeFirst: true, firstMeasure: 2 })]],
+            [
+                'a later movement',
+                [PRINTED],
+                [PRINTED, facts({ worded: true, lastRelativeBeforeRate: 2, firstMeasure: 2 })],
+            ],
+            [
+                'relative marks that stay on the shared sheet',
+                [PRINTED],
+                [facts({ printed: true, lastRelativeBeforeRate: 0, markedDownbeats: [0, 1] })],
+            ],
+            [
+                'a gradual change ended by a mark on the first bar after the join',
+                [OPEN_RAMP],
+                [facts({ printed: true, markedDownbeats: [1] })],
+            ],
+            [
+                'a number in a movement that starts right after the shared sheet',
+                [WORDED],
+                [WORDED, facts({ printed: true, firstMeasure: 1 })],
+            ],
+            [
+                'an "a tempo" that ends the shared movement when the next one prints its own rate',
+                [PRINTED],
+                [facts({ lastRelativeBeforeRate: 1 }), facts({ printed: true, firstMeasure: 1 })],
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 101, src: 'metronome' as const }] },
+            ],
+            [
+                'a word that ends the shared movement when the next one prints its own rate',
+                [PRINTED],
+                [facts({ worded: true, endsOnWord: true }), facts({ printed: true, firstMeasure: 1 })],
+                {
+                    ...onPages(0, 1, 2),
+                    tempos: [
+                        { tick: 1920, bpm: 132, src: 'word' as const },
+                        { tick: 1920, bpm: 101, src: 'metronome' as const },
+                    ],
+                },
+            ],
+            [
+                'a word that ends the shared movement when no number overrules it',
+                [WORDED],
+                [facts({ worded: true, endsOnWord: true }), facts({ firstMeasure: 1 })],
+                { ...onPages(0, 1, 2), tempos: [{ tick: 1920, bpm: 132, src: 'word' as const }] },
+            ],
+            [
+                'a word and a relative mark in a movement that starts right after the shared sheet',
+                [OPEN_RAMP],
+                [PRINTED, facts({ worded: true, lastRelativeBeforeRate: 1, firstMeasure: 1 })],
+            ],
             [
                 'a movement dropped with the shared sheet',
                 [PRINTED],

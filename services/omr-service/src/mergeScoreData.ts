@@ -13,8 +13,16 @@ export interface MovementTempoFacts {
     printed: boolean;
     /** A rate was read from a heading, even one that a printed number then overruled. */
     worded: boolean;
-    /** The first mark in effect is a rit., accel. or "a tempo", so it needs a rate from earlier music. */
-    relativeFirst: boolean;
+    /**
+     * Index in `measures` of the last rit., accel. or "a tempo" before the movement's
+     * first rate. It needs a rate from earlier music. A mark past the last note counts
+     * as in the next movement's first bar, where it takes effect.
+     */
+    lastRelativeBeforeRate: number | null;
+    /** Indexes in `measures` of the bars that open with a mark, which ends any gradual change before it. */
+    markedDownbeats: number[];
+    /** A heading at the very end, past the last note, sets a rate that only the next movement plays. */
+    endsOnWord: boolean;
     /** The music ran out while a gradual change was still in progress. */
     rampOpenAtEnd: boolean;
 }
@@ -271,7 +279,10 @@ const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): 
  * - `tempo_repeat_entry`: the full read restores the rate in force at the repeat's
  *   opening bar, which was printed before the later range.
  *
- * A movement that starts exactly at the join is read as a continuation of the earlier one.
+ * The first three need one movement to cross the join. They do not apply when the later
+ * range shows a new movement starting right after the shared sheet, unless a mark past the
+ * shared movement's last note sets the new one's rate. When the shared sheet has no music,
+ * nothing shows a new movement, so it is read as a continuation.
  */
 const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[] => {
     const reasons: string[] = [];
@@ -282,17 +293,27 @@ const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[
     }
     const firstKept = kept[0]!.srcIndex ?? 0;
     const outgoing = earlier.movementTempos?.at(-1);
-    const joining = later.movementTempos?.filter((movement) => movement.firstMeasure <= firstKept).at(-1);
-    if (outgoing?.rampOpenAtEnd) {
+    const [joining, beforeJoining] =
+        later.movementTempos?.filter((movement) => movement.firstMeasure <= firstKept).reverse() ?? [];
+    const startsAfterShared = firstKept > 0 && joining?.firstMeasure === firstKept;
+    if (outgoing?.rampOpenAtEnd && !startsAfterShared && !joining?.markedDownbeats.includes(firstKept)) {
         reasons.push(`tempo_ramp_at_seam sheets=${earlier.sheets.from}-${earlier.sheets.to}`);
     }
-    if (outgoing && joining) {
-        if (joining.relativeFirst && (outgoing.printed || outgoing.worded)) {
+    const crossing = startsAfterShared ? beforeJoining : joining;
+    const newMovementRate = startsAfterShared
+        ? later.score.tempos?.filter((tempo) => tempo.tick === kept[0]!.tick).at(-1)
+        : undefined;
+    if (outgoing && crossing) {
+        const needsEarlierRate = (crossing.lastRelativeBeforeRate ?? -1) >= firstKept && !newMovementRate;
+        if (needsEarlierRate && (outgoing.printed || outgoing.worded)) {
             reasons.push(`tempo_context_at_start sheet=${later.sheets.from}`);
         }
         const overruledBy = (word: MovementTempoFacts, number: MovementTempoFacts): boolean =>
             word.worded && !word.printed && number.printed;
-        if (overruledBy(outgoing, joining) || overruledBy(joining, outgoing)) {
+        const overruled = startsAfterShared
+            ? crossing.endsOnWord && newMovementRate?.src === 'word' && outgoing.printed
+            : overruledBy(outgoing, crossing) || overruledBy(crossing, outgoing);
+        if (overruled) {
             reasons.push(`tempo_word_vs_number sheet=${later.sheets.from}`);
         }
     }

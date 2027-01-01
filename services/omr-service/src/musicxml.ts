@@ -1574,6 +1574,7 @@ const resolveTempos = (
     endTick: number,
     barTicksAt: (tick: number) => number,
     beatTicksAt: (tick: number) => number,
+    barStarts: readonly number[],
     warnings: Set<string>,
 ): { tempos: ScoreTempo[]; facts: MovementTempoFacts } => {
     // A printed number anywhere in the movement beats a word everywhere in it.
@@ -1582,11 +1583,17 @@ const resolveTempos = (
         .filter((m) => !(m.kind === 'abs' && m.src === 'word' && hasPrinted))
         .slice()
         .sort((a, b) => a.tick - b.tick);
+    const firstRate = usable.find((m) => m.kind === 'abs')?.tick ?? Number.POSITIVE_INFINITY;
+    const lastRelative = usable.filter((m) => m.kind !== 'abs' && m.tick < firstRate).at(-1);
     const facts: MovementTempoFacts = {
         firstMeasure: 0,
         printed: hasPrinted,
         worded: marks.some((m) => m.kind === 'abs' && m.src === 'word'),
-        relativeFirst: usable[0] !== undefined && usable[0].kind !== 'abs',
+        lastRelativeBeforeRate: lastRelative
+            ? [...barStarts, endTick].filter((start) => start <= lastRelative.tick).length - 1
+            : null,
+        markedDownbeats: barStarts.flatMap((start, bar) => (usable.some((m) => m.tick === start) ? [bar] : [])),
+        endsOnWord: usable.some((m) => m.kind === 'abs' && m.src === 'word' && m.tick >= endTick),
         rampOpenAtEnd: false,
     };
     if (usable.some((m) => m.kind === 'abs' && m.src === 'word')) {
@@ -2439,6 +2446,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         endTick,
         (tick) => barTicksOf(sigAtTick(tick)),
         (tick) => Math.round((TICKS_PER_QUARTER * 4) / sigAtTick(tick).den),
+        measures.map((m) => m.tick),
         ctx.warnings,
     );
 
@@ -2533,7 +2541,14 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
         for (const facts of parsed.movementTempos ?? []) {
-            movementTempos.push({ ...facts, firstMeasure: combined.measures.length });
+            const firstMeasure = combined.measures.length;
+            movementTempos.push({
+                ...facts,
+                firstMeasure,
+                lastRelativeBeforeRate:
+                    facts.lastRelativeBeforeRate === null ? null : facts.lastRelativeBeforeRate + firstMeasure,
+                markedDownbeats: facts.markedDownbeats.map((bar) => bar + firstMeasure),
+            });
         }
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
