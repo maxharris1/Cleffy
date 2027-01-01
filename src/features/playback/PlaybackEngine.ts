@@ -850,9 +850,8 @@ export class PlaybackEngine {
 
         for (const entry of this.active) {
             // While the cursor waits for a late attack, a later tick may already have been heard.
-            const aheadOfCursor =
-                entry.loopPass === this.loopPass && (this.score.notes[entry.noteIndex]?.t ?? 0) > position;
-            if (entry.beatAt <= now && !aheadOfCursor) {
+            const queuedAgain = entry.loopPass === this.loopPass && entry.noteIndex >= next;
+            if (entry.beatAt <= now && !queuedAgain) {
                 continue;
             }
             if (entry.soundAt <= now) {

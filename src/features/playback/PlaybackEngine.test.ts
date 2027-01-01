@@ -2044,6 +2044,27 @@ describe('tempo edit while a chord attack is under way', () => {
     });
 
     it.each([
+        { name: 'a tempo change', edit: (engine: PlaybackEngine) => engine.setBpm(75), end: 1.48 },
+        {
+            name: 'a loop edit',
+            edit: (engine: PlaybackEngine) => engine.setLoop({ startTick: 0, endTick: 1920 }),
+            end: 1.36571,
+        },
+    ])('sustains the chord when $name lands exactly on its attack', async ({ edit, end }) => {
+        const { ctx, engine } = await playTo(1.06, { bpm: 105, notes: chordAt(840) });
+        ctx.currentTime = 1.08;
+        edit(engine);
+        await advance(ctx, 0.5);
+
+        expect(heard(ctx)).toEqual(at(1.08));
+        for (const source of started(ctx.sources, ctx.currentTime)) {
+            const release = end - (LAG[pitchOf(source)] ?? 0);
+            expect(source.output?.gain.targets.at(-1)?.time).toBeCloseTo(release, 4);
+            expect(source.stoppedAt).toBeCloseTo(release + 0.35, 4);
+        }
+    });
+
+    it.each([
         { to: 75, after: 0.6 },
         { to: 240, after: 1.92 },
     ])('moves the cursor on without a jump when changing to $to BPM', async ({ to, after }) => {
