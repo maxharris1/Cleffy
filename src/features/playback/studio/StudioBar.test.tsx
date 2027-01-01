@@ -4,13 +4,20 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
-import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
-import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
+import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { CURRENT_ENGINE_GENERATION, saveBpmOverride } from '@/features/playback/scoreAnalysisService';
 import { StudioBar } from '@/features/playback/studio/StudioBar';
 import type { StudioBarProps } from '@/features/playback/studio/StudioBar';
 import { TransportBar } from '@/features/playback/TransportBar';
+import { usePlayback } from '@/features/playback/usePlayback';
+import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { useViewerStore } from '@/state/store';
 import type { ScoreData } from '@/types/scoreData';
+
+vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    saveBpmOverride: vi.fn(async () => undefined),
+}));
 
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
@@ -191,7 +198,7 @@ describe('StudioBar playback and practice bindings', () => {
     });
 
     it('binds tempo steppers, typed BPM, compound/inferred cues, count-in, and metronome click', async () => {
-        setStore(() => useViewerStore.getState().setBpm(96));
+        setStore(() => useViewerStore.getState().initBpm(96, 'inferred'));
         const { engine } = renderStudioBar({
             score: {
                 ...tinyScore,
@@ -205,6 +212,7 @@ describe('StudioBar playback and practice bindings', () => {
 
         await userEvent.click(screen.getByRole('button', { name: 'Faster' }));
         expect(useViewerStore.getState().bpm).toBe(97);
+        expect(screen.queryByText('est. from marking')).toBeNull();
         await userEvent.click(screen.getByRole('button', { name: 'Slower' }));
         expect(useViewerStore.getState().bpm).toBe(96);
 
@@ -630,5 +638,245 @@ describe('StudioBar review-before-play gate', () => {
         rerender(<StudioBar {...props} score={second.score} tick={0} />);
         expect(first.getReads()).toBe(1);
         expect(second.getReads()).toBe(1);
+    });
+});
+
+type ReadyState = Extract<ScoreAnalysisState, { kind: 'ready' }>;
+
+const noTempo: ScoreData = { ...tinyScore, defaultBpm: null, tempos: undefined };
+const wordTempo: ScoreData = { ...tinyScore, defaultBpm: 100, tempos: [{ tick: 0, bpm: 100, src: 'word' }] };
+const explicitTempo: ScoreData = { ...tinyScore, defaultBpm: 100, tempos: [{ tick: 0, bpm: 100, src: 'metronome' }] };
+const WORD_ESTIMATE: Partial<ReadyState> = { score: wordTempo, bpmDefault: 100 };
+
+const CUES = {
+    default: { label: 'App default', description: 'No starting tempo detected. Using the app default.' },
+    inferred: {
+        label: 'est. from marking',
+        description: 'Estimated from the tempo marking, which prints no number.',
+    },
+};
+
+const openScore = (changes: Partial<ReadyState> = {}) => {
+    const stateWith = (over: Partial<ReadyState>): ReadyState => ({
+        kind: 'ready',
+        score: noTempo,
+        bpmDefault: null,
+        bpmOverride: null,
+        engineVersion: CURRENT_ENGINE,
+        ...over,
+    });
+    let engine: PlaybackEngine | null = null;
+    const Viewer = ({ docId, state, studio }: { docId: string; state: ReadyState; studio: boolean }) => {
+        const playback = usePlayback(docId, state);
+        const getEngine = () => (engine = playback.getEngine());
+        return studio ? (
+            <StudioBar score={state.score} tick={0} getEngine={getEngine} />
+        ) : (
+            <TransportBar
+                state={state}
+                role="owner"
+                onGenerate={vi.fn()}
+                getEngine={getEngine}
+                pageCount={2}
+                warning={null}
+                onDismissWarning={vi.fn()}
+            />
+        );
+    };
+    const state = stateWith(changes);
+    const { rerender, unmount } = render(<Viewer docId="doc-a" state={state} studio />);
+    return {
+        unmount,
+        engineBpm: () => {
+            press('Rewind to start');
+            return engine?.getBpm();
+        },
+        showPractice: () => rerender(<Viewer docId="doc-a" state={state} studio={false} />),
+        showStudio: () => rerender(<Viewer docId="doc-a" state={state} studio />),
+        switchTo: (docId: string, next: Partial<ReadyState>) =>
+            rerender(<Viewer docId={docId} state={stateWith(next)} studio />),
+    };
+};
+
+const tempoField = () => screen.getByRole('textbox', { name: 'Tempo in beats per minute' });
+const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+const expectCue = (cue: keyof typeof CUES | null) => {
+    for (const [name, { label }] of Object.entries(CUES)) {
+        expect(screen.queryAllByText(label)).toHaveLength(name === cue ? 1 : 0);
+    }
+    if (cue) {
+        expect(tempoField()).toHaveAccessibleDescription(CUES[cue].description);
+    } else {
+        expect(tempoField()).not.toHaveAttribute('aria-describedby');
+    }
+};
+
+describe('starting tempo cue in Studio', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.mocked(saveBpmOverride).mockClear();
+    });
+    afterEach(() => {
+        cleanup();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    it.each<[string, Partial<ReadyState>, keyof typeof CUES | null]>([
+        ['an explicit 100', { score: explicitTempo, bpmDefault: 100 }, null],
+        ['a saved 100', { bpmOverride: 100 }, null],
+        ['a saved 100 over a word estimate', { ...WORD_ESTIMATE, bpmOverride: 100 }, null],
+        ['a word estimate of 100', WORD_ESTIMATE, 'inferred'],
+        ['the fallback 100', {}, 'default'],
+        [
+            'a missing column with a score default',
+            { score: { ...noTempo, defaultBpm: 100 }, bpmDefault: undefined },
+            null,
+        ],
+        [
+            'a missing column with a tick-zero map',
+            { score: { ...wordTempo, defaultBpm: null }, bpmDefault: undefined },
+            null,
+        ],
+        [
+            'a missing column with later-only changes',
+            { score: { ...noTempo, tempos: [{ tick: 480, bpm: 80, src: 'metronome' }] }, bpmDefault: undefined },
+            'default',
+        ],
+    ])('tells %s from its origin, not its number', (_name, changes, cue) => {
+        const { engineBpm } = openScore(changes);
+        expect(tempoField()).toHaveValue('100');
+        expectCue(cue);
+        expect(engineBpm()).toBe(100);
+        vi.advanceTimersByTime(1000);
+        expect(saveBpmOverride).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Partial<ReadyState>]>([
+        ['the fallback', {}],
+        ['a word estimate', WORD_ESTIMATE],
+    ])('drops the cue in both bars once Faster then Slower returns to %s', (_name, changes) => {
+        const { engineBpm, showPractice, showStudio } = openScore(changes);
+        press('Faster');
+        expectCue(null);
+        expect(engineBpm()).toBe(101);
+        press('Slower');
+        expect(tempoField()).toHaveValue('100');
+        expectCue(null);
+        expect(engineBpm()).toBe(100);
+
+        showPractice();
+        expectCue(null);
+        showStudio();
+        expectCue(null);
+
+        vi.advanceTimersByTime(499);
+        expect(saveBpmOverride).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(saveBpmOverride).toHaveBeenCalledExactlyOnceWith('doc-a', 100);
+    });
+
+    it.each<[keyof typeof CUES, Partial<ReadyState>]>([
+        ['default', {}],
+        ['inferred', WORD_ESTIMATE],
+    ])('says the same about an untouched %s cue in Studio and Practice', (cue, changes) => {
+        const title = () => tempoField().closest('[title]')?.getAttribute('title');
+        const { showPractice, showStudio } = openScore(changes);
+        expectCue(cue);
+        const studioTitle = title();
+        showPractice();
+        expectCue(cue);
+        expect(title()).toBe(studioTitle);
+        showStudio();
+        expectCue(cue);
+    });
+
+    it('holds the space of a cleared cue so a second press still lands on Faster', () => {
+        const heldLabel = () => document.querySelector('[data-held-cue]')?.getAttribute('data-held-cue');
+        const { showPractice, showStudio } = openScore();
+        expect(heldLabel()).toBeUndefined();
+        press('Faster');
+        expectCue(null);
+        expect(heldLabel()).toBe('App default');
+
+        showPractice();
+        showStudio();
+        expect(heldLabel()).toBeUndefined();
+    });
+
+    it('shows no cue when a score reopens with a saved 100', () => {
+        openScore().unmount();
+        openScore({ bpmOverride: 100 });
+        expect(tempoField()).toHaveValue('100');
+        expectCue(null);
+    });
+
+    it.each([
+        ['left alone', null],
+        ['retyped', '100'],
+        ['cleared', ''],
+    ])('restores the cue after a blur with the tempo %s', (_name, typed) => {
+        const { engineBpm } = openScore();
+        fireEvent.focus(tempoField());
+        if (typed !== null) {
+            fireEvent.change(tempoField(), { target: { value: `${typed}1` } });
+            fireEvent.change(tempoField(), { target: { value: typed } });
+            expectCue(null);
+        }
+        fireEvent.blur(tempoField());
+        expect(tempoField()).toHaveValue('100');
+        expectCue('default');
+        expect(engineBpm()).toBe(100);
+        vi.advanceTimersByTime(1000);
+        expect(saveBpmOverride).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['20', 40],
+        ['900', 240],
+    ])('hides the cue while typing %s and commits it in range', (typed, committed) => {
+        const { engineBpm } = openScore();
+        fireEvent.change(tempoField(), { target: { value: typed } });
+        expectCue(null);
+        expect(engineBpm()).toBe(100);
+        fireEvent.blur(tempoField());
+        expect(tempoField()).toHaveValue(String(committed));
+        expectCue(null);
+        expect(engineBpm()).toBe(committed);
+        vi.advanceTimersByTime(500);
+        expect(saveBpmOverride).toHaveBeenCalledExactlyOnceWith('doc-a', committed);
+    });
+
+    it('gives each document its own cue', () => {
+        const { switchTo } = openScore();
+        expectCue('default');
+        switchTo('doc-b', WORD_ESTIMATE);
+        expectCue('inferred');
+        switchTo('doc-c', { score: explicitTempo, bpmDefault: 100 });
+        expectCue(null);
+        switchTo('doc-d', {});
+        expectCue('default');
+    });
+
+    it('shows the cue beside the compound beat, which stays while typing', () => {
+        openScore({ score: { ...noTempo, timeSignatures: [{ tick: 0, num: 6, den: 8 }] } });
+        expect(screen.getByText('(♩· = 67)')).toBeInTheDocument();
+        expectCue('default');
+        fireEvent.change(tempoField(), { target: { value: '9' } });
+        expect(screen.getByText('(♩· = 67)')).toBeInTheDocument();
+        expectCue(null);
+    });
+
+    it('leaves the click and the review gate working beside the cue', () => {
+        const setMetronome = vi.spyOn(PlaybackEngine.prototype, 'setMetronome');
+        openScore({ score: { ...noTempo, warnings: ['meter_suspect'] } });
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+        press('Metronome');
+        expect(setMetronome).toHaveBeenCalledExactlyOnceWith(true);
+        expectCue('default');
+        press('Preview anyway');
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+        expectCue('default');
     });
 });
