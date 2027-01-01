@@ -566,7 +566,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
 
         it.each([
             { width: 1280, height: 800, resizedTo: 900 },
-            { width: 390, height: 844, resizedTo: 340 },
+            { width: 390, height: 700, resizedTo: 340 },
         ])(
             'keeps both marks in the strip in every frame at $width px wide',
             async ({ width, height, resizedTo }) => {
