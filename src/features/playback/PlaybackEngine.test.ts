@@ -2326,4 +2326,25 @@ describe('a delayed scheduler callback', () => {
             expect(await wakeAt(END - 0.0001)).toEqual([note(60, 0.3519, 0.4019, 6)]);
         });
     });
+
+    it('sounds a note whose end is under a microsecond after the audio block', async () => {
+        const wakeOnBlock = async (block: number) => {
+            const score = { ...silentScore(2), defaultBpm: 122, notes: [{ t: 2280, d: 30, p: 61, h: 0 as const }] };
+            const { ctx, engine } = makeEngine({ score, bpm: 122 });
+            await engine.play();
+            await delayUntil(ctx, (block * 128) / 44100);
+            const guide = studioSnapshotAt(score, engine.getPositionTicks(), 0);
+            return { struck: struck(ctx), guided: guide.active.map((event) => event.pitch) };
+        };
+        const lastLiveBlock = (843 * 128) / 44100;
+        const untilEnd = 0.08 + 2310 * (60 / (122 * 480)) - lastLiveBlock;
+        expect(untilEnd).toBeGreaterThan(0);
+        expect(untilEnd).toBeLessThan(1e-6);
+
+        expect(await wakeOnBlock(843)).toEqual({
+            struck: [note(61, lastLiveBlock, lastLiveBlock + 0.05, 9)],
+            guided: [61],
+        });
+        expect(await wakeOnBlock(844)).toEqual({ struck: [], guided: [] });
+    });
 });
