@@ -1100,6 +1100,44 @@ describe('tempo', () => {
             expect(score.tempos).toEqual(expected.map(([tick, bpm, src]) => ({ tick, bpm, src })));
             expect(score.defaultBpm).toBe(expected[0]?.[1]);
         });
+
+        const bend = words('rit.') + words('a tempo');
+        it.each<[string, string, Rate[]]>([
+            ['a word', words('Allegro') + bend, [[0, 132, 'word']]],
+            ['a sound', directed(120) + bend, [[0, 120, 'sound']]],
+            ['a metronome mark', dottedQuarterAt64 + bend, [[0, 96, 'metronome']]],
+            ['a sound sped up and restored', directed(120) + words('accel.') + words('a tempo'), [[0, 120, 'sound']]],
+            [
+                'a sound bent twice before it is restored',
+                directed(120) + words('rit.') + words('accel.') + words('a tempo'),
+                [[0, 120, 'sound']],
+            ],
+            [
+                'a later metronome mark',
+                onBeatTwo(directed(82), dottedQuarterAt64 + bend),
+                [
+                    [0, 82, 'sound'],
+                    [480, 96, 'metronome'],
+                ],
+            ],
+            [
+                'a sound restored by a backup',
+                `${directed(120)}${words('rit.')}${quarter}${back(4)}${words('a tempo')}${quarter}`,
+                [[0, 120, 'sound']],
+            ],
+        ])('keeps the source of %s when "a tempo" shares the beat of the bend it ends', (_name, content, expected) => {
+            const score = parseMusicXmlString(wrap(`<measure>${ATTRS_44}${content}</measure>`));
+            expect(score.tempos).toEqual(expected.map(([tick, bpm, src]) => ({ tick, bpm, src })));
+        });
+
+        it('still marks the restored rate as a ramp when the bend was heard', () => {
+            const score = parseMusicXmlString(
+                wrap(bar(ATTRS_44 + words('Allegro') + words('rit.')) + bar(bend) + bar()),
+            );
+            expect(score.tempos?.[0]).toEqual({ tick: 0, bpm: 132, src: 'word' });
+            expect(score.tempos?.slice(1, -1).every((tempo) => tempo.bpm < 132 && tempo.src === 'ramp')).toBe(true);
+            expect(score.tempos?.at(-1)).toEqual({ tick: 1920, bpm: 132, src: 'ramp' });
+        });
     });
 
     describe('facts for the page-range join', () => {

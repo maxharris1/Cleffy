@@ -936,6 +936,21 @@ describe('buildVerifiedScoreData', () => {
             expect(without.tempos?.some((tempo) => tempo.src === 'ramp')).toBe(true);
             expect(withCancelled).toEqual(without);
         });
+
+        it.each<[string, string, 'word' | 'sound']>([
+            ['word', '<direction><direction-type><words>Allegro</words></direction-type></direction>', 'word'],
+            ['printed number', directed(120), 'sound'],
+        ])('keeps an opening %s as the source through a rit. and "a tempo" on its beat', (_name, opening, src) => {
+            const bend = ['rit.', 'a tempo']
+                .map((text) => `<direction><direction-type><words>${text}</words></direction-type></direction>`)
+                .join('');
+            const plain = importBoth(quarterBars(1, (q) => (q === 0 ? opening : '')));
+            const bent = importBoth(quarterBars(1, (q) => (q === 0 ? opening + bend : '')));
+
+            expect(plain.tempos?.map((tempo) => tempo.src)).toEqual([src]);
+            expect(plain.warnings.includes('tempo_inferred')).toBe(src === 'word');
+            expect(bent).toEqual(plain);
+        });
     });
 
     it.each<[string, string]>([

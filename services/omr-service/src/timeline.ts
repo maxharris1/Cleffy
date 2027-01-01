@@ -81,6 +81,10 @@ export const resolveTempos = (
     const out: ScoreTempo[] = [];
     const push = (tick: number, bpm: number, src?: ScoreTempo['src']): void => {
         const rounded = Math.round(Math.min(400, Math.max(10, bpm)));
+        // Returning to a rate already in force must not take over the mark that set it.
+        if (src === 'ramp' && out.at(-1)?.bpm === rounded) {
+            return;
+        }
         if (out.at(-1)?.tick === tick) {
             out.pop();
         }
@@ -106,7 +110,7 @@ export const resolveTempos = (
             continue;
         }
         if (mark.kind === 'atempo') {
-            if (steady !== null && current !== steady) {
+            if (steady !== null) {
                 push(mark.tick, steady, 'ramp');
                 current = steady;
             }
