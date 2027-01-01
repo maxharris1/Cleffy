@@ -613,6 +613,16 @@ describe('same-page line changes', () => {
         expect(strip.moveTo(to)).toBe(motion);
     });
 
+    it.each([
+        ['ends on the bottom edge', 'glide', 1, 2, onOnePage([0.05, 0.14], [0.16, 0.25], [0.4, 0.6])],
+        ['ends just below the bottom edge', 'snap', 1, 2, onOnePage([0.05, 0.14], [0.16, 0.2501], [0.4, 0.6])],
+        ['starts on the top edge', 'glide', 2, 1, onOnePage([0.05, 0.09], [0.1, 0.2], [0.69, 0.84])],
+        ['starts just above the top edge', 'snap', 2, 1, onOnePage([0.0499, 0.09], [0.1, 0.2], [0.69, 0.84])],
+    ])('to a line that %s of the strip: %s', async (_, motion, from, to, score) => {
+        const strip = await open(score, from);
+        expect(strip.moveTo(to)).toBe(motion);
+    });
+
     it('decides each move of a walk on its own and never draws the page again', async () => {
         const strip = await open(fiveLines, 1);
         const walk = [2, 3, 2, 3, 4, 5, 2, 1].map((line) => {

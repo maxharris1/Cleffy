@@ -54,6 +54,7 @@ interface Travel {
 }
 
 const SYSTEM_PAD = 0.025;
+const ROUNDOFF = 1e-9;
 const MAX_DPR = 2;
 const MAX_PREPARED_PIXELS = 3_145_728;
 const TOP_OF_FIRST_PAGE: System = { page: 0, y0: 0, y1: 0.38 };
@@ -90,7 +91,7 @@ const travelTo = (
     }
     const minViewTop = Math.min(from.minViewTop, viewTop);
     const maxViewTop = Math.max(from.maxViewTop, viewTop);
-    const staysInView = maxViewTop <= system.y0 && minViewTop + viewHeight >= system.y1;
+    const staysInView = maxViewTop <= system.y0 + ROUNDOFF && minViewTop + viewHeight >= system.y1 - ROUNDOFF;
     return canGlide && staysInView
         ? { system, viewTop, minViewTop, maxViewTop, snapped: false }
         : { ...arrived, snapped: true };
