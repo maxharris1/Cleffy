@@ -1,5 +1,6 @@
 import {
     lazy,
+    startTransition,
     Suspense,
     useCallback,
     useEffect,
@@ -87,6 +88,7 @@ import { rememberScoreSource } from '@/sync/inkRecovery';
 import type { SyncHold, SyncRejection, SyncStatus } from '@/sync/syncEngine';
 import { CALL_VIEWING_TITLE_MAX, type PresencePeer } from '@/sync/wire';
 import type { DocumentRow, LessonPageRow, MemberRole } from '@/types/database';
+import type { ScoreData } from '@/types/scoreData';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
@@ -102,6 +104,7 @@ import { INK_TEXT_ACTION } from '@/ui/onInk';
  * the feature — with VITE_FEATURE_PLAYALONG off the chunk is never requested.
  */
 const TransportBar = lazy(() => import('@/features/playback/TransportBar').then((m) => ({ default: m.TransportBar })));
+const Studio = lazy(() => import('@/features/playback/studio/Studio').then((m) => ({ default: m.Studio })));
 
 const PHONE = '(max-width: 39.99rem)';
 type PhonePane = 'score' | 'page';
@@ -561,12 +564,27 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     const playAlongEnabled = features.playalong;
     const { state: analysisState, generate, applyBroadcast } = useScoreAnalysis(docId, playAlongEnabled);
     const { playbackFeature, getEngine, warning, dismissWarning } = usePlayback(docId, analysisState);
+    const [studioDocId, setStudioDocId] = useState<string | null>(null);
+    const [approvedScore, setApprovedScore] = useState<ScoreData | null>(null);
+    const studioButtonRef = useRef<HTMLButtonElement>(null);
+    const score = playbackFeature?.score ?? null;
+    if (studioDocId !== null && (studioDocId !== docId || !score)) {
+        setStudioDocId(null);
+    }
+    if (approvedScore && approvedScore !== score) {
+        setApprovedScore(null);
+    }
+    const studioOpen = playAlongEnabled && playAlongOpen && studioDocId === docId && score !== null;
+    const showTransport = playAlongEnabled && playAlongOpen && !studioOpen;
+    const reviewApproved = approvedScore !== null && approvedScore === score;
+    const approveReview = () => setApprovedScore(score);
     const analysisInFlight = analysisState.kind === 'pending' || analysisState.kind === 'processing';
 
     const togglePlayAlong = () => {
         if (playAlongOpen) {
             // Closing the panel takes its controls away — never leave audio
             // running with nothing on screen to stop it.
+            setStudioDocId(null);
             getEngine()?.pause();
         }
         setPlayAlongOpen(!playAlongOpen);
@@ -1245,9 +1263,9 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         </button>
     );
 
-    return (
+    const viewer = (
         // Lifted over floating UI while the score is in stand mode (PdfViewport).
-        <div className="fixed inset-0 flex flex-col has-[[data-stand-mode]]:z-[60]">
+        <div inert={studioOpen} className="fixed inset-0 flex flex-col has-[[data-stand-mode]]:z-[60]">
             <ViewerHeader
                 backTo={back.to}
                 backLabel={back.label}
@@ -1443,55 +1461,48 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                             </p>
                         ) : null}
                         <div className="relative min-h-0 flex-1">
-                            <PdfProvider
-                                data={state.pdf}
-                                onStreamComplete={onStreamComplete}
-                                onStreamError={onStreamError}
-                                onStreamAbandoned={onStreamAbandoned}
-                            >
-                                <PdfViewport
-                                    key={docId}
-                                    docId={docId}
-                                    readOnly={readOnly || pageOpen}
-                                    onStoreReady={onStoreReady}
-                                    onConnection={setConnection}
-                                    noticeInset={noticeInset}
-                                    previewSrc={publishedPreview ?? previewSrc}
-                                    draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
-                                    recentKey={recentPageKey(resolvedUserId, state.doc)}
-                                    // Playhead, loop tint and tap-to-seek live only while
-                                    // the transport is on screen to drive them.
-                                    playback={playAlongEnabled && playAlongOpen ? playbackFeature : undefined}
-                                    // Known before the score syncs (provisional): this
-                                    // account's own queued marks are drawn meanwhile.
-                                    authorId={resolvedUserId || null}
-                                    sync={
-                                        // Not while provisional: with no role there is
-                                        // nothing to sync under yet. A stored role syncs at
-                                        // once; the engine restarts only if the server's
-                                        // answer changes whether this account may write.
-                                        syncing
-                                            ? {
-                                                  userId: resolvedUserId,
-                                                  name: presenceNameOf(session),
-                                                  isAnonymous: Boolean(session?.user.is_anonymous),
-                                                  canWrite: !readOnly,
-                                                  isOwner: state.role === 'owner',
-                                                  onStatus,
-                                                  onRejected,
-                                                  onHeld,
-                                                  onPeers,
-                                                  onDocReplaced,
-                                                  // A broadcast from a build with play-along on
-                                                  // must not wake the analysis (a 'ready'
-                                                  // would fetch the ScoreData) in this one.
-                                                  onScoreAnalysis: playAlongEnabled ? applyBroadcast : undefined,
-                                                  onMembershipChanged: recheckAccess,
-                                              }
-                                            : undefined
-                                    }
-                                />
-                            </PdfProvider>
+                            <PdfViewport
+                                key={docId}
+                                docId={docId}
+                                readOnly={readOnly || pageOpen || studioOpen}
+                                onStoreReady={onStoreReady}
+                                onConnection={setConnection}
+                                noticeInset={noticeInset}
+                                previewSrc={publishedPreview ?? previewSrc}
+                                draft={Boolean(canPreview && scoreTrial === 'draft' && !previewSrc)}
+                                recentKey={recentPageKey(resolvedUserId, state.doc)}
+                                // Playhead, loop tint and tap-to-seek live only while
+                                // the transport is on screen to drive them.
+                                playback={showTransport ? playbackFeature : undefined}
+                                // Known before the score syncs (provisional): this
+                                // account's own queued marks are drawn meanwhile.
+                                authorId={resolvedUserId || null}
+                                sync={
+                                    // Not while provisional: with no role there is
+                                    // nothing to sync under yet. A stored role syncs at
+                                    // once; the engine restarts only if the server's
+                                    // answer changes whether this account may write.
+                                    syncing
+                                        ? {
+                                              userId: resolvedUserId,
+                                              name: presenceNameOf(session),
+                                              isAnonymous: Boolean(session?.user.is_anonymous),
+                                              canWrite: !readOnly,
+                                              isOwner: state.role === 'owner',
+                                              onStatus,
+                                              onRejected,
+                                              onHeld,
+                                              onPeers,
+                                              onDocReplaced,
+                                              // A broadcast from a build with play-along on
+                                              // must not wake the analysis (a 'ready'
+                                              // would fetch the ScoreData) in this one.
+                                              onScoreAnalysis: playAlongEnabled ? applyBroadcast : undefined,
+                                              onMembershipChanged: recheckAccess,
+                                          }
+                                        : undefined
+                                }
+                            />
                         </div>
                     </section>
                     {pageOpen ? (
@@ -1522,7 +1533,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     {/* One mount point for both shapes (the sheet portals out), so a resize keeps an unsaved note. */}
                     {notesOpen ? notesPanel : null}
                 </div>
-                {playAlongEnabled && playAlongOpen ? (
+                {showTransport ? (
                     <div id="play-along-bar" className="flex-none">
                         <Suspense fallback={null}>
                             <TransportBar
@@ -1533,6 +1544,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                                 pageCount={state.doc.page_count}
                                 warning={warning}
                                 onDismissWarning={dismissWarning}
+                                reviewApproved={reviewApproved}
+                                onApproveReview={approveReview}
+                                onOpenStudio={() => startTransition(() => setStudioDocId(docId))}
+                                studioButtonRef={studioButtonRef}
                             />
                         </Suspense>
                     </div>
@@ -1555,6 +1570,31 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 />
             ) : null}
         </div>
+    );
+    return (
+        <PdfProvider
+            data={state.pdf}
+            onStreamComplete={onStreamComplete}
+            onStreamError={onStreamError}
+            onStreamAbandoned={onStreamAbandoned}
+        >
+            {viewer}
+            <Suspense fallback={null}>
+                {studioOpen ? (
+                    <Studio
+                        score={score}
+                        title={state.doc.title}
+                        getEngine={getEngine}
+                        warning={warning}
+                        onDismissWarning={dismissWarning}
+                        reviewApproved={reviewApproved}
+                        onApproveReview={approveReview}
+                        returnFocusTo={studioButtonRef}
+                        onClose={() => setStudioDocId(null)}
+                    />
+                ) : null}
+            </Suspense>
+        </PdfProvider>
     );
 };
 

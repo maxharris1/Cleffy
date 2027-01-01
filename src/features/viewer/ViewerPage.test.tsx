@@ -8,9 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LessonCallProvider } from '@/features/call/LessonCallProvider';
 import type * as DocumentsService from '@/features/library/documentsService';
 import * as LessonPagesService from '@/features/notes/lessonPagesService';
+import { tinyScore } from '@/features/playback/fixtures/tinyScore';
+import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import type * as CopyIndexModule from '@/features/roster/copyIndex';
 import { buildCopyIndex } from '@/features/roster/copyIndex';
 import type * as RosterService from '@/features/roster/rosterService';
+import { LOADING_VALUE, PdfContext } from '@/features/viewer/pdf/pdfContext';
 import type { ViewerSyncHandle } from '@/features/viewer/ViewerBackendContext';
 import { SyncDot, ViewerPage } from '@/features/viewer/ViewerPage';
 import type * as Supabase from '@/lib/supabase';
@@ -116,7 +120,7 @@ const pdfProps = vi.hoisted(() => ({
 vi.mock('@/features/viewer/pdf/PdfProvider', () => ({
     PdfProvider: (props: NonNullable<typeof pdfProps.current> & { children: ReactNode }) => {
         pdfProps.current = props;
-        return <div data-testid="pdf-provider">{props.children}</div>;
+        return <PdfContext.Provider value={LOADING_VALUE}>{props.children}</PdfContext.Provider>;
     },
 }));
 const warmPdfWorker = vi.hoisted(() => vi.fn());
@@ -308,19 +312,20 @@ vi.mock('@/features/share/ShareDialog', () => ({
     ),
 }));
 vi.mock('@/features/auth/UpgradeBanner', () => ({ UpgradeBanner: () => null }));
-vi.mock('@/features/playback/TransportBar', () => ({
-    TransportBar: () => <div data-testid="transport-bar" />,
-}));
-const engine = { pause: vi.fn() };
-vi.mock('@/features/playback/usePlayback', () => ({
-    usePlayback: () => ({
-        playbackFeature: { score: {}, getEngine: () => engine },
-        getEngine: () => engine,
-        warning: null,
-        dismissWarning: vi.fn(),
-    }),
-}));
-const analysis: { state: { kind: string } } = { state: { kind: 'none' } };
+const studioImports = vi.hoisted(() => vi.fn());
+vi.mock('@/features/playback/studio/Studio', async (importOriginal) => {
+    studioImports();
+    return importOriginal();
+});
+vi.mock('pdfjs-dist', () => ({ RenderingCancelledException: class extends Error {} }));
+const readyAnalysis = (warnings: string[] = []): ScoreAnalysisState => ({
+    kind: 'ready',
+    score: { ...tinyScore, warnings },
+    bpmDefault: tinyScore.defaultBpm,
+    bpmOverride: null,
+    engineVersion: null,
+});
+const analysis: { state: ScoreAnalysisState } = { state: { kind: 'none' } };
 const useScoreAnalysis = vi.fn((_docId: string, _enabled: boolean) => ({
     state: analysis.state,
     generate: vi.fn(),
@@ -933,7 +938,7 @@ describe('CloudViewer warm open', () => {
     it('ships no play-along with the feature switched off: no control, no analysis, no broadcasts', async () => {
         // A ready analysis on the server must not surface either — the flag, not
         // the analysis state, decides whether the feature exists in this build.
-        analysis.state = { kind: 'ready' };
+        analysis.state = readyAnalysis();
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
 
@@ -941,9 +946,11 @@ describe('CloudViewer warm open', () => {
 
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
         expect(screen.queryByRole('button', { name: 'Play-along' })).not.toBeInTheDocument();
-        expect(screen.queryByTestId('transport-bar')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
         expect(viewport()).toHaveAttribute('data-playback', 'off');
         expect(viewport()).toHaveAttribute('data-analysis-broadcasts', 'off');
+        expect(screen.queryByRole('button', { name: 'Studio' })).not.toBeInTheDocument();
+        expect(studioImports).not.toHaveBeenCalled();
         // Disabled analysis is what keeps status reads, polling and OMR runs off.
         expect(useScoreAnalysis).toHaveBeenCalled();
         expect(useScoreAnalysis.mock.calls.every(([, enabled]) => enabled === false)).toBe(true);
@@ -951,6 +958,8 @@ describe('CloudViewer warm open', () => {
 
     it('keeps the play-along panel and playhead hidden until asked for, and pauses on close', async () => {
         flags.playalong = true;
+        analysis.state = readyAnalysis();
+        const pause = vi.spyOn(PlaybackEngine.prototype, 'pause');
         const user = userEvent.setup();
         loadDocumentOffline.mockResolvedValue(null);
         fetchDocument.mockResolvedValue(serverDoc());
@@ -958,7 +967,7 @@ describe('CloudViewer warm open', () => {
         renderViewer();
 
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
-        expect(screen.queryByTestId('transport-bar')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
         expect(viewport()).toHaveAttribute('data-playback', 'off');
 
         const toggle = screen.getByRole('button', { name: 'Play-along' });
@@ -967,15 +976,104 @@ describe('CloudViewer warm open', () => {
         expect(useScoreAnalysis).toHaveBeenLastCalledWith(DOC_ID, true);
         await user.click(toggle);
         // The transport is a lazy chunk, fetched on first open.
-        expect(await screen.findByTestId('transport-bar')).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Play' })).toBeInTheDocument();
         expect(toggle).toHaveAttribute('aria-expanded', 'true');
         expect(viewport()).toHaveAttribute('data-playback', 'on');
-        expect(engine.pause).not.toHaveBeenCalled();
+        expect(pause).not.toHaveBeenCalled();
 
         await user.click(toggle);
-        expect(screen.queryByTestId('transport-bar')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
         expect(viewport()).toHaveAttribute('data-playback', 'off');
-        expect(engine.pause).toHaveBeenCalledTimes(1);
+        expect(pause).toHaveBeenCalledTimes(1);
+        pause.mockRestore();
+    });
+
+    describe('Studio', () => {
+        beforeEach(() => {
+            flags.playalong = true;
+            analysis.state = readyAnalysis(['meter_suspect']);
+            loadDocumentOffline.mockResolvedValue(null);
+            fetchDocument.mockResolvedValue(serverDoc());
+            vi.stubGlobal(
+                'ResizeObserver',
+                class {
+                    observe() {}
+                    disconnect() {}
+                },
+            );
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        });
+
+        const button = (name: string) => screen.getByRole('button', { name });
+        const openTransport = async () => {
+            const user = userEvent.setup();
+            const view = renderViewer();
+            await user.click(await screen.findByRole('button', { name: 'Play-along' }));
+            await screen.findByRole('button', { name: 'Play' });
+            return { user, view };
+        };
+
+        it('shares review approval with the score and resets it for a new analysis', async () => {
+            const play = vi.spyOn(PlaybackEngine.prototype, 'play').mockResolvedValue();
+            const { user } = await openTransport();
+            expect(button('Play')).toBeDisabled();
+            expect(studioImports).not.toHaveBeenCalled();
+            await user.click(button('Studio'));
+            const studio = await screen.findByRole('region', { name: 'Studio' });
+            expect(studio).toHaveTextContent('Nocturne (Chopin)');
+            expect(studio.closest('[inert]')).toBeNull();
+            expect(viewport().closest('[inert]')).not.toBeNull();
+            expect(viewport()).toHaveAttribute('data-readonly', 'true');
+            expect(viewport()).toHaveAttribute('data-playback', 'off');
+            expect(button('Play')).toBeDisabled();
+            await user.click(button('Play'));
+            expect(play).not.toHaveBeenCalled();
+
+            await user.click(button('Preview anyway'));
+            await user.click(button('Play'));
+            expect(play).toHaveBeenCalledTimes(1);
+            await user.keyboard('{Escape}');
+            expect(button('Studio')).toHaveFocus();
+            expect(button('Play')).toBeEnabled();
+            expect(viewport()).toHaveAttribute('data-playback', 'on');
+            expect(viewport()).toHaveAttribute('data-readonly', 'false');
+
+            analysis.state = readyAnalysis(['meter_suspect']);
+            await user.click(button('Studio'));
+            expect(button('Play')).toBeDisabled();
+            await user.click(button('Back to score'));
+            expect(button('Play')).toBeDisabled();
+            await user.click(button('Preview anyway'));
+            await user.click(button('Studio'));
+            expect(button('Play')).toBeEnabled();
+        });
+
+        it('keeps one engine across Studio and destroys it with the viewer', async () => {
+            const destroy = vi.spyOn(PlaybackEngine.prototype, 'destroy');
+            const pause = vi.spyOn(PlaybackEngine.prototype, 'pause');
+            const { user, view } = await openTransport();
+            await user.click(button('Next measure'));
+            await user.click(button('Studio'));
+            expect(await screen.findByRole('slider', { name: 'Seek position' })).toHaveValue('480');
+            await user.click(button('Back to score'));
+            expect(pause).not.toHaveBeenCalled();
+            await user.click(button('Studio'));
+            await user.click(button('Play-along'));
+            expect(screen.queryByRole('region', { name: 'Studio' })).not.toBeInTheDocument();
+            expect(pause).toHaveBeenCalledTimes(1);
+            await user.click(button('Play-along'));
+            vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+            await user.click(button('Studio'));
+            expect(vi.getTimerCount()).toBeGreaterThan(0);
+            expect(destroy).not.toHaveBeenCalled();
+            view.unmount();
+            expect(destroy).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+        });
     });
 
     it('offers no play-along control when analysis is unavailable', async () => {
@@ -988,7 +1086,7 @@ describe('CloudViewer warm open', () => {
 
         await waitFor(() => expect(viewport()).toHaveAttribute('data-sync', 'on'));
         expect(screen.queryByRole('button', { name: 'Play-along' })).not.toBeInTheDocument();
-        expect(screen.queryByTestId('transport-bar')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
     });
 
     it('stays read-only when confirm fails with a PostgREST error and no role was stored', async () => {
