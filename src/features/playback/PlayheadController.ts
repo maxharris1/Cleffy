@@ -87,6 +87,8 @@ export interface PlayheadDeps {
     getViewportSize: () => { width: number; height: number };
     /** Viewport strips under the toolbars: following keeps the system clear of them. */
     getObscured?: () => ObscuredEdges;
+    /** The toolbars' share of getObscured, without notices: only these can settle late after a resize. */
+    getToolbarEdges?: () => ObscuredEdges;
     /**
      * Something else places the view (stand mode shows one page whole): the
      * playhead still draws, but following leaves the view alone and a glide
@@ -102,6 +104,8 @@ const FOLLOW_BOTTOM_FRAC = 0.85;
 const FOLLOW_ANCHOR_X = 0.35;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
+/** How long after a resize a toolbar edge that moves still counts as part of it. */
+const RESIZE_SETTLE_MS = 300;
 const FLOAT_NOISE_PX = 1e-7;
 
 /** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
@@ -118,8 +122,8 @@ export class PlayheadController {
     private lastScore: ScoreData | null = null;
     private lastLayout: DocumentLayout | null = null;
     private lastViewport = { width: 0, height: 0 };
-    private lastObscured = NO_OBSCURED;
-    private awaitingResizedEdges = false;
+    private lastToolbar = NO_OBSCURED;
+    private resizedAt = -Infinity;
     private forceFollow = false;
     private checkStartFollow = false;
     private userFramed = false;
@@ -226,11 +230,12 @@ export class PlayheadController {
         const renderScale = this.deps.getRenderScale();
         const layoutNow = this.deps.getLayout();
         const viewport = this.deps.getViewportSize();
-        const obscured = this.deps.getObscured?.() ?? NO_OBSCURED;
+        const toolbar = this.deps.getToolbarEdges?.() ?? NO_OBSCURED;
         const viewportResized =
             viewport.width !== this.lastViewport.width || viewport.height !== this.lastViewport.height;
-        const edgesMoved = obscured.top !== this.lastObscured.top || obscured.bottom !== this.lastObscured.bottom;
-        const bandResized = viewportResized || (this.awaitingResizedEdges && edgesMoved);
+        const toolbarMoved = toolbar.top !== this.lastToolbar.top || toolbar.bottom !== this.lastToolbar.bottom;
+        const resizeSettling = performance.now() - this.resizedAt <= RESIZE_SETTLE_MS;
+        const bandResized = viewportResized || (toolbarMoved && resizeSettling);
         const tickMoved = tick !== this.lastTick;
         // Page geometry is part of the frame's identity: a paused transport
         // holds one tick forever, so without this the overlays would stay
@@ -256,7 +261,7 @@ export class PlayheadController {
         this.lastScore = score;
         this.lastLayout = layoutNow;
         this.lastViewport = viewport;
-        this.lastObscured = obscured;
+        this.lastToolbar = toolbar;
 
         const rect = playheadRect(score, tick);
         const measureIndex = rect ? rect.measureIndex : measureIndexAtTick(score.measures, tick);
@@ -265,11 +270,10 @@ export class PlayheadController {
         if (followSystem) {
             useViewerStore.getState().setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             this.lastMeasureIndex = measureIndex;
-            this.awaitingResizedEdges = false;
         }
         const active = isActivePlayback(useViewerStore.getState().playbackStatus);
         if (viewportResized && active) {
-            this.awaitingResizedEdges = true;
+            this.resizedAt = performance.now();
             this.anim = null;
         }
         if (rect && useViewerStore.getState().followMode === 'on') {

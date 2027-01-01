@@ -222,6 +222,7 @@ describe('PlayheadController following', () => {
         let now = 0;
         let tick = tickOf(measure);
         let renderScale = RENDER_SCALE;
+        let toolbar = obscured;
         vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
         vi.stubGlobal('cancelAnimationFrame', () => {});
         vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -237,6 +238,7 @@ describe('PlayheadController following', () => {
             getRenderScale: () => renderScale,
             getViewportSize: () => viewport,
             getObscured: () => obscured,
+            getToolbarEdges: () => toolbar,
             isViewHeld: () => held,
         });
         const advance = (ms: number, nextTick = tick) => {
@@ -283,8 +285,12 @@ describe('PlayheadController following', () => {
         const setLayout = (next: DocumentLayout) => {
             layout = next;
         };
-        const setObscured = (next: ObscuredEdges) => {
+        const setToolbar = (next: ObscuredEdges) => {
+            toolbar = next;
             obscured = next;
+        };
+        const setNotice = (top: number) => {
+            obscured = { ...toolbar, top: Math.max(toolbar.top, top) };
         };
         const resizeLikePdfViewport = (next: { width: number; height: number }, edges = obscured, nextTick = tick) => {
             const { view } = store();
@@ -303,7 +309,7 @@ describe('PlayheadController following', () => {
             );
             store().setView(reframed);
             viewport = next;
-            obscured = edges;
+            setToolbar(edges);
             const writes = watchScroll();
             zoom(scale, nextTick);
             return { reframed, writes };
@@ -321,7 +327,8 @@ describe('PlayheadController following', () => {
             seek,
             zoom,
             setLayout,
-            setObscured,
+            setToolbar,
+            setNotice,
             resizeLikePdfViewport,
         };
     };
@@ -663,7 +670,7 @@ describe('PlayheadController following', () => {
             const player = playing();
             player.resizeLikePdfViewport(LANDSCAPE, NO_EDGES);
             expect(player.lineShows()).toBe(true);
-            player.setObscured({ top: 120, bottom: 0 });
+            player.setToolbar({ top: 120, bottom: 0 });
             expect(player.lineShows()).toBe(false);
             player.advance(16);
             expect(player.lineShows()).toBe(true);
@@ -737,9 +744,33 @@ describe('PlayheadController following', () => {
         it('leaves the view alone when a notice covers the line without a resize', () => {
             const player = playing();
             const writes = watchScroll();
-            player.setObscured({ top: 300, bottom: 93 });
+            player.setNotice(300);
             player.advance(16, START + 12);
             player.advance(400, START + 24);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it.each([
+            { edge: 'notice', when: 'on the next frame', frames: 0 },
+            { edge: 'notice', when: 'once the resize has settled', frames: 60 },
+            { edge: 'toolbar', when: 'once the resize has settled', frames: 60 },
+        ])('leaves the view alone when a $edge covers the line $when', ({ edge, frames: elapsed }) => {
+            const player = playing();
+            const { writes } = player.resizeLikePdfViewport({ width: 400, height: 844 });
+            for (let frame = 1; frame <= elapsed; frame++) {
+                player.advance(16, START + frame * 12);
+            }
+            expect(player.lineShows()).toBe(true);
+            writes.mockClear();
+            if (edge === 'notice') {
+                player.setNotice(120);
+            } else {
+                player.setToolbar({ ...PORTRAIT_EDGES, top: 120 });
+            }
+            player.advance(16, START + (elapsed + 1) * 12);
+            player.advance(16, START + (elapsed + 2) * 12);
             expect(player.lineShows()).toBe(false);
             expect(writes).not.toHaveBeenCalled();
             player.controller.destroy();
