@@ -178,6 +178,8 @@ const makeEngine = (overrides?: {
     createContext?: () => AudioContextLike;
     loadBuffers?: (ctx: AudioContextLike) => Promise<PianoBuffers>;
     resume?: () => Promise<void>;
+    onStatus?: (status: PlaybackStatus) => void;
+    onPositionJump?: () => void;
     onWarning?: (code: string) => void;
 }) => {
     const ctx = new MockContext();
@@ -188,7 +190,11 @@ const makeEngine = (overrides?: {
     const engine = new PlaybackEngine({
         score: overrides?.score ?? tinyScore,
         bpm: overrides?.bpm ?? 120,
-        onStatus: (status) => statuses.push(status),
+        onStatus: (status) => {
+            statuses.push(status);
+            overrides?.onStatus?.(status);
+        },
+        onPositionJump: overrides?.onPositionJump,
         onWarning: overrides?.onWarning,
         createContext: overrides?.createContext ?? (() => ctx),
         loadBuffers:
@@ -4151,5 +4157,373 @@ describe('controls 120 to 239 ms before a target attack', () => {
             expect(audibleSources(ctx)).toEqual([]);
             expectHeard(ctx, grid(0.08, 0.5, 4));
         });
+    });
+});
+
+describe('a live seek before a late timer callback', () => {
+    const LEAD_BY_PITCH: Record<number, number> = { 48: 0, 60: 0.016, 72: 0.03 };
+    const DESTINATION_TICK = 1920;
+
+    const chordAt = (t: number, d = 360) => [
+        { t, d, p: 48, h: 1 as const },
+        { t, d, p: 60, h: 0 as const },
+        { t, d, p: 72, h: 0 as const },
+    ];
+
+    const leadedBuffers = () => {
+        const buffers = fakeBuffers(0);
+        for (const [midi, lag] of Object.entries(LEAD_BY_PITCH)) {
+            const voice = buffers.get(Number(midi));
+            if (voice) {
+                voice.attackLagSec = lag;
+            }
+        }
+        return buffers;
+    };
+
+    const pitchOf = (source: MockSource) =>
+        (source.buffer as unknown as { midi: number }).midi + Math.round(12 * Math.log2(source.playbackRate.value));
+
+    const nominalAttackOf = (source: MockSource) => (source.startedAt ?? NaN) + (LEAD_BY_PITCH[pitchOf(source)] ?? 0);
+
+    const isAudible = (node: { startedAt: number | null; stoppedAt: number }) =>
+        node.startedAt !== null && node.startedAt < node.stoppedAt;
+
+    const audibleAfter = <T extends { startedAt: number | null; stoppedAt: number }>(
+        nodes: readonly T[],
+        time: number,
+    ) => nodes.filter((node) => isAudible(node) && (node.startedAt ?? -Infinity) > time);
+
+    const expectClickAt = (click: MockOscillator | undefined, freq: number, at: number) => {
+        expect(click?.frequency.value).toBe(freq);
+        expect(Math.abs((click?.startedAt ?? NaN) - at)).toBeLessThanOrEqual(0.001);
+    };
+
+    const expectChordAt = (sources: readonly MockSource[], at: number) => {
+        expect(sources.map(pitchOf)).toEqual([48, 60, 72]);
+        for (const source of sources) {
+            expect(source.playbackRate.value).toBe(1);
+            expect(Math.abs(nominalAttackOf(source) - at)).toBeLessThanOrEqual(0.001);
+        }
+    };
+
+    const setupSeek = async (options?: {
+        notes?: typeof tinyScore.notes;
+        click?: boolean;
+        countIn?: boolean;
+        loop?: LoopRegion | null;
+        onStatus?: (status: PlaybackStatus) => void;
+        onPositionJump?: () => void;
+    }) => {
+        const score = { ...silentScore(5), notes: options?.notes ?? chordAt(DESTINATION_TICK) };
+        const made = makeEngine({
+            score,
+            bpm: 120,
+            buffers: leadedBuffers(),
+            onStatus: options?.onStatus,
+            onPositionJump: options?.onPositionJump,
+        });
+        if (options?.loop) {
+            made.engine.setLoop(options.loop);
+        }
+        if (options?.click ?? true) {
+            made.engine.setMetronome(true);
+        }
+        await made.engine.play({ countIn: options?.countIn });
+        await advance(made.ctx, 0.25);
+        return { ...made, score, seekAt: made.ctx.currentTime };
+    };
+
+    it.each([360, 48].flatMap((duration) => [10, 25, 49, 51, 90, 174].map((delayMs) => ({ duration, delayMs }))))(
+        'lands the accent and $duration-tick chord at +50 ms with a $delayMs ms first callback',
+        async ({ duration, delayMs }) => {
+            const { ctx, engine, seekAt } = await setupSeek({ notes: chordAt(DESTINATION_TICK, duration) });
+            const sourcesBefore = ctx.sources.length;
+            const clicksBefore = ctx.oscillators.length;
+            const timersBefore = vi.getTimerCount();
+
+            engine.seek(DESTINATION_TICK);
+            expect(vi.getTimerCount()).toBe(timersBefore);
+
+            ctx.currentTime = seekAt + delayMs / 1000;
+            await vi.advanceTimersToNextTimerAsync();
+
+            const firstClicks = ctx.oscillators.slice(clicksBefore);
+            const chord = ctx.sources.slice(sourcesBefore);
+            expect({
+                accentMs: firstClicks.map((c) => Math.round(((c.startedAt ?? NaN) - seekAt) * 1000)),
+                attacksMs: chord.map((s) => Math.round((nominalAttackOf(s) - seekAt) * 1000)),
+            }).toEqual({ accentMs: [50], attacksMs: [50, 50, 50] });
+            expectClickAt(firstClicks[0], 1800, seekAt + 0.05);
+            expectChordAt(chord, seekAt + 0.05);
+
+            for (const source of chord) {
+                const pitch = pitchOf(source);
+                const lead = LEAD_BY_PITCH[pitch] ?? 0;
+                expect(source.output?.output).toBe(pitch === 48 ? ctx.gains[BUS_LH] : ctx.gains[BUS_RH]);
+                const releases = source.output?.gain.events.filter((e) => e.kind === 'target' && e.target === 0) ?? [];
+                expect(releases).toHaveLength(1);
+                const expectedRelease = Math.max(
+                    (source.startedAt ?? 0) + 0.05,
+                    seekAt + 0.05 + duration * SPT_120 - lead,
+                );
+                expect(releases[0]?.time).toBeCloseTo(expectedRelease, 4);
+                expect(source.stoppedAt).toBeCloseTo(expectedRelease + 0.35, 4);
+            }
+
+            await advance(ctx, 2);
+            expect(ctx.sources.slice(sourcesBefore)).toHaveLength(3);
+            expect(vi.getTimerCount()).toBe(timersBefore);
+
+            const barClicks = ctx.oscillators.slice(clicksBefore).filter(isAudible);
+            expect(barClicks.map((osc) => osc.frequency.value)).toEqual([1800, 1300, 1300, 1300, 1800]);
+            barClicks.forEach((osc, i) => expect(osc.startedAt).toBeCloseTo(seekAt + 0.05 + i * 0.5, 4));
+        },
+    );
+
+    it.each([
+        { name: 'pause', act: (engine: PlaybackEngine) => engine.pause() },
+        { name: 'stop', act: (engine: PlaybackEngine) => engine.stop() },
+        { name: 'seek to a rest', act: (engine: PlaybackEngine) => engine.seek(2880) },
+        { name: 'tempo change', act: (engine: PlaybackEngine) => engine.setBpm(90) },
+    ])('cancels obsolete future sources and clicks on $name 5 ms after the jump', async ({ name, act }) => {
+        const notes = [{ t: 0, d: 960, p: 60, h: 0 as const }, ...chordAt(DESTINATION_TICK)];
+        const { ctx, engine, seekAt } = await setupSeek({ notes });
+        const alreadySounding = ctx.sources[0];
+        if (!alreadySounding || (alreadySounding.startedAt ?? Infinity) >= seekAt) {
+            throw new Error('expected a bar-1 note already sounding before seek');
+        }
+        const sourcesBeforeSeek = ctx.sources.length;
+        const clicksBeforeSeek = ctx.oscillators.length;
+
+        engine.seek(DESTINATION_TICK);
+        const destSources = ctx.sources.slice(sourcesBeforeSeek);
+        const destClicks = ctx.oscillators.slice(clicksBeforeSeek);
+        expect(destSources).toHaveLength(3);
+        expect(destClicks).toHaveLength(1);
+        const soundingStopsAfterSeek = alreadySounding.stopTimes.length;
+
+        const editAt = seekAt + 0.005;
+        ctx.currentTime = editAt;
+        const sourcesBeforeEdit = ctx.sources.length;
+        const clicksBeforeEdit = ctx.oscillators.length;
+        act(engine);
+
+        for (const source of destSources) {
+            expect(source.stoppedAt).toBeLessThanOrEqual(source.startedAt ?? -Infinity);
+            expect(source.stoppedAt).toBe(editAt);
+            expect(source.output?.disconnected).toBe(true);
+            expect(source.onended).toBeNull();
+        }
+        destClicks.forEach((click) => expectSilencedAt(click, editAt));
+        expect(alreadySounding.output?.disconnected).toBe(false);
+        expect(alreadySounding.output?.gain.events.at(-1)).toEqual({
+            kind: 'target',
+            target: 0,
+            time: seekAt,
+            timeConstant: 0.02,
+        });
+        expect(alreadySounding.stoppedAt).toBeCloseTo(seekAt + 0.08, 6);
+        expect(alreadySounding.stopTimes).toHaveLength(soundingStopsAfterSeek);
+
+        await advance(ctx, 0.5);
+        if (name === 'pause' || name === 'stop') {
+            for (const source of ctx.sources.slice(sourcesBeforeEdit)) {
+                expect(source.stoppedAt).toBeLessThanOrEqual(source.startedAt ?? -Infinity);
+                expect(source.output?.disconnected).toBe(true);
+            }
+            ctx.oscillators.slice(clicksBeforeEdit).forEach((click) => expectSilencedAt(click, editAt));
+            expect(audibleAfter(ctx.sources, editAt)).toEqual([]);
+            expect(audibleAfter(ctx.oscillators, editAt)).toEqual([]);
+        } else if (name === 'seek to a rest') {
+            expect(audibleAfter(ctx.sources, editAt)).toEqual([]);
+            const restClicks = audibleAfter(ctx.oscillators, editAt);
+            expect(restClicks.map((osc) => osc.frequency.value)).toEqual([1300, 1300]);
+            restClicks.forEach((osc, i) => expect(osc.startedAt).toBeCloseTo(editAt + 0.05 + i * 0.5, 4));
+        } else {
+            expect(ctx.sources.slice(sourcesBeforeEdit).filter(isAudible).map(pitchOf)).toEqual([48, 60, 72]);
+            const retimedClicks = ctx.oscillators.slice(clicksBeforeEdit).filter(isAudible);
+            expect(retimedClicks.map((c) => c.frequency.value)).toEqual([1800, 1300]);
+            expect(retimedClicks[0]?.startedAt).toBeCloseTo(editAt, 4);
+            expect(retimedClicks[1]?.startedAt).toBeCloseTo(editAt + 60 / 90, 4);
+        }
+    });
+
+    it('restores a sustained note once when seeking inside it', async () => {
+        const { ctx, engine, seekAt } = await setupSeek({
+            notes: [{ t: DESTINATION_TICK, d: 1920, p: 60, h: 0 as const }],
+        });
+        const sourcesBefore = ctx.sources.length;
+
+        engine.seek(2400);
+        ctx.currentTime = seekAt + 0.09;
+        await vi.advanceTimersToNextTimerAsync();
+        await advance(ctx, 0.05);
+
+        const restored = ctx.sources.slice(sourcesBefore);
+        expect(restored).toHaveLength(1);
+        const source = restored[0]!;
+        expect(Math.abs(nominalAttackOf(source) - (seekAt + 0.05))).toBeLessThanOrEqual(0.001);
+        const releases = source.output?.gain.events.filter((e) => e.kind === 'target' && e.target === 0) ?? [];
+        expect(releases).toHaveLength(1);
+        const expectedRelease = seekAt + 0.05 + (3840 - 2400) * SPT_120 - (LEAD_BY_PITCH[60] ?? 0);
+        expect(releases[0]?.time).toBeCloseTo(expectedRelease, 4);
+        expect(source.stoppedAt).toBeCloseTo(expectedRelease + 0.35, 4);
+
+        await advance(ctx, 1.6);
+        expect(ctx.sources.slice(sourcesBefore)).toHaveLength(1);
+    });
+
+    it.each([
+        { name: 'weak beat', tick: 2400, click: true, notes: chordAt(2400), expectedFreq: 1300 },
+        {
+            name: 'click off',
+            tick: DESTINATION_TICK,
+            click: false,
+            notes: chordAt(DESTINATION_TICK),
+            expectedFreq: null,
+        },
+    ])('preserves landing without duplicated attacks on $name', async ({ tick, click, notes, expectedFreq }) => {
+        const { ctx, engine, seekAt } = await setupSeek({ notes, click });
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+
+        engine.seek(tick);
+        ctx.currentTime = seekAt + 0.09;
+        await vi.advanceTimersToNextTimerAsync();
+
+        const clicks = ctx.oscillators.slice(clicksBefore);
+        if (expectedFreq === null) {
+            expect(clicks).toHaveLength(0);
+        } else {
+            expect(clicks).toHaveLength(1);
+            expectClickAt(clicks[0], expectedFreq, seekAt + 0.05);
+        }
+        expectChordAt(ctx.sources.slice(sourcesBefore), seekAt + 0.05);
+
+        await advance(ctx, 0.4);
+        expect(ctx.sources.slice(sourcesBefore)).toHaveLength(3);
+        if (expectedFreq === null) {
+            expect(ctx.oscillators.slice(clicksBefore)).toHaveLength(0);
+        }
+    });
+
+    it('interrupts count-in cleanly and lands the destination on time', async () => {
+        const { ctx, engine, statuses, seekAt } = await setupSeek({ countIn: true });
+        expect(engine.getStatus()).toBe('counting');
+        const futureCountIn = ctx.oscillators.filter((osc) => (osc.startedAt ?? 0) > seekAt);
+        expect(futureCountIn.length).toBeGreaterThan(0);
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+
+        engine.seek(DESTINATION_TICK);
+        futureCountIn.forEach((click) => expectSilencedAt(click, seekAt));
+        expect(statuses.slice(-2)).toEqual(['counting', 'playing']);
+
+        ctx.currentTime = seekAt + 0.09;
+        await vi.advanceTimersToNextTimerAsync();
+        await advance(ctx, 0.4);
+
+        const clicks = ctx.oscillators.slice(clicksBefore);
+        expect(clicks.map((osc) => osc.frequency.value)).toEqual([1800, 1300]);
+        expectClickAt(clicks[0], 1800, seekAt + 0.05);
+        expectChordAt(ctx.sources.slice(sourcesBefore), seekAt + 0.05);
+    });
+
+    it('keeps loop return timing and accent count intact after a late callback', async () => {
+        const notes = [...chordAt(DESTINATION_TICK), ...chordAt(3600, 120)];
+        const { ctx, engine, seekAt } = await setupSeek({
+            notes,
+            loop: { startTick: DESTINATION_TICK, endTick: 3840 },
+        });
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+
+        engine.seek(3600);
+        ctx.currentTime = seekAt + 0.09;
+        await vi.advanceTimersToNextTimerAsync();
+        await advance(ctx, 2.3);
+
+        const afterSeek = ctx.sources.slice(sourcesBefore);
+        const returnAt = seekAt + 0.05 + (3840 - 3600) * SPT_120;
+        const expectedBeats = [seekAt + 0.05, returnAt, returnAt + 1.75, returnAt + 2];
+        expect(afterSeek).toHaveLength(expectedBeats.length * 3);
+        expectedBeats.forEach((beat, pass) => expectChordAt(afterSeek.slice(pass * 3, pass * 3 + 3), beat));
+
+        const clicks = ctx.oscillators.slice(clicksBefore).filter(isAudible);
+        expect(clicks.map((osc) => osc.frequency.value)).toEqual([1800, 1300, 1300, 1300, 1800]);
+        clicks.forEach((osc, i) => expect(osc.startedAt).toBeCloseTo(returnAt + i * 0.5, 4));
+    });
+
+    it('schedules nothing on a paused seek until play starts at +80 ms', async () => {
+        const { ctx, engine } = await setupSeek();
+        engine.pause();
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+
+        engine.seek(DESTINATION_TICK);
+        expect(engine.getStatus()).toBe('paused');
+        expect(ctx.sources).toHaveLength(sourcesBefore);
+        expect(ctx.oscillators).toHaveLength(clicksBefore);
+
+        ctx.currentTime += 0.1;
+        const playAt = ctx.currentTime;
+        await engine.play();
+        await advance(ctx, 0.2);
+
+        const clicks = ctx.oscillators.slice(clicksBefore);
+        expect(clicks).toHaveLength(1);
+        expectClickAt(clicks[0], 1800, playAt + 0.08);
+        expectChordAt(ctx.sources.slice(sourcesBefore), playAt + 0.08);
+    });
+
+    it('preserves jump-before-ended status order when seeking to the end and replays from tick 0', async () => {
+        const events: string[] = [];
+        const { ctx, engine, statuses, score } = await setupSeek({
+            notes: [...chordAt(0), ...chordAt(DESTINATION_TICK)],
+            onStatus: (status) => events.push(`status:${status}`),
+            onPositionJump: () => events.push('jump'),
+        });
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+
+        engine.seek(score.totalTicks);
+        expect(statuses.slice(-2)).toEqual(['playing', 'ended']);
+        expect(events.lastIndexOf('jump')).toBeGreaterThan(-1);
+        expect(events.lastIndexOf('jump')).toBeLessThan(events.lastIndexOf('status:ended'));
+        expect(ctx.sources.slice(sourcesBefore)).toHaveLength(0);
+        expect(ctx.oscillators.slice(clicksBefore)).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        const replayAt = ctx.currentTime;
+        await engine.play();
+        await advance(ctx, 0.2);
+
+        expect(engine.getStatus()).toBe('playing');
+        const replayClicks = ctx.oscillators.slice(clicksBefore);
+        expect(replayClicks).toHaveLength(1);
+        expectClickAt(replayClicks[0], 1800, replayAt + 0.08);
+        expectChordAt(ctx.sources.slice(sourcesBefore), replayAt + 0.08);
+    });
+
+    it('mutes the LH bus right after the seek while RH sources still land at +50 ms', async () => {
+        const { ctx, engine, seekAt } = await setupSeek();
+        const sourcesBefore = ctx.sources.length;
+
+        engine.seek(DESTINATION_TICK);
+        engine.setHandMuted(1, true);
+        ctx.currentTime = seekAt + 0.09;
+        await vi.advanceTimersToNextTimerAsync();
+        await advance(ctx, 0.2);
+
+        const lhBus = ctx.gains[BUS_LH]!;
+        const rhBus = ctx.gains[BUS_RH]!;
+        expect(lhBus.gain.events).toContainEqual({ kind: 'target', target: 0, time: seekAt, timeConstant: 0.02 });
+        expect(paramValueAt(lhBus.gain, seekAt + 0.2)).toBeLessThan(0.001);
+        expect(paramValueAt(rhBus.gain, seekAt + 0.05)).toBe(1);
+
+        const chord = ctx.sources.slice(sourcesBefore);
+        expectChordAt(chord, seekAt + 0.05);
+        expect(chord.filter((s) => s.output?.output === rhBus).map(pitchOf)).toEqual([60, 72]);
     });
 });
