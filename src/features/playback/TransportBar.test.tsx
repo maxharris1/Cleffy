@@ -433,7 +433,7 @@ const tempoField = () => screen.getByRole('textbox', { name: 'Tempo in beats per
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('startingBpmCue', () => {
-    it.each<[string, ScoreData, number | null, number | null, ReturnType<typeof startingBpmCue>]>([
+    it.each<[string, ScoreData, number | null | undefined, number | null, ReturnType<typeof startingBpmCue>]>([
         ['an explicit 100', { ...tinyScore, defaultBpm: 100 }, 100, null, null],
         ['a saved 100', noTempo, null, 100, null],
         ['a saved tempo over a word estimate', wordTempo, 94, 100, null],
@@ -450,6 +450,16 @@ describe('startingBpmCue', () => {
             null,
             'default',
         ],
+        [
+            'an omitted column with later-only changes',
+            { ...noTempo, tempos: [{ tick: 480, bpm: 80, src: 'metronome' }] },
+            undefined,
+            null,
+            'default',
+        ],
+        ['an omitted column with a score default', { ...noTempo, defaultBpm: 96 }, undefined, null, null],
+        ['an omitted column with a tick-zero map', { ...wordTempo, defaultBpm: null }, undefined, null, null],
+        ['a saved 100 over an omitted column', noTempo, undefined, 100, null],
     ])('reads %s', (_name, score, bpmDefault, bpmOverride, expected) => {
         expect(startingBpmCue(score, bpmDefault, bpmOverride)).toBe(expected);
     });

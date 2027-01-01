@@ -12,13 +12,13 @@ import type { ScoreData } from '@/types/scoreData';
 
 export const startingBpmCue = (
     score: ScoreData,
-    bpmDefault: number | null,
+    bpmDefault: number | null | undefined,
     bpmOverride: number | null,
 ): TempoCue | null => {
     if (bpmOverride !== null) {
         return null;
     }
-    if (bpmDefault !== null) {
+    if (bpmDefault != null) {
         return tempoIsInferred(score) ? 'inferred' : null;
     }
     const scoreHasOpeningTempo = score.defaultBpm !== null || score.tempos?.some((tempo) => tempo.tick === 0);
