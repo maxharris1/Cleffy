@@ -1001,7 +1001,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         if (num && den) {
                             currentSig = { num, den };
                             const exact =
-                                isWholeNumber(childText(time, 'beats')) && isWholeNumber(childText(time, 'beat-type'));
+                                childElements(time, 'beats').length === 1 &&
+                                childElements(time, 'beat-type').length === 1 &&
+                                isWholeNumber(childText(time, 'beats')) &&
+                                isWholeNumber(childText(time, 'beat-type'));
                             events.push({ k: 'time', rel: cursor, num, den, exact });
                         }
                     }
