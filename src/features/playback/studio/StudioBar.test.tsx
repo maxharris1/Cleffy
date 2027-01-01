@@ -283,11 +283,59 @@ describe('StudioBar playback and practice bindings', () => {
 
     it('renders and dismisses transient playback warnings', async () => {
         const onDismissWarning = vi.fn();
-        renderStudioBar({ warning: 'samples_unavailable', onDismissWarning });
+        const { engine, props, rerender } = renderStudioBar({ warning: 'samples_unavailable', onDismissWarning });
 
         expect(screen.getByRole('status')).toHaveTextContent(/piano sounds could not be loaded/i);
         await userEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }));
         expect(onDismissWarning).toHaveBeenCalledTimes(1);
+
+        rerender(<StudioBar {...props} warning="too_many_voices" />);
+        expect(screen.getByRole('status')).toHaveTextContent(/some notes were skipped/i);
+
+        rerender(<StudioBar {...props} warning="audio_context_unavailable" />);
+        const status = screen.getByRole('status');
+        expect(status).toHaveTextContent('Audio could not start. Press Play to try again.');
+        expect(status.textContent).not.toMatch(/NotSupportedError|DOMException|audio_context_unavailable/i);
+
+        const dismiss = screen.getByRole('button', { name: 'Dismiss warning' });
+        expect(dismiss.className).toContain('shrink-0');
+        expect(screen.getByRole('group', { name: 'Playback controls' }).className).toContain('order-1');
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+
+        await userEvent.click(dismiss);
+        expect(onDismissWarning).toHaveBeenCalledTimes(2);
+
+        rerender(<StudioBar {...props} warning={null} />);
+        expect(screen.queryByRole('status')).toBeNull();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledWith({ countIn: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Count-in before playing' }));
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenLastCalledWith({ countIn: false });
+    });
+
+    it('keeps review gating intact when dismissing the audio context warning in Studio', async () => {
+        const onDismissWarning = vi.fn();
+        const { engine, props, rerender } = renderStudioBar({
+            score: { ...tinyScore, warnings: ['meter_suspect'] },
+            warning: 'audio_context_unavailable',
+            onDismissWarning,
+        });
+
+        expect(screen.getByText('Audio could not start. Press Play to try again.')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }));
+        expect(onDismissWarning).toHaveBeenCalledTimes(1);
+
+        rerender(<StudioBar {...props} warning={null} />);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledWith({ countIn: true });
     });
 
     it('groups transport, hand levels, and practice controls with mobile-first stacking order', () => {
