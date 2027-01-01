@@ -1066,6 +1066,152 @@ describe('metronome edits just before a fast loop repeats', () => {
 const grid = (from: number, spacing: number, count: number, beatsPerBar = 4): Click[] =>
     Array.from({ length: count }, (_, i) => [from + i * spacing, i % beatsPerBar === 0]);
 
+describe('pulse through a short pickup', () => {
+    const START = 0.08;
+
+    const twoPassPickupScore = (num: number, den: number, dTicks: number): typeof tinyScore => {
+        const bar = (num * 1920) / den;
+        const pass = dTicks + bar;
+        const base = silentScore(4, num, den);
+        const starts = [0, dTicks, pass, pass + dTicks];
+        return {
+            ...base,
+            totalTicks: 2 * pass,
+            measures: base.measures.map((measure, i) => ({
+                ...measure,
+                n: i % 2,
+                tick: starts[i] ?? 0,
+                dTicks: i % 2 === 0 ? dTicks : bar,
+            })),
+            notes: starts.map((t) => ({ t, d: 240, p: 60, h: 0 })),
+        };
+    };
+
+    const start = async (exercise: typeof tinyScore, { countIn = false, metronome = true, from = 0 } = {}) => {
+        const { ctx, engine } = makeEngine({ score: exercise });
+        engine.setMetronome(metronome);
+        engine.seek(from);
+        await engine.play({ countIn });
+        const advanceTo = async (time: number) => {
+            await advance(ctx, time - ctx.currentTime);
+            ctx.currentTime = time;
+        };
+        return { ctx, engine, advanceTo };
+    };
+
+    it('counts a 240-tick pickup in 6/8 evenly into its downbeat', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 240), { countIn: true });
+        await advanceTo(START + 3.1);
+        expectHeard(ctx, [
+            [START, true],
+            [START + 0.75, false],
+            [START + 1.5, true],
+            [START + 2.25, false],
+            [START + 3, true],
+        ]);
+        expectStarts(ctx.sources, [START + 2.75, START + 3]);
+    });
+
+    it('counts a half-beat pickup in 4/4 evenly into its downbeat', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(4, 4, 240), { countIn: true });
+        await advanceTo(START + 4.1);
+        expectHeard(ctx, grid(START, 0.5, 9));
+        expectStarts(ctx.sources, [START + 3.75, START + 4]);
+    });
+
+    it('keeps the beat inside a pickup longer than one beat unaccented', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 960), { countIn: true });
+        await advanceTo(START + 3.1);
+        expectHeard(ctx, [
+            [START, true],
+            [START + 0.75, false],
+            [START + 1.5, true],
+            [START + 2.25, false],
+            [START + 3, true],
+        ]);
+        expectStarts(ctx.sources, [START + 2, START + 3]);
+    });
+
+    it.each([
+        { name: '240 ticks in 6/8', num: 6, den: 8, dTicks: 240, downbeat: 0.25, clicks: [[0.25, true]] },
+        { name: '240 ticks in 4/4', num: 4, den: 4, dTicks: 240, downbeat: 0.25, clicks: [[0.25, true]] },
+        {
+            name: '960 ticks in 6/8',
+            num: 6,
+            den: 8,
+            dTicks: 960,
+            downbeat: 1,
+            clicks: [
+                [0.25, false],
+                [1, true],
+            ],
+        },
+    ] as const)(
+        'without a count-in starts clicking on the first beat after entry: $name',
+        async ({ num, den, dTicks, downbeat, clicks }) => {
+            const { ctx, advanceTo } = await start(twoPassPickupScore(num, den, dTicks));
+            await advanceTo(START + downbeat + 0.1);
+            expectHeard(
+                ctx,
+                clicks.map(([at, accent]) => [START + at, accent]),
+            );
+            expectStarts(ctx.sources, [START, START + downbeat]);
+        },
+    );
+
+    it('with only the count-in on stops clicking at the pickup', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 240), { countIn: true, metronome: false });
+        await advanceTo(START + 4.6);
+        expectHeard(ctx, grid(START, 0.75, 4, 2));
+        expectStarts(ctx.sources, [START + 2.75, START + 3, START + 4.5, START + 4.75]);
+    });
+
+    it.each([99.84, 239.5])('resumes at tick %s of 240 with a full count to the downbeat', async (tick) => {
+        const { ctx, engine, advanceTo } = await start(twoPassPickupScore(4, 4, 240));
+        const pausedAt = START + tick * SPT_120;
+        await advanceTo(pausedAt);
+        engine.pause();
+        expect(engine.getPositionTicks()).toBeCloseTo(tick, 6);
+
+        await engine.play({ countIn: true });
+        const firstPulse = pausedAt + START;
+        await advanceTo(firstPulse + 4.1);
+
+        expectHeard(ctx, grid(firstPulse, 0.5, 9));
+        const [, entry, downbeat] = ctx.sources.filter((source) => (source.startedAt ?? Infinity) < source.stoppedAt);
+        expect(entry?.startedAt).toBeCloseTo(firstPulse + 4 - (240 - tick) * SPT_120, 6);
+        expect(downbeat?.startedAt).toBeCloseTo(firstPulse + 4, 6);
+    });
+
+    it('counts into a later visit to the pickup', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 240), { countIn: true, from: 1680 });
+        await advanceTo(START + 3.1);
+        expectHeard(ctx, grid(START, 0.75, 5, 2));
+        expectStarts(ctx.sources, [START + 2.75, START + 3]);
+    });
+
+    it('plays through a later visit to the pickup without a click on its left edge', async () => {
+        const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 240));
+        await advanceTo(START + 2.1);
+        expectHeard(ctx, [
+            [START + 0.25, true],
+            [START + 1, false],
+            [START + 2, true],
+        ]);
+    });
+
+    it('still clicks on the left edge of a positively numbered short bar', async () => {
+        const pickup = twoPassPickupScore(4, 4, 240);
+        const numbered = { ...pickup, measures: pickup.measures.map((measure, i) => ({ ...measure, n: i + 1 })) };
+        const { ctx, advanceTo } = await start(numbered);
+        await advanceTo(START + 0.35);
+        expectHeard(ctx, [
+            [START, false],
+            [START + 0.25, true],
+        ]);
+    });
+});
+
 describe('metronome through main-thread stalls', () => {
     const BEATS = grid(0.08, 0.5, 16);
 
