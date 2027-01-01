@@ -11,6 +11,8 @@ import type { ScoreData } from '@/types/scoreData';
 const PAGE = { width: 600, height: 800 };
 const WIDE_BOX = { width: 1200, height: 900 };
 const SHORT_BOX = { width: 1200, height: 230 };
+const PHONE_BOX = { width: 366, height: 540 };
+const LOW_BOX = { width: 366, height: 300 };
 
 let box = WIDE_BOX;
 const disconnect = vi.fn();
@@ -107,6 +109,8 @@ const percent = (element: HTMLElement | null, side: 'left' | 'top' | 'width' | '
     expect(element?.style[side]).toMatch(/%$/);
     return parseFloat(element!.style[side]) / 100;
 };
+
+const shiftOf = (sheet: HTMLElement) => parseFloat(/translateY\((.+)%\)/.exec(sheet.style.transform)![1]!) / 100;
 
 const unanchored: ScoreData = {
     ...tinyScore,
@@ -208,7 +212,7 @@ describe('ScoreStrip', () => {
         expect(parseFloat(frame.style.height)).toBeLessThanOrEqual(size.height + 0.01);
 
         const pageHeight = parseFloat(view.sheet().style.height);
-        const shift = parseFloat(/translateY\((.+)%\)/.exec(view.sheet().style.transform)![1]!) / 100;
+        const shift = shiftOf(view.sheet());
         expect((0.4 + shift) * pageHeight).toBeGreaterThanOrEqual(0);
         expect((0.58 + shift) * pageHeight).toBeLessThanOrEqual(parseFloat(frame.style.height));
     });
@@ -790,6 +794,107 @@ describe('ScoreStrip', () => {
     });
 });
 
+describe('whole page', () => {
+    it.each([
+        ['fits exactly', { width: 366, height: 488 }, 366, 488, 0, 366],
+        ['fits but for roundoff', { width: 367, height: (367 * 800) / 600 }, 367, 489.3333, 0, 366],
+        ['fits with height to spare', PHONE_BOX, 366, 488, 0, 366],
+        ['is just too tall', { width: 366, height: 487.9 }, 366, 112.24, -0.375, 366],
+        ['is too tall for a low strip', SHORT_BOX, 750, 230, -0.375, 750],
+    ])('keeps the note size when the page %s', async (_name, size, pageWidth, frameHeight, shift, rasterWidth) => {
+        box = size;
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(4320));
+        await rasters[0]!.finish();
+        const frame = view.sheet().parentElement!;
+        expect(parseFloat(frame.style.width)).toBeCloseTo(pageWidth);
+        expect(parseFloat(frame.style.height)).toBeCloseTo(frameHeight);
+        expect(parseFloat(view.sheet().style.height)).toBeCloseTo((pageWidth * 800) / 600);
+        expect(shiftOf(view.sheet())).toBeCloseTo(shift);
+        expect(view.canvas().width).toBe(rasterWidth);
+    });
+
+    it('keeps unequal lines still and every mark on its printed bar', async () => {
+        box = PHONE_BOX;
+        const unequal: ScoreData = {
+            ...tinyScore,
+            systems: tinyScore.systems.with(0, { page: 0, y0: 0.05, y1: 0.2 }).with(1, { page: 0, y0: 0.3, y1: 0.75 }),
+        };
+        const { rasters, value } = fakePdf();
+        const loopRange = { a: 2, b: 3 };
+        const view = await mount(value, { ...at(0, unequal), loopRange });
+        await rasters[0]!.finish();
+        const boxOf = (selector: string) =>
+            (['left', 'top', 'width', 'height'] as const).map((side) =>
+                Number(percent(view.find(selector), side).toFixed(6)),
+            );
+        expect(shiftOf(view.sheet())).toBeCloseTo(0);
+        expect(boxOf('[data-strip-highlight]')).toEqual([0.08, 0.05, 0.16, 0.15]);
+
+        await view.show({ ...at(4320, unequal), loopRange });
+        expect(shiftOf(view.sheet())).toBeCloseTo(0);
+        expect(boxOf('[data-strip-highlight]')).toEqual([0.08, 0.3, 0.42, 0.45]);
+        expect(boxOf('[data-strip-loop="2"]')).toEqual([0.58, 0.05, 0.34, 0.15]);
+        expect(boxOf('[data-strip-loop="3"]')).toEqual([0.08, 0.3, 0.42, 0.45]);
+        const playhead = view.find('[data-strip-playhead]');
+        expect(percent(playhead, 'top')).toBeCloseTo(0.3);
+        expect(percent(playhead, 'height')).toBeCloseTo(0.45);
+        expect(rasters).toHaveLength(1);
+    });
+
+    it('turns from a page shown whole to a prepared page that has to be cropped', async () => {
+        box = LOW_BOX;
+        const { rasters, value } = fakePdf({ 1: 400 });
+        const pdf = { ...value, pageSizes: [{ width: 600, height: 400 }, PAGE] };
+        const view = await mount(pdf, at(6240));
+        await rasters[0]!.finish();
+        await rasters[1]!.finish();
+        expect(shiftOf(view.sheet())).toBeCloseTo(0);
+        expect(view.sheet().parentElement!.style.height).toBe(view.sheet().style.height);
+
+        view.showNow(at(8160));
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(size(view.canvas())).toEqual([366, 488]);
+        expect(shiftOf(view.sheet())).toBeCloseTo(-0.075);
+        expect(parseFloat(view.sheet().parentElement!.style.height)).toBeCloseTo(112.24);
+        expect(rasters).toHaveLength(2);
+    });
+
+    it('seeks to the tapped bar on either line', async () => {
+        box = PHONE_BOX;
+        const onSeek = vi.fn();
+        const view = await mount(fakePdf().value, { ...at(0), onSeek });
+        vi.spyOn(view.sheet(), 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 366, 488));
+        for (const ny of [0.5, 0.2]) {
+            fireEvent.click(view.canvas(), { clientX: 10 + 0.1 * 366, clientY: 20 + ny * 488 });
+        }
+        expect(onSeek.mock.calls).toEqual([[4320], [0]]);
+    });
+
+    it('marks no bar without a page anchor', async () => {
+        box = PHONE_BOX;
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(8160, unanchored));
+        await rasters[0]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(shiftOf(view.sheet())).toBeCloseTo(0);
+        expect(view.sheet().parentElement!.style.height).toBe(view.sheet().style.height);
+        expect(view.find('[data-strip-playhead]')).toBeNull();
+        expect(view.find('[data-strip-highlight]')).toBeNull();
+    });
+
+    it('says so when the page cannot be drawn', async () => {
+        box = PHONE_BOX;
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(0));
+        await rasters[0]!.fail(new Error('unreadable page'));
+        expect(view.getByRole('alert')).toHaveTextContent("Page 1 couldn't render");
+        expect(view.canvas()).not.toBeVisible();
+    });
+});
+
 describe('same-page line changes', () => {
     let animations: Animation[] = [];
 
@@ -914,6 +1019,36 @@ describe('same-page line changes', () => {
         vi.stubGlobal('matchMedia', () => ({ matches: true }));
         const system = await open(fiveLines, 2);
         expect(system.moveTo(3)).toBe('snap');
+    });
+
+    it.each([
+        ['normal motion', false, 'glide'],
+        ['reduced motion', true, 'snap'],
+    ])('snaps between cropped and whole when resized mid-move with %s', async (_, reducedMotion, motion) => {
+        box = LOW_BOX;
+        const strip = await open(fiveLines, 2, { reducedMotion });
+        expect(strip.moveTo(3)).toBe(motion);
+        const cropped = shiftOf(strip.sheet());
+        expect(cropped).toBeCloseTo(-0.1935);
+
+        for (const whole of [PHONE_BOX, { width: 366, height: 600 }]) {
+            await resize(whole);
+            expect(strip.sheet()).toHaveClass('transition-none');
+            expect(shiftOf(strip.sheet())).toBeCloseTo(0);
+        }
+
+        await resize(LOW_BOX);
+        expect(strip.sheet()).toHaveClass('transition-none');
+        expect(shiftOf(strip.sheet())).toBe(cropped);
+        expect(strip.moveTo(2)).toBe(motion);
+    });
+
+    it('judges the first move after a resize by the new crop when the sheet offset stayed at the top', async () => {
+        box = PHONE_BOX;
+        const strip = await open(onOnePage([0.05, 0.14], [0.16, 0.25], [0.4, 0.6]), 1);
+        await resize(LOW_BOX);
+        expect(shiftOf(strip.sheet())).toBeCloseTo(0);
+        expect(strip.moveTo(2)).toBe('glide');
     });
 
     it('reads no layout on ticks or line changes', async () => {
