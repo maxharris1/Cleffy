@@ -29,6 +29,7 @@ const HORIZON_S = 0.12;
 const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
 const MIN_NOTE_S = 0.05;
+const END_ROUNDING_S = 1e-9;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
 const RENDER_BLOCK_FRAMES = 128;
@@ -783,6 +784,10 @@ export class PlaybackEngine {
             this.soundingEarly.delete(noteIndex);
             return;
         }
+        const noteEnd = this.timeOfTick(endTick);
+        if (noteEnd <= ctx.currentTime + END_ROUNDING_S) {
+            return;
+        }
         if (this.active.size >= MAX_ACTIVE_SOURCES) {
             if (!this.warnedSourceCap) {
                 this.warnedSourceCap = true;
@@ -811,9 +816,9 @@ export class PlaybackEngine {
         source.connect(gain);
         gain.connect(bus);
 
-        // The whole envelope shifts with the attack, so note lengths stay exact.
-        const leadSec = beatAt - at;
-        const endAt = Math.max(at + MIN_NOTE_S, this.timeOfTick(endTick) - leadSec);
+        // An early attack shifts the whole envelope, so note lengths stay exact.
+        const leadSec = Math.max(0, beatAt - at);
+        const endAt = Math.max(at + MIN_NOTE_S, noteEnd - leadSec);
         gain.gain.setValueAtTime(gainValue, endAt);
         gain.gain.setTargetAtTime(0, endAt, RELEASE_TAU_S);
         // Start from the measured onset so no codec padding is heard —
