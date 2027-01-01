@@ -1390,6 +1390,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
                             });
+                        } else if (midi !== null && firstChild(child, 'cue') === null) {
+                            ctx.warnings.add('missing_duration');
                         }
                     }
                     if (!isChord) {
