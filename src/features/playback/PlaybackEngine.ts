@@ -544,9 +544,7 @@ export class PlaybackEngine {
         return this.pendingAnchor ? this.loopPass + 1 : this.loopPass;
     }
 
-    /** Time a tick will sound, against the anchor scheduling currently targets. */
-    private timeOfTick(tick: number): number {
-        const anchor = this.pendingAnchor ?? this.anchor;
+    private timeOfTick(tick: number, anchor = this.pendingAnchor ?? this.anchor): number {
         return anchor.ctxTime + (secondsAtTick(this.map, tick) - anchor.baseSeconds);
     }
 
@@ -570,8 +568,11 @@ export class PlaybackEngine {
     }
 
     private rescheduleBeats(now: number, position = this.getPositionTicks()): void {
-        const tick = this.pendingAnchor?.tick ?? Math.max(this.anchor.tick, Math.floor(position));
-        this.nextBeat = this.firstBeatAtOrAfter(tick);
+        this.nextBeat = this.firstBeatAtOrAfter(Math.max(this.anchor.tick, Math.floor(position)));
+        if (this.pendingAnchor && this.loop) {
+            this.scheduleBeatsUpTo(this.loop.endTick, this.pendingAnchor.ctxTime, now, this.anchor);
+            this.nextBeat = this.firstBeatAtOrAfter(this.pendingAnchor.tick);
+        }
         // A beat due before the next timer tick would be skipped as past.
         this.schedulerTick(now);
     }
@@ -699,9 +700,9 @@ export class PlaybackEngine {
         }
     }
 
-    private scheduleBeatsUpTo(regionEnd: number, horizon: number, now: number): void {
+    private scheduleBeatsUpTo(regionEnd: number, horizon: number, now: number, anchor?: Anchor): void {
         while (this.nextBeat && this.nextBeat.tick < regionEnd) {
-            const at = this.timeOfTick(this.nextBeat.tick);
+            const at = this.timeOfTick(this.nextBeat.tick, anchor);
             if (at >= horizon) {
                 return;
             }
