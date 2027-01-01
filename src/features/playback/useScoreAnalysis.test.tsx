@@ -1,7 +1,9 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { startTransition, useEffect, useLayoutEffect, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
+import type * as ScoreAnalysisService from '@/features/playback/scoreAnalysisService';
 import { useScoreAnalysis, type ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { getDb } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
@@ -22,6 +24,18 @@ type Row = FakeState['row'];
 let rows: Record<string, Row> = {};
 let reads: { kind: HeldCall; id: string }[] = [];
 let holds: { kind: HeldCall; reply: Promise<unknown> }[] = [];
+/** Service calls still running, not counting those parked on a held reply. */
+let running = 0;
+
+const nextTask = () => new Promise((done) => setTimeout(done));
+
+/** Wait until every service call that is not held has finished and been applied. */
+const settle = () =>
+    act(async () => {
+        do {
+            await nextTask();
+        } while (running > 0);
+    });
 
 const hold = <T,>(kind: HeldCall) => {
     let resolve: (value: T) => void = () => undefined;
@@ -30,18 +44,37 @@ const hold = <T,>(kind: HeldCall) => {
     });
     holds.push({ kind, reply });
     return async (value: T) => {
-        await act(async () => {
-            resolve(value);
-            // Let the hook's follow-up cache and full-payload reads settle too.
-            await new Promise((done) => setTimeout(done, 20));
-        });
+        resolve(value);
+        await settle();
     };
 };
 
 const takeHold = (kind: HeldCall): Promise<unknown> | null => {
     const at = holds.findIndex((held) => held.kind === kind);
-    return at < 0 ? null : (holds.splice(at, 1)[0]?.reply ?? null);
+    const reply = at < 0 ? undefined : holds.splice(at, 1)[0]?.reply;
+    if (!reply) {
+        return null;
+    }
+    running--;
+    return reply.finally(() => running++);
 };
+
+vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
+    const actual = await importOriginal<typeof ScoreAnalysisService>();
+    const tracked =
+        <T,>(call: (docId: string) => Promise<T>) =>
+        (docId: string) => {
+            running++;
+            return call(docId).finally(() => running--);
+        };
+    return {
+        ...actual,
+        fetchScoreAnalysisStatus: tracked(actual.fetchScoreAnalysisStatus),
+        fetchScoreAnalysisFull: tracked(actual.fetchScoreAnalysisFull),
+        loadCachedScoreAnalysis: tracked(actual.loadCachedScoreAnalysis),
+        requestScoreAnalysis: tracked(actual.requestScoreAnalysis),
+    };
+});
 
 vi.mock('@/lib/supabase', () => ({
     isSupabaseConfigured: () => true,
@@ -100,7 +133,7 @@ const refused = (code: string): FakeState['invoke'] => ({
 });
 
 const broadcast = (fields: Partial<ScoreAnalysisBroadcast>) =>
-    ({ document_id: DOC, ...fields }) as ScoreAnalysisBroadcast;
+    ({ document_id: DOC, updated_at: now(), ...fields }) as ScoreAnalysisBroadcast;
 
 const renderAnalysis = () =>
     renderHook(({ docId, enabled }) => useScoreAnalysis(docId, enabled), {
@@ -113,7 +146,8 @@ const switchAwayAndBack = async ({ result, rerender }: Rendered, expected: Score
     await waitFor(() => expect(reads.filter((read) => read.id === OTHER)).toHaveLength(1));
     rerender({ docId: DOC, enabled: true });
     await waitFor(() => expect(reads.filter((read) => read.id === DOC && read.kind === 'status')).toHaveLength(2));
-    await waitFor(() => expect(result.current.state).toEqual(expected));
+    await settle();
+    expect(result.current.state).toEqual(expected);
 };
 
 beforeEach(async () => {
@@ -125,6 +159,7 @@ beforeEach(async () => {
     rows = {};
     reads = [];
     holds = [];
+    running = 0;
     await getDb().scoreCache.clear();
 });
 
@@ -260,7 +295,8 @@ describe('reply ownership', () => {
         rows = { [DOC]: readyRow(), [OTHER]: null };
         const releaseFull = hold<Row>('full');
         const view = renderAnalysis();
-        await waitFor(() => expect(reads).toContainEqual({ kind: 'full', id: DOC }));
+        await settle();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
         rows = { [DOC]: processingRow(4), [OTHER]: null };
         await switchAwayAndBack(view, processing(4));
 
@@ -291,7 +327,7 @@ describe('reply ownership', () => {
 
     it('drops a generate() reply from a previous visit and lets the new visit submit', async () => {
         const view = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         const releaseFirst = hold<FakeState['invoke']>('invoke');
         act(() => void view.result.current.generate());
         expect(view.result.current.state).toEqual({ kind: 'pending' });
@@ -312,7 +348,7 @@ describe('reply ownership', () => {
 
     it('submits once while a generate() is in flight, then allows a retry', async () => {
         const { result } = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         const release = hold<FakeState['invoke']>('invoke');
         act(() => {
             void result.current.generate();
@@ -329,7 +365,7 @@ describe('reply ownership', () => {
 
     it('keeps newer progress when a generate() refusal arrives late', async () => {
         const { result } = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         const release = hold<FakeState['invoke']>('invoke');
         act(() => void result.current.generate());
         act(() => result.current.applyBroadcast(broadcast({ status: 'processing', progress: 0.5 })));
@@ -340,13 +376,14 @@ describe('reply ownership', () => {
 
     it('keeps a newer ready event when a generate() refusal arrives before its score', async () => {
         const { result } = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         const releaseInvoke = hold<FakeState['invoke']>('invoke');
         act(() => void result.current.generate());
         rows = { [DOC]: readyRow() };
         const releaseFull = hold<Row>('full');
         act(() => result.current.applyBroadcast(broadcast({ status: 'ready' })));
-        await waitFor(() => expect(reads).toContainEqual({ kind: 'full', id: DOC }));
+        await settle();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
 
         await releaseInvoke(refused('service_unreachable'));
         expect(result.current.state).toEqual({ kind: 'pending' });
@@ -356,12 +393,13 @@ describe('reply ownership', () => {
 
     it('keeps newer progress from a status read when a generate() refusal arrives late', async () => {
         const { result } = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         const release = hold<FakeState['invoke']>('invoke');
         act(() => void result.current.generate());
         rows = { [DOC]: processingRow(4) };
         act(() => result.current.refresh());
-        await waitFor(() => expect(result.current.state).toEqual(processing(4)));
+        await settle();
+        expect(result.current.state).toEqual(processing(4));
 
         await release(refused('service_unreachable'));
         expect(result.current.state).toEqual(processing(4));
@@ -383,9 +421,179 @@ describe('reply ownership', () => {
         ['backlog_full', { kind: 'failed', code: 'backlog_full' }],
     ])('maps an uncontested %s refusal as before', async (code, expected) => {
         const { result } = renderAnalysis();
-        await waitFor(() => expect(reads).toHaveLength(1));
+        await settle();
         fake.invoke = refused(code);
         await act(() => result.current.generate());
         expect(result.current.state).toEqual(expected);
+    });
+
+    it('waits for a slow cache write before reading the settled state', async () => {
+        const cache = getDb().scoreCache;
+        const put = cache.put.bind(cache);
+        const slowPut = vi
+            .spyOn(cache, 'put')
+            .mockImplementationOnce(
+                (...args) =>
+                    new Promise((done) => setTimeout(done, 60)).then(() => put(...args)) as ReturnType<typeof put>,
+            );
+        rows = { [DOC]: readyRow() };
+        const releaseFull = hold<Row>('full');
+        const { result } = renderAnalysis();
+        await settle();
+        await releaseFull(readyRow());
+        expect(slowPut).toHaveBeenCalledOnce();
+        expect(result.current.state.kind).toBe('ready');
+    });
+});
+
+describe('what counts as newer than a Generate request', () => {
+    const backlogFull: ScoreAnalysisState = { kind: 'failed', code: 'backlog_full' };
+    const laterThan = (row: Row, ms = 1000) => new Date(Date.parse(String(row?.updated_at)) + ms).toISOString();
+
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }));
+    afterEach(() => void vi.useRealTimers());
+
+    const poll = async () => {
+        act(() => void vi.advanceTimersByTime(30_000));
+        await settle();
+    };
+    const generateFrom = async (row: Row) => {
+        fake.row = row;
+        const { result } = renderAnalysis();
+        await settle();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        expect(result.current.state).toEqual({ kind: 'pending' });
+        return { result, release };
+    };
+
+    it('shows backlog_full after a poll re-read the same ready row', async () => {
+        const { result, release } = await generateFrom(readyRow());
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('keeps the ready score when the poll read a later row', async () => {
+        const row = readyRow();
+        const { result, release } = await generateFrom(row);
+        fake.row = { ...row, updated_at: laterThan(row) };
+        await poll();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state.kind).toBe('ready');
+    });
+
+    it('shows backlog_full after a late copy of the broadcast already on screen', async () => {
+        const row = readyRow();
+        const { result, release } = await generateFrom(row);
+        act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at: String(row?.updated_at) })));
+        await settle();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('shows a refusal after a poll re-read a failure first heard by broadcast', async () => {
+        fake.row = processingRow(4);
+        const { result } = renderAnalysis();
+        await settle();
+        const failedAt = laterThan(fake.row);
+        act(() =>
+            result.current.applyBroadcast(broadcast({ status: 'failed', error: 'internal', updated_at: failedAt })),
+        );
+        fake.row = { status: 'failed', error: 'internal', progress: null, updated_at: failedAt };
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await poll();
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+    });
+
+    it('shows backlog_full when the click came before the first read, which a poll then repeated', async () => {
+        fake.row = readyRow();
+        const releaseStatus = hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseStatus(fake.row);
+        act(() => result.current.refresh());
+        await settle();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('shows backlog_full when the score came from the offline cache and the poll read its row', async () => {
+        await getDb().scoreCache.put({
+            docId: DOC,
+            status: 'ready',
+            error: null,
+            score: tinyScore,
+            engineVersion: 'audiveris-test',
+            bpmDefault: 90,
+            fetchedAt: now(),
+        });
+        fake.fail = true;
+        const { result, release } = await generateFrom(readyRow());
+        fake.fail = false;
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+});
+
+describe('a reply landing between the commit and its passive effects', () => {
+    const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    afterEach(() => {
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+    });
+
+    it.each<[string, { docId: string; enabled: boolean }, ScoreAnalysisState]>([
+        ['disabling', { docId: DOC, enabled: false }, { kind: 'unavailable' }],
+        ['switching document', { docId: OTHER, enabled: true }, { kind: 'none' }],
+    ])('is dropped after %s', async (_name, target, expected) => {
+        let releaseOld: (row: Row) => void = () => undefined;
+        holds.push({ kind: 'status', reply: new Promise<Row>((done) => (releaseOld = done)) });
+        let shown: ScoreAnalysisState | null = null;
+        let passiveEffectsRan = false;
+        let change: (next: typeof target) => void = () => undefined;
+
+        const Probe = () => {
+            const [props, setProps] = useState({ docId: DOC, enabled: true });
+            const { state } = useScoreAnalysis(props.docId, props.enabled);
+            useLayoutEffect(() => {
+                shown = state;
+                change = setProps;
+            }, [state]);
+            useLayoutEffect(() => {
+                if (props !== target) {
+                    return;
+                }
+                releaseOld({ status: 'failed', error: 'old reply', progress: null, updated_at: now() });
+                // Outlast React's 5 ms slice, so it yields before running passive effects.
+                const until = performance.now() + 20;
+                while (performance.now() < until);
+            }, [props]);
+            useEffect(() => {
+                passiveEffectsRan = props === target;
+            }, [props]);
+            return null;
+        };
+        render(<Probe />);
+        // The new document's own read stays open, so only the old reply can change the state.
+        holds.push({ kind: 'status', reply: new Promise(() => undefined) });
+
+        // act() would flush passive effects together with the commit.
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+        startTransition(() => change(target));
+        await waitFor(() => expect(passiveEffectsRan).toBe(true));
+        await nextTask();
+        expect(shown).toEqual(expected);
     });
 });

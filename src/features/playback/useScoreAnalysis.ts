@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
     fetchScoreAnalysisFull,
@@ -29,7 +29,19 @@ export type ScoreAnalysisState =
 interface Visit {
     docId: string;
     submission: { superseded: boolean } | null;
+    /** Latest row `updated_at` seen, in epoch ms. 0 means no row, null means nothing heard yet. */
+    latestRowAt: number | null;
 }
+
+/** Record a row's version and say whether it is later than every version this visit had seen. */
+const isNewVersion = (visit: Visit, updatedAt: string): boolean => {
+    const at = Date.parse(updatedAt);
+    if (visit.latestRowAt !== null && at <= visit.latestRowAt) {
+        return false;
+    }
+    visit.latestRowAt = at;
+    return true;
+};
 
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
@@ -87,10 +99,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
 
             if (!status) {
+                visit.latestRowAt ??= 0;
                 set({ kind: 'none' });
                 return;
             }
-            if (submissionAtRead) {
+            // The first row a visit reads may predate the click, so it only sets the baseline.
+            const hadBaseline = visit.latestRowAt !== null;
+            if (isNewVersion(visit, status.updatedAt) && hadBaseline && submissionAtRead) {
                 submissionAtRead.superseded = true;
             }
             if (status.status === 'failed') {
@@ -135,11 +150,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         [setState],
     );
 
-    useEffect(() => {
+    // A layout effect, so the old visit ends with the commit. Passive cleanup can
+    // run later, and a reply landing in that gap would still pass as current.
+    useLayoutEffect(() => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submission: null };
+        visitRef.current = { docId, submission: null, latestRowAt: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
@@ -204,7 +221,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
             }
-            if (visit.submission) {
+            if (isNewVersion(visit, msg.updated_at) && visit.submission) {
                 visit.submission.superseded = true;
             }
             switch (msg.status) {
