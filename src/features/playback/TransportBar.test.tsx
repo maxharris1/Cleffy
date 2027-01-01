@@ -1441,7 +1441,73 @@ describe('shared playback helpers', () => {
     });
 
     it('shares the copy for playback warnings', () => {
+        expect(WARNING_COPY['audio_context_unavailable']).toBe('Audio could not start. Press Play to try again.');
         expect(WARNING_COPY['samples_unavailable']).toMatch(/piano sounds could not be loaded/i);
+        expect(WARNING_COPY['too_many_voices']).toMatch(/some notes were skipped/i);
+    });
+
+    it('renders and dismisses the audio context retry warning without blocking Play or altering count-in', async () => {
+        const onDismissWarning = vi.fn();
+        const { engine, props, rerender } = renderBar({
+            warning: 'audio_context_unavailable',
+            onDismissWarning,
+        });
+
+        const status = screen.getByRole('status');
+        expect(status).toHaveTextContent('Audio could not start. Press Play to try again.');
+        expect(status.textContent).not.toMatch(/NotSupportedError|DOMException|audio_context_unavailable/i);
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }));
+        expect(onDismissWarning).toHaveBeenCalledTimes(1);
+
+        rerender(<TransportBar {...props} warning={null} />);
+        expect(screen.queryByText('Audio could not start. Press Play to try again.')).toBeNull();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledWith({ countIn: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Count-in before playing' }));
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenLastCalledWith({ countIn: false });
+    });
+
+    it('keeps unrelated warnings and review gates intact alongside playback warnings', async () => {
+        const onDismissWarning = vi.fn();
+        const { engine, props, rerender } = renderBar({
+            state: {
+                kind: 'ready',
+                score: { ...tinyScore, warnings: ['meter_suspect'] },
+                bpmDefault: 90,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+            warning: 'audio_context_unavailable',
+            onDismissWarning,
+        });
+
+        expect(screen.getByText('Audio could not start. Press Play to try again.')).toBeInTheDocument();
+        expect(screen.getByText(/don't match their time signature/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }));
+        expect(onDismissWarning).toHaveBeenCalledTimes(1);
+
+        rerender(<TransportBar {...props} warning={null} />);
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+        await userEvent.click(screen.getByRole('button', { name: 'Play' }));
+        expect(engine.play).toHaveBeenCalledWith({ countIn: true });
+
+        rerender(<TransportBar {...props} warning="samples_unavailable" />);
+        expect(screen.getByText(/piano sounds could not be loaded/i)).toBeInTheDocument();
+
+        rerender(<TransportBar {...props} warning="too_many_voices" />);
+        expect(screen.getByText(/some notes were skipped/i)).toBeInTheDocument();
     });
 
     it('labels each pass of a repeated bar and leaves other bars plain', () => {

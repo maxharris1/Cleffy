@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AudiverisOptions, AudiverisResult } from '../src/audiveris.js';
 import { buildScoreData } from '../src/buildScoreData.js';
-import { runJob } from '../src/job.js';
+import { ENGINE_VERSION, runJob } from '../src/job.js';
 import { parseMusicXmlString, parseMxlFiles } from '../src/musicxml.js';
 import { parseOmrGeometry } from '../src/omrGeometry.js';
 import type { ScoreData } from '../src/scoreData.js';
@@ -708,7 +708,7 @@ describe('opening pickup after picture-only covers', () => {
             expect(score).toEqual(serial);
             expect(timings?.parallelPath).toBe('serial_fallback');
             expect(timings?.parallelFallbackReasons).toContain(reason);
-            expect(engineVersion).toBe('audiveris-5.6.1+svc-21');
+            expect(engineVersion).toBe(ENGINE_VERSION);
         },
     );
 
@@ -727,7 +727,7 @@ describe('opening pickup after picture-only covers', () => {
             serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
         );
         expect(score.systems).toEqual(serial.systems);
-        expect(engineVersion).toBe('audiveris-5.6.1+svc-21');
+        expect(engineVersion).toBe(ENGINE_VERSION);
     });
 
     describe('tempo context', () => {

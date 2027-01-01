@@ -175,6 +175,7 @@ const makeEngine = (overrides?: {
     score?: typeof tinyScore;
     attackLagSec?: number;
     buffers?: PianoBuffers;
+    createContext?: () => AudioContextLike;
     loadBuffers?: (ctx: AudioContextLike) => Promise<PianoBuffers>;
     resume?: () => Promise<void>;
     onWarning?: (code: string) => void;
@@ -189,7 +190,7 @@ const makeEngine = (overrides?: {
         bpm: overrides?.bpm ?? 120,
         onStatus: (status) => statuses.push(status),
         onWarning: overrides?.onWarning,
-        createContext: () => ctx,
+        createContext: overrides?.createContext ?? (() => ctx),
         loadBuffers:
             overrides?.loadBuffers ??
             (async () =>
@@ -3443,5 +3444,268 @@ describe.each([
         expect(ctx.gains.slice(0, 4).map(({ gain }) => gain.value)).toEqual([0.9, 1, 1, 0.5]);
         expect(hear(0).throughout).toEqual([1]);
         expect(hear(1).throughout).toEqual([1]);
+    });
+});
+
+describe('audio context creation failure recovery', () => {
+    const study38: typeof tinyScore = {
+        ...silentScore(4, 3, 8),
+        defaultBpm: 90,
+        tempos: [{ tick: 0, bpm: 90, src: 'metronome' }],
+        notes: [
+            { t: 720, d: 240, p: 64, h: 0 },
+            { t: 960, d: 240, p: 67, h: 0 },
+            { t: 960, d: 240, p: 48, h: 1 },
+            { t: 1200, d: 240, p: 72, h: 0 },
+        ],
+    };
+
+    const notSupported = () => new DOMException('AudioContext not supported', 'NotSupportedError');
+
+    it.each([1, 2])(
+        'retries after %d consecutive synchronous throws, preserving position, tempo, loop and hand mix',
+        async (failures) => {
+            const onUnhandled = vi.fn();
+            process.on('unhandledRejection', onUnhandled);
+            try {
+                const ctx = new MockContext();
+                let attempts = 0;
+                const createContext = vi.fn(() => {
+                    attempts += 1;
+                    if (attempts <= failures) {
+                        throw notSupported();
+                    }
+                    return ctx;
+                });
+                const loadBuffers = vi.fn(async () => fakeBuffers(0));
+                const onWarning = vi.fn();
+                const { engine, statuses } = makeEngine({
+                    score: study38,
+                    bpm: 90,
+                    createContext,
+                    loadBuffers,
+                    onWarning,
+                });
+
+                const loop = { startTick: 720, endTick: 2160 };
+                engine.setLoop(loop);
+                engine.seek(840);
+                engine.setHandMuted(1, true);
+                engine.setHandVolume(0, 0.45);
+
+                for (let tap = 1; tap <= failures; tap++) {
+                    await expect(engine.play()).resolves.toBeUndefined();
+                    expect(onUnhandled).not.toHaveBeenCalled();
+                    expect(createContext).toHaveBeenCalledTimes(tap);
+                    expect(onWarning).toHaveBeenCalledTimes(tap);
+                    expect(onWarning).toHaveBeenLastCalledWith('audio_context_unavailable');
+                    expect(engine.getStatus()).toBe('idle');
+                    expect(statuses).toEqual([]);
+                    expect(engine.getPositionTicks()).toBe(840);
+                    expect(vi.getTimerCount()).toBe(0);
+                    expect(loadBuffers).not.toHaveBeenCalled();
+                    expect(ctx.gains).toHaveLength(0);
+                    expect(ctx.sources).toHaveLength(0);
+
+                    await vi.advanceTimersByTimeAsync(1000);
+                    expect(createContext).toHaveBeenCalledTimes(tap);
+                    expect(loadBuffers).not.toHaveBeenCalled();
+                    expect(engine.getPositionTicks()).toBe(840);
+                }
+
+                await expect(engine.play()).resolves.toBeUndefined();
+                expect(createContext).toHaveBeenCalledTimes(failures + 1);
+                expect(loadBuffers).toHaveBeenCalledTimes(1);
+                expect(engine.getStatus()).toBe('playing');
+                expect(vi.getTimerCount()).toBe(1);
+
+                await advance(ctx, 0.48);
+                expect(engine.getPositionTicks()).toBeCloseTo(1128, 6);
+                expect(engine.getBpm()).toBe(90);
+                expect(engine.getLoop()).toEqual(loop);
+                expect(ctx.gains[BUS_LH]?.gain.value).toBe(0);
+                expect(ctx.gains[BUS_RH]?.gain.value).toBeCloseTo(0.45, 6);
+
+                const expected960At = 0.08 + (960 - 840) / 720;
+                const startsAt960 = ctx.sources.filter((s) => Math.abs((s.startedAt ?? -1) - expected960At) < 0.001);
+                expect(startsAt960).toHaveLength(2);
+                expect(onWarning).toHaveBeenCalledTimes(failures);
+                expect(onUnhandled).not.toHaveBeenCalled();
+                engine.destroy();
+            } finally {
+                process.off('unhandledRejection', onUnhandled);
+            }
+        },
+    );
+
+    it('resolves and recovers when no onWarning consumer is provided', async () => {
+        const ctx = new MockContext();
+        const createContext = vi
+            .fn<() => AudioContextLike>()
+            .mockImplementationOnce(() => {
+                throw notSupported();
+            })
+            .mockImplementationOnce(() => ctx);
+        const { engine, statuses } = makeEngine({ createContext, onWarning: undefined });
+
+        await expect(engine.play()).resolves.toBeUndefined();
+        expect(engine.getStatus()).toBe('idle');
+        expect(statuses).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await expect(engine.play()).resolves.toBeUndefined();
+        expect(engine.getStatus()).toBe('playing');
+        expect(vi.getTimerCount()).toBe(1);
+        engine.destroy();
+    });
+
+    it('deduplicates an immediate double tap during recovery and ignores taps once playing', async () => {
+        const ctx = new MockContext();
+        const buffersGate = deferred<PianoBuffers>();
+        const createContext = vi
+            .fn<() => AudioContextLike>()
+            .mockImplementationOnce(() => {
+                throw notSupported();
+            })
+            .mockImplementation(() => ctx);
+        const loadBuffers = vi.fn(() => buffersGate.promise);
+        const { engine } = makeEngine({ createContext, loadBuffers });
+
+        await expect(engine.play()).resolves.toBeUndefined();
+
+        const firstRetry = engine.play();
+        const secondRetry = engine.play();
+        buffersGate.resolve(fakeBuffers(0));
+        await Promise.all([firstRetry, secondRetry]);
+
+        expect(createContext).toHaveBeenCalledTimes(2);
+        expect(loadBuffers).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(1);
+        expect(engine.getStatus()).toBe('playing');
+
+        await expect(engine.play()).resolves.toBeUndefined();
+        expect(createContext).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(1);
+
+        await advance(ctx, 16);
+        expect(ctx.sources).toHaveLength(tinyScore.notes.length);
+        expect(engine.getStatus()).toBe('ended');
+    });
+
+    it('allows pause and later retry after a failure, and blocks retry after destroy', async () => {
+        const ctx = new MockContext();
+        const createContext = vi
+            .fn<() => AudioContextLike>()
+            .mockImplementationOnce(() => {
+                throw notSupported();
+            })
+            .mockImplementation(() => ctx);
+        const loadBuffers = vi.fn(async () => fakeBuffers(0));
+        const onWarning = vi.fn();
+        const { engine, statuses } = makeEngine({ createContext, loadBuffers, onWarning });
+
+        await engine.play();
+        engine.pause();
+        expect(engine.getStatus()).toBe('idle');
+        expect(statuses).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await engine.play();
+        expect(engine.getStatus()).toBe('playing');
+        expect(loadBuffers).toHaveBeenCalledTimes(1);
+        engine.destroy();
+
+        const destroyedFactory = vi.fn<() => AudioContextLike>(() => {
+            throw notSupported();
+        });
+        const destroyedWarn = vi.fn();
+        const second = makeEngine({ createContext: destroyedFactory, onWarning: destroyedWarn });
+        await second.engine.play();
+        expect(destroyedFactory).toHaveBeenCalledTimes(1);
+        expect(destroyedWarn).toHaveBeenCalledTimes(1);
+
+        second.engine.destroy();
+        await expect(second.engine.play()).resolves.toBeUndefined();
+        expect(destroyedFactory).toHaveBeenCalledTimes(1);
+        expect(destroyedWarn).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(['pause', 'destroy'] as const)(
+        'suppresses warning and graph setup when %s runs during createContext',
+        async (action) => {
+            const onWarning = vi.fn();
+            const loadBuffers = vi.fn(async () => fakeBuffers(0));
+            const ctx = new MockContext();
+            let engineRef: PlaybackEngine | null = null;
+            let phase: 'throw' | 'return' | 'normal' = 'throw';
+            const createContext = vi.fn(() => {
+                if (phase === 'throw') {
+                    engineRef?.[action]();
+                    throw notSupported();
+                }
+                if (phase === 'return') {
+                    engineRef?.[action]();
+                }
+                return ctx;
+            });
+            const { engine } = makeEngine({ createContext, loadBuffers, onWarning });
+            engineRef = engine;
+
+            await expect(engine.play()).resolves.toBeUndefined();
+            expect(onWarning).not.toHaveBeenCalled();
+            expect(ctx.gains).toHaveLength(0);
+            expect(loadBuffers).not.toHaveBeenCalled();
+
+            phase = 'return';
+            await expect(engine.play()).resolves.toBeUndefined();
+            expect(onWarning).not.toHaveBeenCalled();
+            expect(ctx.gains).toHaveLength(0);
+            expect(loadBuffers).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+
+            phase = 'normal';
+            await expect(engine.play()).resolves.toBeUndefined();
+            if (action === 'pause') {
+                expect(engine.getStatus()).toBe('playing');
+                expect(loadBuffers).toHaveBeenCalledTimes(1);
+            } else {
+                expect(engine.getStatus()).toBe('idle');
+                expect(loadBuffers).not.toHaveBeenCalled();
+            }
+            engine.destroy();
+        },
+    );
+
+    it('preserves cancellation of in-flight sample loading after a context creation failure', async () => {
+        const ctx = new MockContext();
+        const buffersGate = deferred<PianoBuffers>();
+        const createContext = vi
+            .fn<() => AudioContextLike>()
+            .mockImplementationOnce(() => {
+                throw notSupported();
+            })
+            .mockImplementation(() => ctx);
+        const loadBuffers = vi.fn(() => buffersGate.promise);
+        const { engine } = makeEngine({ createContext, loadBuffers });
+
+        await engine.play();
+        const pending = engine.play();
+        await advance(ctx, 0.2);
+        expect(engine.getStatus()).toBe('loading');
+
+        engine.pause();
+        buffersGate.resolve(fakeBuffers(0));
+        await pending;
+        await advance(ctx, 1);
+
+        expect(engine.getStatus()).toBe('idle');
+        expect(ctx.sources).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await engine.play();
+        expect(engine.getStatus()).toBe('playing');
+        expect(vi.getTimerCount()).toBe(1);
+        engine.destroy();
     });
 });

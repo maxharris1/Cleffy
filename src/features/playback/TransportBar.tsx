@@ -69,6 +69,7 @@ const ERROR_COPY: Record<string, string> = {
 const ORDINAL: Record<number, string> = { 1: ' (1st)', 2: ' (2nd)', 3: ' (3rd)', 4: ' (4th)' };
 
 export const WARNING_COPY: Record<string, string> = {
+    audio_context_unavailable: 'Audio could not start. Press Play to try again.',
     samples_unavailable: 'Piano sounds could not be loaded — check your connection and press play again.',
     too_many_voices: 'Very dense passage: some notes were skipped to protect audio performance.',
 };
