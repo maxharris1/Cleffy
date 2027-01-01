@@ -180,6 +180,86 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             { polling: 250, timeout: 20_000 },
         );
 
+    const countAudioContexts = async (page: Page) => {
+        await page.addInitScript(() => {
+            const win = window as unknown as {
+                AudioContext?: typeof AudioContext;
+                __audioContextCount?: number;
+            };
+            win.__audioContextCount = 0;
+            const NativeAudioContext = win.AudioContext;
+            if (NativeAudioContext) {
+                win.AudioContext = class extends NativeAudioContext {
+                    constructor(options?: AudioContextOptions) {
+                        super(options);
+                        win.__audioContextCount = (win.__audioContextCount ?? 0) + 1;
+                    }
+                };
+            }
+        });
+    };
+
+    const audioContexts = (page: Page) =>
+        page.evaluate(() => (window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0);
+
+    it('keeps playing through the Studio page turn and returns paused on both Escape and Back', async () => {
+        await withFixture(
+            '',
+            async (page) => {
+                const studio = page.getByRole('button', { name: 'Studio', exact: true });
+                const host = page.getByRole('region', { name: 'Studio', exact: true });
+                const back = host.getByRole('button', { name: 'Back to score' });
+                const play = page.getByRole('button', { name: 'Play', exact: true });
+                const pause = page.getByRole('button', { name: 'Pause', exact: true });
+                const next = page.getByRole('button', { name: 'Next measure' });
+                for (let n = 1; n <= 7; n++) {
+                    await next.click();
+                    await measureLabel(page, n).waitFor();
+                }
+                await play.click();
+                await expect.poll(() => play.getAttribute('aria-pressed'), { timeout: 10_000 }).toBe('true');
+                await studio.click();
+                await host.getByRole('heading', { name: 'Practice study' }).waitFor();
+                await waitForStrip(page, 0);
+                expect(await back.evaluate((button) => button === document.activeElement)).toBe(true);
+                expect(await host.getByText('m. 7 / 14', { exact: true }).isVisible()).toBe(true);
+                expect(await pause.getAttribute('aria-pressed')).toBe('true');
+
+                await host.getByText('m. 8 / 14', { exact: true }).waitFor();
+                await waitForStrip(page, 1);
+                await pause.click();
+                await play.waitFor();
+                const pausedLabel = await host.getByText(/^m\. \d+ \/ 14$/).innerText();
+                expect(pausedLabel).toBe('m. 8 / 14');
+                const pausedX = await host
+                    .locator('[data-strip-playhead]')
+                    .evaluate((line) => parseFloat((line as HTMLElement).style.left) / 100);
+                expect(pausedX).toBeGreaterThanOrEqual(0.0894);
+                expect(pausedX).toBeLessThan(0.2889);
+
+                const checkReturn = async () => {
+                    await host.waitFor({ state: 'detached' });
+                    expect(await studio.evaluate((button) => button === document.activeElement)).toBe(true);
+                    expect(await page.getByText(pausedLabel, { exact: true }).isVisible()).toBe(true);
+                    expect(await play.getAttribute('aria-pressed')).toBe('false');
+                    expect(await pause.getAttribute('aria-pressed')).toBe('true');
+                    await waitForNotation(page, 1);
+                    await expect.poll(async () => (await playheadOnPage(page, 1)).x).toBeCloseTo(pausedX, 2);
+                    expect(await audioContexts(page)).toBe(1);
+                };
+                await page.keyboard.press('Escape');
+                await checkReturn();
+                await studio.click();
+                await waitForStrip(page, 1);
+                expect(await host.getByText(pausedLabel, { exact: true }).isVisible()).toBe(true);
+                expect(await play.getAttribute('aria-pressed')).toBe('false');
+                await back.click();
+                await checkReturn();
+            },
+            { beforeLoad: countAudioContexts },
+        );
+    }, 60_000);
+
     it('follows the music from page 1 to page 2 in the Studio strip, then hands back to the score', async () => {
         await withFixture('', async (page) => {
             const studio = page.getByRole('button', { name: 'Studio', exact: true });
@@ -304,10 +384,6 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         await withFixture(
             '?state=meter_suspect',
             async (page) => {
-                const audioContexts = () =>
-                    page.evaluate(
-                        () => (window as unknown as { __audioContextCount?: number }).__audioContextCount ?? 0,
-                    );
                 const hasOverflow = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
 
                 const canvasBox = await page.locator('canvas[data-page-index="0"]').boundingBox();
@@ -332,7 +408,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await play.dispatchEvent('keydown', { key: 'Enter' });
                 await play.dispatchEvent('keydown', { key: ' ' });
                 await page.keyboard.press('Space');
-                expect(await audioContexts()).toBe(0);
+                expect(await audioContexts(page)).toBe(0);
                 expect(await play.getAttribute('aria-pressed')).toBe('false');
 
                 await preview.click();
@@ -360,24 +436,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
             },
             {
                 viewport: { width: 390, height: 844 },
-                beforeLoad: async (page) => {
-                    await page.addInitScript(() => {
-                        const win = window as unknown as {
-                            AudioContext?: typeof AudioContext;
-                            __audioContextCount?: number;
-                        };
-                        win.__audioContextCount = 0;
-                        const NativeAudioContext = win.AudioContext;
-                        if (NativeAudioContext) {
-                            win.AudioContext = class extends NativeAudioContext {
-                                constructor(options?: AudioContextOptions) {
-                                    super(options);
-                                    win.__audioContextCount = (win.__audioContextCount ?? 0) + 1;
-                                }
-                            };
-                        }
-                    });
-                },
+                beforeLoad: countAudioContexts,
             },
         );
     }, 60_000);
