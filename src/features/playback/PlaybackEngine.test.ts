@@ -23,8 +23,8 @@ interface ParamEvent {
 }
 
 class MockParam implements AudioParamLike {
-    value = 0;
     events: ParamEvent[] = [];
+    constructor(public value = 0) {}
     get targets(): Array<Omit<ParamEvent, 'timeConstant'>> {
         return this.events.map(({ kind, target, time }) => ({ kind, target, time }));
     }
@@ -40,7 +40,7 @@ class MockParam implements AudioParamLike {
 }
 
 class MockGain {
-    gain = new MockParam();
+    gain = new MockParam(1);
     disconnected = false;
     output?: unknown;
     connect(target: unknown): void {
@@ -149,6 +149,26 @@ const fakeBuffers = (attackLagSec = 0) =>
 // Graph construction order in buildGraph(): master, RH bus, LH bus, click bus.
 const BUS_RH = 1;
 const BUS_LH = 2;
+
+const paramValueAt = (param: MockParam, time: number): number => {
+    let valueAt = (_: number): number => param.value;
+    for (const event of param.events.filter((e) => e.time <= time).sort((a, b) => a.time - b.time)) {
+        const from = valueAt(event.time);
+        const { kind, target, time: start, timeConstant = 0 } = event;
+        valueAt = (t) => (kind === 'set' ? target : target + (from - target) * Math.exp(-(t - start) / timeConstant));
+    }
+    return valueAt(time);
+};
+
+const RENDER_QUANTUM_FRAMES = 128;
+
+const paramValuesDuring = (param: MockParam, source: MockSource, sampleRate: number): number[] => {
+    const values = new Set<number>();
+    for (let t = source.startedAt ?? NaN; t <= source.stoppedAt; t += RENDER_QUANTUM_FRAMES / sampleRate) {
+        values.add(paramValueAt(param, t));
+    }
+    return [...values];
+};
 
 const makeEngine = (overrides?: {
     bpm?: number;
@@ -3324,5 +3344,104 @@ describe('getPosition', () => {
             engine.seek(960);
             expect(engine.getPosition()).toEqual(closeTo(960, 1));
         });
+    });
+});
+
+describe.each([
+    { attack: 'beat-aligned', attackLagSec: 0 },
+    { attack: 'early', attackLagSec: 0.03 },
+])('hand levels from the first note of a fresh graph, $attack attack', ({ attackLagSec }) => {
+    const WARM_CONTEXT_TIME = 37.5;
+    const hands = [
+        { name: 'RH', hand: 0, other: 1 },
+        { name: 'LH', hand: 1, other: 0 },
+    ] as const;
+
+    const playFresh = async (configure: (engine: PlaybackEngine) => void) => {
+        const { ctx, engine } = makeEngine({
+            attackLagSec,
+            score: {
+                ...tinyScore,
+                notes: [
+                    { t: 0, d: 480, p: 72, h: 0 },
+                    { t: 0, d: 480, p: 48, h: 1 },
+                ],
+            },
+        });
+        ctx.currentTime = WARM_CONTEXT_TIME;
+        configure(engine);
+        await engine.play();
+        const hear = (hand: 0 | 1) => {
+            const bus = ctx.gains[hand === 0 ? BUS_RH : BUS_LH];
+            const source = ctx.sources.find((s) => s.output?.output === bus);
+            if (!bus || !source) {
+                throw new Error(`hand ${hand} scheduled no note`);
+            }
+            expect(source.startedAt).toBeCloseTo(WARM_CONTEXT_TIME + 0.08 - attackLagSec, 9);
+            return {
+                param: bus.gain,
+                atStart: paramValueAt(bus.gain, source.startedAt ?? NaN),
+                throughout: paramValuesDuring(bus.gain, source, ctx.sampleRate),
+            };
+        };
+        return { ctx, engine, hear };
+    };
+
+    describe.each(hands)('$name', ({ hand, other }) => {
+        it.each([
+            { setting: 'muted', configure: (engine: PlaybackEngine) => engine.setHandMuted(hand, true) },
+            { setting: 'at volume zero', configure: (engine: PlaybackEngine) => engine.setHandVolume(hand, 0) },
+        ])('passes no signal when $setting before play', async ({ configure }) => {
+            const { hear } = await playFresh(configure);
+            expect(hear(hand).atStart).toBe(0);
+            expect(hear(hand).throughout).toEqual([0]);
+            expect(hear(other).throughout).toEqual([1]);
+        });
+
+        it('starts at its selected partial volume', async () => {
+            const { hear } = await playFresh((engine) => engine.setHandVolume(hand, 0.4));
+            expect(hear(hand).atStart).toBeCloseTo(0.4, 9);
+            expect(hear(hand).throughout).toEqual([0.4]);
+            expect(hear(other).throughout).toEqual([1]);
+        });
+
+        it.each(['volume first', 'mute first'])('stays silent when muted with a saved volume, %s', async (order) => {
+            const { hear } = await playFresh((engine) => {
+                engine.setHandVolume(other, 0.6);
+                if (order === 'mute first') {
+                    engine.setHandMuted(hand, true);
+                }
+                engine.setHandVolume(hand, 0.4);
+                if (order === 'volume first') {
+                    engine.setHandMuted(hand, true);
+                }
+            });
+            expect(hear(hand).atStart).toBe(0);
+            expect(hear(hand).throughout).toEqual([0]);
+            expect(hear(other).throughout).toEqual([0.6]);
+        });
+
+        it('ramps to the saved volume on a live unmute', async () => {
+            const { ctx, engine, hear } = await playFresh((fresh) => {
+                fresh.setHandVolume(hand, 0.4);
+                fresh.setHandMuted(hand, true);
+            });
+            await advance(ctx, 0.5);
+            const unmutedAt = ctx.currentTime;
+            engine.setHandMuted(hand, false);
+            const { param } = hear(hand);
+            expect(param.events).toEqual([{ kind: 'target', target: 0.4, time: unmutedAt, timeConstant: 0.02 }]);
+            expect(paramValueAt(param, unmutedAt)).toBe(0);
+            expect(paramValueAt(param, unmutedAt + 0.02)).toBeCloseTo(0.4 * (1 - Math.exp(-1)), 9);
+            expect(paramValueAt(param, unmutedAt + 0.2)).toBeCloseTo(0.4, 4);
+            expect(hear(other).param.events).toEqual([]);
+        });
+    });
+
+    it('keeps the default mix', async () => {
+        const { ctx, hear } = await playFresh(() => {});
+        expect(ctx.gains.slice(0, 4).map(({ gain }) => gain.value)).toEqual([0.9, 1, 1, 0.5]);
+        expect(hear(0).throughout).toEqual([1]);
+        expect(hear(1).throughout).toEqual([1]);
     });
 });
