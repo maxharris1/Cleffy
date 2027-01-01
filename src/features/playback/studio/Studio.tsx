@@ -3,10 +3,10 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState, type Componen
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
 import { StudioBar } from '@/features/playback/studio/StudioBar';
-import { studioSnapshotAt, type StudioSnapshot } from '@/features/playback/studio/timeline';
+import { studioSnapshotAt, type StudioKeyEvent, type StudioSnapshot } from '@/features/playback/studio/timeline';
 import { prefersReducedMotion } from '@/lib/motion';
 import { useViewerStore } from '@/state/store';
-import type { ScoreData } from '@/types/scoreData';
+import { HAND_LH, HAND_RH, type ScoreData } from '@/types/scoreData';
 import { ArrowLeftIcon } from '@/ui/icons';
 
 export interface StudioGuideProps {
@@ -32,6 +32,69 @@ export interface StudioProps {
 }
 
 const LOOKAHEAD_QUARTERS = 4;
+const MAX_UPCOMING = 4;
+const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+const pitchName = (pitch: number) => `${PITCH_NAMES[pitch % 12]}${Math.floor(pitch / 12) - 1}`;
+
+const activePitches = (events: readonly StudioKeyEvent[]) =>
+    [...new Set(events.map((event) => event.pitch))].sort((a, b) => a - b);
+
+const upcomingPitches = (events: readonly StudioKeyEvent[]) =>
+    [...events]
+        .sort((a, b) => a.startTick - b.startTick || a.pitch - b.pitch)
+        .filter((event, i, sorted) => {
+            const previous = sorted[i - 1];
+            return event.startTick !== previous?.startTick || event.pitch !== previous.pitch;
+        })
+        .slice(0, MAX_UPCOMING)
+        .map((event) => event.pitch);
+
+const HandReadout = ({
+    name,
+    hand,
+    muted,
+    snapshot,
+}: {
+    name: string;
+    hand: StudioKeyEvent['hand'];
+    muted: boolean;
+    snapshot: StudioSnapshot;
+}) => {
+    const inHand = (event: StudioKeyEvent) => event.hand === hand;
+    const rows = [
+        { term: 'Now', pitches: activePitches(snapshot.active.filter(inHand)), tone: 'font-semibold text-ink' },
+        { term: 'Next', pitches: upcomingPitches(snapshot.upcoming.filter(inHand)), tone: 'text-ink-soft' },
+    ];
+    return (
+        <div
+            role="group"
+            aria-label={`${name} guide`}
+            data-muted={muted}
+            className="min-w-0 rounded-lg border border-hairline bg-paper-deep/60 px-2 py-1.5"
+        >
+            <div className="flex h-5 items-center justify-between gap-2 text-xs font-medium text-ink-soft">
+                <span>{name}</span>
+                {muted ? <span className="rounded-full bg-accent-soft px-2 text-accent">Muted</span> : null}
+            </div>
+            <dl className="text-xs tabular-nums [word-spacing:0.25em] sm:text-sm">
+                {rows.map(({ term, pitches, tone }) => (
+                    <div key={term} className="flex gap-2">
+                        <dt className="w-7 flex-none text-ink-muted sm:w-8">{term}</dt>
+                        <dd className={`min-w-0 truncate ${tone}`}>{pitches.map(pitchName).join(' ') || '—'}</dd>
+                    </div>
+                ))}
+            </dl>
+        </div>
+    );
+};
+
+export const PitchHandReadout: StudioGuideRenderer = ({ snapshot, muteRH, muteLH }) => (
+    <div role="region" aria-label="Pitch and hand guide" className="grid grid-cols-2 gap-2">
+        <HandReadout name="Left hand" hand={HAND_LH} muted={muteLH} snapshot={snapshot} />
+        <HandReadout name="Right hand" hand={HAND_RH} muted={muteRH} snapshot={snapshot} />
+    </div>
+);
 
 const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
     studioSnapshotAt(
@@ -39,6 +102,7 @@ const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
         engine?.getPositionTicks() ?? 0,
         score.ticksPerQuarter * LOOKAHEAD_QUARTERS,
         engine?.getLoop(),
+        engine?.getAudibleFromTick(),
     );
 
 export const Studio = ({
@@ -46,7 +110,7 @@ export const Studio = ({
     title,
     getEngine,
     onClose,
-    guide: Guide,
+    guide: Guide = PitchHandReadout,
     returnFocusTo,
     warning,
     onDismissWarning,
@@ -84,6 +148,7 @@ export const Studio = ({
 
     useEffect(() => {
         let frame: number | null = null;
+        let disposed = false;
         const draw = () => {
             frame = null;
             const next = engineSnapshot(score, getEngine());
@@ -98,7 +163,9 @@ export const Studio = ({
             }
         };
         const wake = () => {
-            frame ??= requestAnimationFrame(draw);
+            if (!disposed) {
+                frame ??= requestAnimationFrame(draw);
+            }
         };
         wake();
         const unsubscribe = useViewerStore.subscribe((state, prev) => {
@@ -111,6 +178,7 @@ export const Studio = ({
             }
         });
         return () => {
+            disposed = true;
             unsubscribe();
             if (frame !== null) {
                 cancelAnimationFrame(frame);
@@ -154,11 +222,9 @@ export const Studio = ({
                 onSeek={(tick) => getEngine()?.seek(tick)}
                 className="m-3 min-h-0 flex-1"
             />
-            {Guide && (
-                <div className="flex-none px-3" data-studio-guide>
-                    <Guide snapshot={snapshot} muteRH={muteRH} muteLH={muteLH} reducedMotion={reducedMotion} />
-                </div>
-            )}
+            <div className="flex-none px-3 pb-2" data-studio-guide>
+                <Guide snapshot={snapshot} muteRH={muteRH} muteLH={muteLH} reducedMotion={reducedMotion} />
+            </div>
             <StudioBar
                 score={score}
                 tick={snapshot.tick}

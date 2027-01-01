@@ -48,10 +48,10 @@ export const studioSnapshotAt = (
     tick: number,
     lookaheadTicks: number,
     loop: LoopRegion | null = null,
+    audibleFromTick = loop?.startTick ?? 0,
 ): StudioSnapshot => {
     const { notes, measures } = score;
     const ends = subtreeEndTicks(notes);
-    const startTick = loop?.startTick ?? 0;
     const endTick = Math.min(loop?.endTick ?? score.totalTicks, score.totalTicks);
     const horizon = tick + lookaheadTicks;
     const active: StudioKeyEvent[] = [];
@@ -67,7 +67,7 @@ export const studioSnapshotAt = (
         }
 
         const note = notes[mid]!;
-        if (note.t < startTick) {
+        if (note.t < audibleFromTick) {
             visit(mid + 1, hi);
             return;
         }

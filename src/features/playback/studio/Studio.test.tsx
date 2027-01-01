@@ -1,12 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
 import { createRef, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
-import { Studio, type StudioGuideProps, type StudioProps } from '@/features/playback/studio/Studio';
-import { studioSnapshotAt } from '@/features/playback/studio/timeline';
+import { PitchHandReadout, Studio, type StudioGuideProps, type StudioProps } from '@/features/playback/studio/Studio';
+import { studioSnapshotAt, type StudioKeyEvent } from '@/features/playback/studio/timeline';
 import { LOADING_VALUE, PdfContext } from '@/features/viewer/pdf/pdfContext';
 import { useViewerStore } from '@/state/store';
 
@@ -16,6 +16,23 @@ vi.mock('pdfjs-dist', () => ({ getDocument: vi.fn(), RenderingCancelledException
 const studio = (props: Partial<StudioProps> = {}) => (
     <Studio score={tinyScore} title="Study" getEngine={() => null} onClose={vi.fn()} {...props} />
 );
+
+const inViewer = (props: Partial<StudioProps> = {}) => (
+    <PdfContext.Provider value={LOADING_VALUE}>{studio(props)}</PdfContext.Provider>
+);
+
+const engineAt = (tick: number) => {
+    const getPositionTicks = vi.fn(() => tick);
+    const engine = { getPositionTicks, getLoop: () => null, getAudibleFromTick: () => 0 } as unknown as PlaybackEngine;
+    return { getPositionTicks, engine };
+};
+
+const hand = (name: 'Left' | 'Right') => screen.getByRole('group', { name: `${name} hand guide` });
+
+const pitches = (name: 'Left' | 'Right') =>
+    within(hand(name))
+        .getAllByRole('definition')
+        .map((row) => row.textContent);
 
 const back = () => screen.getByRole('button', { name: 'Back to score' });
 
@@ -44,8 +61,7 @@ afterEach(() => {
 
 describe('Studio', () => {
     it('follows one engine position in the guide, PDF strip and seek rail using the supplied document', async () => {
-        const getPositionTicks = vi.fn(() => 2400);
-        const engine = { getPositionTicks, getLoop: () => null } as unknown as PlaybackEngine;
+        const { engine, getPositionTicks } = engineAt(2400);
         const page = { width: 600, height: 800 };
         const getPage = vi.fn(async () => ({
             getViewport: () => page,
@@ -88,9 +104,130 @@ describe('Studio', () => {
         expect(getDocument).not.toHaveBeenCalled();
     });
 
-    it('leaves out the guide area when no renderer is installed', () => {
-        const { container } = render(<PdfContext.Provider value={LOADING_VALUE}>{studio()}</PdfContext.Provider>);
-        expect(container.querySelector('[data-studio-guide]')).toBeNull();
+    it('reads out each hand by default, without drawing an instrument', () => {
+        const { engine, getPositionTicks } = engineAt(480);
+        const { container } = render(inViewer({ getEngine: () => engine }));
+        expect(pitches('Right')).toEqual(['E5 G5', 'F5']);
+        expect(pitches('Left')).toEqual(['C3', '—']);
+
+        getPositionTicks.mockReturnValue(8160);
+        act(() => vi.advanceTimersToNextFrame());
+        expect(pitches('Right')).toEqual(['C6', 'B5 A5 G5']);
+        expect(pitches('Left')).toEqual(['C2', '—']);
+
+        const guide = container.querySelector('[data-studio-guide]')!;
+        expect(guide).toContainElement(screen.getByRole('region', { name: 'Pitch and hand guide' }));
+        expect(guide.querySelectorAll('canvas, svg, img')).toHaveLength(0);
+    });
+
+    it('reads out the pickup after a seek to before the loop, and drops its tails inside the loop', async () => {
+        const { PlaybackEngine: RealEngine } = await vi.importActual<{ PlaybackEngine: typeof PlaybackEngine }>(
+            '@/features/playback/PlaybackEngine',
+        );
+        const engine = new RealEngine({ score: tinyScore, bpm: 96, onStatus: vi.fn() });
+        engine.setLoop({ startTick: 4320, endTick: 8160 });
+        engine.seek(4800);
+        render(inViewer({ getEngine: () => engine }));
+        expect(pitches('Right')).toEqual(['—', 'D5']);
+        expect(pitches('Left')).toEqual(['C3', 'F2']);
+
+        engine.seek(0);
+        act(() => vi.advanceTimersToNextFrame());
+        expect(pitches('Right')).toEqual(['C5', 'E5 G5 F5']);
+        expect(pitches('Left')).toEqual(['—', 'C3']);
+    });
+
+    it('gives the guide area to a supplied renderer', () => {
+        const { container } = render(inViewer({ guide: () => <p>Supplied guide</p> }));
+        expect(container.querySelector('[data-studio-guide]')).toHaveTextContent(/^Supplied guide$/);
+    });
+
+    it('keeps the pitches of a muted hand in the guide', () => {
+        const { engine } = engineAt(1440);
+        render(inViewer({ getEngine: () => engine }));
+        for (const [name, now, next] of [
+            ['Left', 'C3', 'G2'],
+            ['Right', 'F5', 'A5'],
+        ] as const) {
+            expect(within(hand(name)).queryByText('Muted')).toBeNull();
+            fireEvent.click(screen.getByRole('button', { name: `Mute ${name.toLowerCase()} hand` }));
+            expect(within(hand(name)).getByText('Muted')).toBeVisible();
+            expect(pitches(name)).toEqual([now, next]);
+        }
+    });
+
+    it('sorts a chord, drops unisons and stops at four upcoming notes', () => {
+        const event = (pitch: number, startTick: number): StudioKeyEvent => ({
+            noteIndex: 0,
+            pitch,
+            hand: 0,
+            startTick,
+            endTick: startTick + 480,
+        });
+        const snapshot = {
+            ...studioSnapshotAt(tinyScore, 0, 0),
+            active: [event(67, 0), event(61, 0), event(67, 0)],
+            upcoming: [event(72, 960), event(64, 480), event(60, 480), event(60, 480), event(60, 960), event(74, 1440)],
+        };
+        render(<PitchHandReadout snapshot={snapshot} muteRH={false} muteLH={false} reducedMotion={false} />);
+        expect(pitches('Right')).toEqual(['C#4 G4', 'C4 E4 C4 C5']);
+        expect(pitches('Left')).toEqual(['—', '—']);
+    });
+
+    it('stops the frame loop and its store and Escape listeners on unmount', () => {
+        const { engine, getPositionTicks } = engineAt(480);
+        const onClose = vi.fn();
+        const request = vi.spyOn(window, 'requestAnimationFrame');
+        const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+        const listeners = new Set<unknown>();
+        const { subscribe } = useViewerStore;
+        vi.spyOn(useViewerStore, 'subscribe').mockImplementation((listener) => {
+            const unsubscribe = subscribe(listener);
+            listeners.add(listener);
+            return () => {
+                unsubscribe();
+                listeners.delete(listener);
+            };
+        });
+        useViewerStore.getState().setPlaybackStatus('playing');
+        const view = render(inViewer({ getEngine: () => engine, onClose }));
+        act(() => vi.advanceTimersToNextFrame());
+        act(() => vi.advanceTimersToNextFrame());
+        expect(request).toHaveBeenCalledTimes(3);
+        expect(listeners.size).toBe(1);
+        const pending = request.mock.results.at(-1)!.value;
+
+        view.unmount();
+        expect(cancel).toHaveBeenCalledWith(pending);
+        expect(listeners.size).toBe(0);
+        request.mockClear();
+        getPositionTicks.mockClear();
+
+        const store = useViewerStore.getState();
+        store.setPlaybackStatus('paused');
+        store.setPlaybackStatus('playing');
+        store.setLoopRange({ a: 0, b: 1 });
+        useViewerStore.setState((state) => ({ playheadEpoch: state.playheadEpoch + 1 }));
+        vi.advanceTimersToNextFrame();
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(request).not.toHaveBeenCalled();
+        expect(getPositionTicks).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('does not restart the frame loop when a frame itself unmounts Studio', () => {
+        const { engine } = engineAt(480);
+        const request = vi.spyOn(window, 'requestAnimationFrame');
+        useViewerStore.getState().setPlaybackStatus('playing');
+        const view = render(inViewer({ getEngine: () => engine }));
+        const unsubscribe = useViewerStore.subscribe((state, prev) => {
+            if (state.currentMeasureIndex !== prev.currentMeasureIndex) view.unmount();
+        });
+        request.mockClear();
+        vi.advanceTimersToNextFrame();
+        unsubscribe();
+        expect(screen.queryByRole('region', { name: 'Studio' })).toBeNull();
+        expect(request).not.toHaveBeenCalled();
     });
 
     it('respects a handled Escape and returns focus to a remounted trigger on Escape', () => {

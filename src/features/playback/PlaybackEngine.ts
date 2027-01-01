@@ -150,6 +150,7 @@ export class PlaybackEngine {
     private pendingAnchor: Anchor | null = null;
     private loopPass = 0;
     private pausedTick = 0;
+    private audibleFromTick = 0;
     private nextNoteIndex = 0;
     private nextBeat: BeatTick | null = null;
     private loop: LoopRegion | null = null;
@@ -320,6 +321,7 @@ export class PlaybackEngine {
             }
         } else {
             this.pausedTick = clamped;
+            this.audibleFromTick = this.audibleFrom(clamped);
             if (this.status === 'ended') {
                 this.setStatus('paused');
             }
@@ -344,8 +346,9 @@ export class PlaybackEngine {
             const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
             const beforeEntry = now < this.anchor.ctxTime;
             this.withdrawUpcomingNotes(now, positionNow);
+            const previous = this.map;
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
-            this.anchor = this.anchorAt(positionNow, now);
+            this.anchor = this.anchorAfterTempoChange(positionNow, now, previous);
             for (const entry of this.active) {
                 if (entry.beatAt <= now) {
                     this.retimeRelease(entry, now);
@@ -416,16 +419,22 @@ export class PlaybackEngine {
             }
             this.withdrawUpcomingNotes(now, positionNow);
             this.requeueUpcomingNotes(now, now < this.anchor.ctxTime, replaceBeats ? positionNow : undefined);
-        } else if (this.loop) {
+        } else {
             // Snap a paused transport into the loop so Play starts inside it.
-            if (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick) {
+            if (this.loop && (this.pausedTick < this.loop.startTick || this.pausedTick >= this.loop.endTick)) {
                 this.seek(this.loop.startTick);
             }
+            this.audibleFromTick = this.audibleFrom(this.pausedTick);
         }
     }
 
     getLoop(): LoopRegion | null {
         return this.loop;
+    }
+
+    /** Notes that began before this tick are silent, even while still held. */
+    getAudibleFromTick(): number {
+        return this.audibleFromTick;
     }
 
     destroy(): void {
@@ -536,6 +545,7 @@ export class PlaybackEngine {
         if (this.pendingAnchor && now >= this.pendingAnchor.ctxTime) {
             this.anchor = this.pendingAnchor;
             this.pendingAnchor = null;
+            this.audibleFromTick = this.anchor.tick;
             this.loopPass += 1;
         }
     }
@@ -544,15 +554,26 @@ export class PlaybackEngine {
         return this.pendingAnchor ? this.loopPass + 1 : this.loopPass;
     }
 
-    /** Time a tick will sound, against the anchor scheduling currently targets. */
-    private timeOfTick(tick: number): number {
-        const anchor = this.pendingAnchor ?? this.anchor;
+    private timeOfTick(tick: number, anchor = this.pendingAnchor ?? this.anchor): number {
         return anchor.ctxTime + (secondsAtTick(this.map, tick) - anchor.baseSeconds);
     }
 
     /** An anchor at a tick, pinned to a context time. */
     private anchorAt(tick: number, ctxTime: number): Anchor {
         return { tick, ctxTime, baseSeconds: secondsAtTick(this.map, tick) };
+    }
+
+    private anchorAfterTempoChange(tick: number, now: number, previous: TempoMap): Anchor {
+        const anchor = this.anchorAt(tick, now);
+        const i = previous.ticks.indexOf(tick);
+        const duration = previous.hold[i] ?? 0;
+        if (duration > 0) {
+            const clockNow = this.anchor.baseSeconds + (now - this.anchor.ctxTime);
+            const elapsed = clockNow - (previous.at[i] ?? 0);
+            const fraction = Math.min(1, Math.max(0, elapsed / duration));
+            anchor.baseSeconds += fraction * (this.map.hold[i] ?? 0);
+        }
+        return anchor;
     }
 
     /**
@@ -564,14 +585,22 @@ export class PlaybackEngine {
         return nominal > 0 ? bpm / nominal : 1;
     }
 
+    /** Entering at a tick revives held notes, except those from before the loop. */
+    private audibleFrom(tick: number): number {
+        return Math.min(tick, this.loop?.startTick ?? 0);
+    }
+
     private resetCursors(tick: number): void {
         this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, tick);
         this.nextBeat = this.metronome ? this.firstBeatAtOrAfter(tick) : null;
     }
 
     private rescheduleBeats(now: number, position = this.getPositionTicks()): void {
-        const tick = this.pendingAnchor?.tick ?? Math.max(this.anchor.tick, Math.floor(position));
-        this.nextBeat = this.firstBeatAtOrAfter(tick);
+        this.nextBeat = this.firstBeatAtOrAfter(Math.max(this.anchor.tick, Math.floor(position)));
+        if (this.pendingAnchor && this.loop) {
+            this.scheduleBeatsUpTo(this.loop.endTick, this.pendingAnchor.ctxTime, now, this.anchor);
+            this.nextBeat = this.firstBeatAtOrAfter(this.pendingAnchor.tick);
+        }
         // A beat due before the next timer tick would be skipped as past.
         this.schedulerTick(now);
     }
@@ -681,14 +710,14 @@ export class PlaybackEngine {
      * so play/seek at A does not revive pre-loop tails.
      */
     private scheduleSustainingNotesAt(tick: number): void {
-        const regionStart = this.loop ? this.loop.startTick : 0;
+        this.audibleFromTick = this.audibleFrom(tick);
         const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
         const startAt = this.timeOfTick(tick);
         for (const [noteIndex, note] of this.score.notes.entries()) {
             if (note.t >= tick) {
                 break;
             }
-            if (note.t < regionStart) {
+            if (note.t < this.audibleFromTick) {
                 continue;
             }
             const noteEnd = Math.min(note.t + note.d, regionEnd);
@@ -699,9 +728,9 @@ export class PlaybackEngine {
         }
     }
 
-    private scheduleBeatsUpTo(regionEnd: number, horizon: number, now: number): void {
+    private scheduleBeatsUpTo(regionEnd: number, horizon: number, now: number, anchor?: Anchor): void {
         while (this.nextBeat && this.nextBeat.tick < regionEnd) {
-            const at = this.timeOfTick(this.nextBeat.tick);
+            const at = this.timeOfTick(this.nextBeat.tick, anchor);
             if (at >= horizon) {
                 return;
             }
