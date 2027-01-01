@@ -4,11 +4,12 @@ import { createRef, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
-import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { PlaybackEngine, type LoopRegion } from '@/features/playback/PlaybackEngine';
 import { PitchHandReadout, Studio, type StudioGuideProps, type StudioProps } from '@/features/playback/studio/Studio';
 import { studioSnapshotAt, type StudioKeyEvent } from '@/features/playback/studio/timeline';
 import { LOADING_VALUE, PdfContext } from '@/features/viewer/pdf/pdfContext';
 import { useViewerStore } from '@/state/store';
+import { HAND_LH, HAND_RH, type ScoreData, type ScoreNote } from '@/types/scoreData';
 
 vi.mock('@/features/playback/PlaybackEngine', () => ({ PlaybackEngine: vi.fn() }));
 vi.mock('pdfjs-dist', () => ({ getDocument: vi.fn(), RenderingCancelledException: class extends Error {} }));
@@ -169,7 +170,15 @@ describe('Studio', () => {
             active: [event(67, 0), event(61, 0), event(67, 0)],
             upcoming: [event(72, 960), event(64, 480), event(60, 480), event(60, 480), event(60, 960), event(74, 1440)],
         };
-        render(<PitchHandReadout snapshot={snapshot} muteRH={false} muteLH={false} reducedMotion={false} />);
+        render(
+            <PitchHandReadout
+                snapshot={snapshot}
+                pitchRange={null}
+                muteRH={false}
+                muteLH={false}
+                reducedMotion={false}
+            />,
+        );
         expect(pitches('Right')).toEqual(['C#4 G4', 'C4 E4 C4 C5']);
         expect(pitches('Left')).toEqual(['—', '—']);
     });
@@ -274,5 +283,199 @@ describe('Studio', () => {
         );
         view.unmount();
         expect(returnFocusTo.current).not.toHaveFocus();
+    });
+
+    it('gives a test guide the whole-score pitch range before the first note', () => {
+        const score: ScoreData = {
+            ...tinyScore,
+            notes: [
+                { t: 0, d: 480, p: 60, h: HAND_RH },
+                { t: 0, d: 480, p: 64, h: HAND_RH },
+                { t: 0, d: 480, p: 48, h: HAND_LH },
+                { t: 480, d: 480, p: 67, h: HAND_RH },
+                { t: 8160, d: 480, p: 21, h: HAND_LH },
+                { t: 9600, d: 480, p: 108, h: HAND_RH },
+            ],
+        };
+        const before = structuredClone(score);
+        const { engine } = engineAt(0);
+        const guide = vi.fn((_props: StudioGuideProps) => null);
+
+        render(inViewer({ score, getEngine: () => engine, guide }));
+
+        const first = guide.mock.calls[0]?.[0];
+        expect(first?.pitchRange).toEqual({ lowest: 21, highest: 108 });
+        expect(first?.snapshot.active.map((event) => event.pitch)).not.toContain(21);
+        expect(first?.snapshot.active.map((event) => event.pitch)).not.toContain(108);
+        expect(first?.snapshot.upcoming.map((event) => event.pitch)).not.toContain(21);
+        expect(first?.snapshot.upcoming.map((event) => event.pitch)).not.toContain(108);
+        expect(first?.snapshot).toEqual(studioSnapshotAt(score, 0, score.ticksPerQuarter * 4, null, 0));
+        expect(score).toEqual(before);
+    });
+
+    it('keeps the guide range across seeks, loops, repeats and hand mutes and recomputes it for a new score', () => {
+        const repeatedBar = {
+            n: 1,
+            srcIndex: 0,
+            tick: 0,
+            dTicks: 1920,
+            page: 0,
+            sys: 0,
+            x0: 0.08,
+            x1: 0.5,
+        };
+        const score: ScoreData = {
+            ...tinyScore,
+            version: 3,
+            measures: [
+                repeatedBar,
+                { ...repeatedBar, tick: 1920 },
+                { ...repeatedBar, n: 2, srcIndex: 1, tick: 3840, x0: 0.5, x1: 0.92 },
+                { ...repeatedBar, n: 3, srcIndex: 2, tick: 5760, sys: 1, x0: 0.08, x1: 0.5 },
+                { ...repeatedBar, n: 4, srcIndex: 3, tick: 7680, sys: 1, x0: 0.5, x1: 0.92 },
+            ],
+            notes: [
+                { t: 0, d: 480, p: 60, h: HAND_RH },
+                { t: 0, d: 480, p: 48, h: HAND_LH },
+                { t: 480, d: 480, p: 21, h: HAND_LH },
+                { t: 1920, d: 480, p: 64, h: HAND_RH },
+                { t: 3840, d: 480, p: 67, h: HAND_RH },
+                { t: 8160, d: 480, p: 108, h: HAND_RH },
+            ],
+            totalTicks: 9600,
+        };
+        let tick = 0;
+        let loop: LoopRegion | null = null;
+        let audibleFrom = 0;
+        const engine = {
+            getPositionTicks: () => tick,
+            getLoop: () => loop,
+            getAudibleFromTick: () => audibleFrom,
+        } as unknown as PlaybackEngine;
+        const guide = vi.fn((_props: StudioGuideProps) => null);
+
+        const view = render(inViewer({ score, getEngine: () => engine, guide }));
+        const initialRange = guide.mock.calls[0]?.[0].pitchRange;
+        expect(initialRange).toEqual({ lowest: 21, highest: 108 });
+
+        tick = 2400;
+        act(() => vi.advanceTimersToNextFrame());
+        expect(guide.mock.lastCall?.[0].snapshot).toMatchObject({ performedIndex: 1, printedIndex: 0 });
+        expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+
+        tick = 480;
+        act(() => {
+            useViewerStore.setState((state) => ({ playheadEpoch: state.playheadEpoch + 1 }));
+            vi.advanceTimersToNextFrame();
+        });
+        expect(guide.mock.lastCall?.[0].snapshot).toMatchObject({ performedIndex: 0, printedIndex: 0 });
+        expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+
+        loop = { startTick: 1920, endTick: 5760 };
+        audibleFrom = 1920;
+        tick = 2400;
+        act(() => {
+            useViewerStore.getState().setLoopRange({ a: 1, b: 2 });
+            vi.advanceTimersToNextFrame();
+        });
+        const loopedSnapshot = guide.mock.lastCall?.[0].snapshot;
+        expect([...(loopedSnapshot?.active ?? []), ...(loopedSnapshot?.upcoming ?? [])].map((e) => e.pitch)).toEqual([
+            67,
+        ]);
+        expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+
+        tick = 1920;
+        act(() => {
+            useViewerStore.setState((state) => ({ playheadEpoch: state.playheadEpoch + 1 }));
+            vi.advanceTimersToNextFrame();
+        });
+        expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Mute right hand' }));
+        act(() => vi.advanceTimersToNextFrame());
+        expect(guide.mock.lastCall?.[0]).toMatchObject({ muteLH: true, muteRH: true });
+        expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+
+        const replacement: ScoreData = {
+            ...tinyScore,
+            notes: [
+                { t: 0, d: 480, p: 30, h: HAND_LH },
+                { t: 480, d: 480, p: 90, h: HAND_RH },
+            ],
+        };
+        view.rerender(inViewer({ score: replacement, getEngine: () => engine, guide }));
+        expect(guide.mock.lastCall?.[0].pitchRange).toEqual({ lowest: 30, highest: 90 });
+
+        view.rerender(inViewer({ score: { ...tinyScore, notes: [] }, getEngine: () => engine, guide }));
+        expect(guide.mock.lastCall?.[0].pitchRange).toBeNull();
+    });
+
+    it('builds the range inside the existing note index with 20,000 notes', () => {
+        const count = 20_000;
+        const notes: ScoreNote[] = Array.from({ length: count }, (_, i) => ({
+            t: i * 480,
+            d: 480,
+            p: i === 15_000 ? 21 : i === 18_001 ? 108 : 60,
+            h: i % 2 === 0 ? HAND_LH : HAND_RH,
+        }));
+        const countReads = () => {
+            let reads = 0;
+            const proxy = new Proxy(notes, {
+                get(target, key, receiver) {
+                    if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+                    return Reflect.get(target, key, receiver);
+                },
+            });
+            return {
+                proxy,
+                get reads() {
+                    return reads;
+                },
+                reset: () => {
+                    reads = 0;
+                },
+            };
+        };
+
+        const base: Omit<ScoreData, 'notes'> = {
+            ...tinyScore,
+            totalTicks: count * 480,
+        };
+        const baseline = countReads();
+        const baselineScore: ScoreData = { ...base, notes: baseline.proxy };
+        studioSnapshotAt(baselineScore, 0, baselineScore.ticksPerQuarter * 4, null, 0);
+        const snapshotMountReads = baseline.reads;
+
+        const mounted = countReads();
+        const score: ScoreData = { ...base, notes: mounted.proxy };
+        let tick = 0;
+        const engine = {
+            getPositionTicks: () => tick,
+            getLoop: () => null,
+            getAudibleFromTick: () => 0,
+        } as unknown as PlaybackEngine;
+        const guide = vi.fn((_props: StudioGuideProps) => null);
+
+        render(inViewer({ score, getEngine: () => engine, guide }));
+
+        const initialRange = guide.mock.calls[0]?.[0].pitchRange;
+        expect(initialRange).toEqual({ lowest: 21, highest: 108 });
+        expect(mounted.reads).toBeGreaterThanOrEqual(count);
+        expect(mounted.reads - snapshotMountReads).toBeLessThanOrEqual(1);
+
+        act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+        let totalFrameReads = 0;
+        for (let step = 1; step <= 16; step++) {
+            mounted.reset();
+            tick = step * 480;
+            act(() => vi.advanceTimersToNextFrame());
+            const frameReads = mounted.reads;
+            expect(frameReads).toBeLessThan(150);
+            totalFrameReads += frameReads;
+            expect(guide.mock.lastCall?.[0].snapshot.tick).toBe(tick);
+            expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
+        }
+        expect(totalFrameReads).toBeLessThan(count / 10);
     });
 });

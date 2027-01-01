@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
-import { studioSnapshotAt } from '@/features/playback/studio/timeline';
+import { studioPitchRange, studioSnapshotAt } from '@/features/playback/studio/timeline';
 import { HAND_LH, HAND_RH, type ScoreData, type ScoreNote } from '@/types/scoreData';
 
 describe('studioSnapshotAt', () => {
@@ -152,5 +152,129 @@ describe('studioSnapshotAt', () => {
             expect(frame.upcoming.map((event) => event.startTick)).toEqual([tick + 1, tick + 2]);
             expect(reads).toBeLessThan(150);
         }
+    });
+});
+
+const frozenScore = (notes: readonly ScoreNote[]): ScoreData => ({
+    ...tinyScore,
+    notes: Object.freeze(notes.map((note) => Object.freeze({ ...note }))) as ScoreNote[],
+});
+
+const noteAt = (t: number, p: number, h: ScoreNote['h'] = HAND_RH, d = 480): ScoreNote => ({ t, d, p, h });
+
+const countedNotes = (notes: ScoreNote[]) => {
+    let reads = 0;
+    const proxy = new Proxy(notes, {
+        get(target, key, receiver) {
+            if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+            return Reflect.get(target, key, receiver);
+        },
+    });
+    return {
+        proxy,
+        get reads() {
+            return reads;
+        },
+        reset: () => {
+            reads = 0;
+        },
+    };
+};
+
+describe('studioPitchRange', () => {
+    it('reports the inclusive playable extent and null when none qualify', () => {
+        expect(
+            studioPitchRange(
+                frozenScore([
+                    noteAt(0, 64, HAND_RH),
+                    noteAt(0, 48, HAND_LH),
+                    noteAt(480, 72, HAND_RH),
+                    noteAt(960, 55, HAND_LH),
+                ]),
+            ),
+        ).toEqual({ lowest: 48, highest: 72 });
+
+        expect(studioPitchRange(frozenScore([noteAt(0, 60, HAND_RH)]))).toEqual({ lowest: 60, highest: 60 });
+        expect(studioPitchRange(frozenScore([]))).toBeNull();
+
+        expect(
+            studioPitchRange(
+                frozenScore([
+                    noteAt(0, 48, HAND_LH),
+                    noteAt(480, 48, HAND_LH),
+                    noteAt(960, 60, HAND_RH),
+                    noteAt(1440, 72, HAND_RH),
+                    noteAt(1920, 72, HAND_RH),
+                ]),
+            ),
+        ).toEqual({ lowest: 48, highest: 72 });
+
+        expect(
+            studioPitchRange(
+                frozenScore([noteAt(0, 60, HAND_RH), noteAt(480, 21, HAND_LH), noteAt(960, 108, HAND_RH)]),
+            ),
+        ).toEqual({ lowest: 21, highest: 108 });
+
+        expect(
+            studioPitchRange(
+                frozenScore([
+                    noteAt(0, 20, HAND_LH),
+                    noteAt(480, 109, HAND_RH),
+                    noteAt(960, 60.5, HAND_RH),
+                    noteAt(1440, Number.NaN, HAND_RH),
+                    noteAt(1920, -1, HAND_LH),
+                    noteAt(2400, Number.POSITIVE_INFINITY, HAND_RH),
+                    noteAt(2880, 48, HAND_LH),
+                    noteAt(3360, 72, HAND_RH),
+                ]),
+            ),
+        ).toEqual({ lowest: 48, highest: 72 });
+
+        expect(
+            studioPitchRange(
+                frozenScore([
+                    noteAt(0, 20, HAND_LH),
+                    noteAt(480, 109, HAND_RH),
+                    noteAt(960, 60.5, HAND_RH),
+                    noteAt(1440, Number.NaN, HAND_RH),
+                    noteAt(1920, -1, HAND_LH),
+                ]),
+            ),
+        ).toBeNull();
+
+        expect(studioPitchRange(frozenScore([noteAt(0, 21, HAND_LH, 0), noteAt(480, 108, HAND_RH, -10)]))).toEqual({
+            lowest: 21,
+            highest: 108,
+        });
+    });
+
+    it('shares one index build between snapshots and the pitch range', () => {
+        const makeNotes = (): ScoreNote[] =>
+            Array.from({ length: 4096 }, (_, i) => ({
+                t: i,
+                d: 1,
+                p: i === 2500 ? 21 : i === 3800 ? 108 : 60,
+                h: i % 2 === 0 ? HAND_LH : HAND_RH,
+            }));
+
+        const snapshotFirst = countedNotes(makeNotes());
+        const scoreA: ScoreData = { ...tinyScore, totalTicks: 4096, notes: snapshotFirst.proxy };
+        studioSnapshotAt(scoreA, 0, 4);
+        snapshotFirst.reset();
+        const rangeA = studioPitchRange(scoreA);
+        expect(rangeA).toEqual({ lowest: 21, highest: 108 });
+        expect(snapshotFirst.reads).toBe(0);
+        expect(studioPitchRange(scoreA)).toBe(rangeA);
+        expect(snapshotFirst.reads).toBe(0);
+
+        const rangeFirst = countedNotes(makeNotes());
+        const scoreB: ScoreData = { ...tinyScore, totalTicks: 4096, notes: rangeFirst.proxy };
+        expect(studioPitchRange(scoreB)).toEqual({ lowest: 21, highest: 108 });
+        expect(rangeFirst.reads).toBe(4096);
+        rangeFirst.reset();
+        const frame = studioSnapshotAt(scoreB, 2000, 3);
+        expect(frame.active.map((event) => event.startTick)).toEqual([2000]);
+        expect(frame.upcoming.map((event) => event.startTick)).toEqual([2001, 2002]);
+        expect(rangeFirst.reads).toBeLessThan(150);
     });
 });
