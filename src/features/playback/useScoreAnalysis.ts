@@ -8,6 +8,7 @@ import {
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
+import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
 
 export type ScoreAnalysisState =
@@ -25,10 +26,56 @@ export type ScoreAnalysisState =
       }
     | { kind: 'failed'; code: string };
 
+interface Submission {
+    clickedAt: string;
+    superseded: boolean;
+}
+
 interface Visit {
     docId: string;
-    submitting: boolean;
+    submission: Submission | null;
+    /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
+    latestRowAt: number | null;
 }
+
+/** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
+const toMicros = (timestamp: string): number => {
+    const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? '';
+    return Math.floor(Date.parse(timestamp) / 1000) * 1e6 + Number(fraction.slice(0, 6).padEnd(6, '0'));
+};
+
+const isLive = (status: ScoreAnalysisStatus, updatedAt: string): boolean =>
+    (status === 'pending' || status === 'processing') && !isProcessingStale(updatedAt);
+
+/**
+ * Record a row's version and say whether it outranks a Generate reply still to come.
+ * A later version does. So does the latest version while its job is live, even if it
+ * was seen before, because a refusal would hide that job and stop the poll. A finished
+ * job in the first row of a visit may predate the click, so it only sets the baseline.
+ */
+const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: string): boolean => {
+    const at = toMicros(updatedAt);
+    const isFirstRow = visit.latestRowAt === null;
+    const latest = visit.latestRowAt ?? 0;
+    visit.latestRowAt = Math.max(latest, at);
+    return isLive(status, updatedAt) ? at >= latest : at > latest && !isFirstRow;
+};
+
+/** What to show for a row that has no score to play. */
+const stateWithoutScore = (row: {
+    status: ScoreAnalysisStatus;
+    error: string | null;
+    progress?: number | null;
+    updatedAt: string;
+}): ScoreAnalysisState => {
+    if (row.status === 'failed' || row.status === 'ready') {
+        return { kind: 'failed', code: row.error ?? 'internal' };
+    }
+    if (isProcessingStale(row.updatedAt)) {
+        return { kind: 'failed', code: 'stale' };
+    }
+    return row.status === 'processing' ? { kind: 'processing', progress: row.progress ?? null } : { kind: 'pending' };
+};
 
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
@@ -57,8 +104,25 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (visit?.docId !== docIdNow) {
                 return;
             }
+            // Only a read that started after the click can supersede, so each read takes its own snapshot.
+            const submissionAtRead = visit.submission;
+            const latestRowAtRead = visit.latestRowAt;
+            /** Version of the row this read found, in epoch µs. */
+            let foundRowAt = 0;
+            const recordVersion = (
+                rowStatus: ScoreAnalysisStatus,
+                updatedAt: string,
+                submission: Submission | null,
+            ) => {
+                foundRowAt = Math.max(foundRowAt, toMicros(updatedAt));
+                if (outranksGenerate(visit, rowStatus, updatedAt) && submission) {
+                    submission.superseded = true;
+                }
+            };
             const set = (next: ScoreAnalysisState) => {
-                if (visitRef.current === visit) {
+                // A newer row that arrived while this read was out is already on screen or being read.
+                const isOvertaken = visit.latestRowAt !== latestRowAtRead && (visit.latestRowAt ?? 0) > foundRowAt;
+                if (visitRef.current === visit && !isOvertaken) {
                     setState(next);
                 }
             };
@@ -88,26 +152,27 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
 
             if (!status) {
+                visit.latestRowAt ??= 0;
                 set({ kind: 'none' });
                 return;
             }
-            if (status.status === 'failed') {
-                set({ kind: 'failed', code: status.error ?? 'internal' });
-                return;
-            }
-            if (status.status === 'pending' || status.status === 'processing') {
-                if (isProcessingStale(status.updatedAt)) {
-                    set({ kind: 'failed', code: 'stale' });
-                } else if (status.status === 'processing') {
-                    set({ kind: 'processing', progress: status.progress });
-                } else {
-                    set({ kind: 'pending' });
-                }
+            recordVersion(status.status, status.updatedAt, submissionAtRead);
+            if (status.status !== 'ready') {
+                set(stateWithoutScore(status));
                 return;
             }
 
+            const submissionAtCacheRead = visit.submission;
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
-            if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
+            // An old row can be fetched before an update and cached after it, so its version has to match too.
+            const isCacheCurrent =
+                cached !== null &&
+                cached.fetchedAt >= status.updatedAt &&
+                (!cached.serverUpdatedAt || toMicros(cached.serverUpdatedAt) >= toMicros(status.updatedAt));
+            if (isCacheCurrent && cached.status === 'ready' && cached.score) {
+                if (cached.serverUpdatedAt) {
+                    recordVersion(cached.status, cached.serverUpdatedAt, submissionAtCacheRead);
+                }
                 set({
                     kind: 'ready',
                     score: cached.score,
@@ -120,7 +185,13 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (visitRef.current !== visit) {
                 return;
             }
+            const submissionAtFullRead = visit.submission;
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
+            // The score row can be later than the status read before it, so its own version counts too.
+            const fullUpdatedAt = full?.serverUpdatedAt ?? status.updatedAt;
+            if (full) {
+                recordVersion(full.status, fullUpdatedAt, submissionAtFullRead);
+            }
             if (full?.status === 'ready' && full.score) {
                 set({
                     kind: 'ready',
@@ -130,7 +201,11 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                     engineVersion: full.engineVersion,
                 });
             } else {
-                set({ kind: 'failed', code: 'internal' });
+                set(
+                    full
+                        ? stateWithoutScore({ ...full, updatedAt: fullUpdatedAt })
+                        : { kind: 'failed', code: 'internal' },
+                );
             }
         },
         [setState],
@@ -142,7 +217,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submitting: false };
+        visitRef.current = { docId, submission: null, latestRowAt: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
@@ -166,18 +241,19 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         const visit = visitRef.current;
         // A disabled analysis (local doc, or play-along switched off for the
         // release) never asks for an OMR run, whoever calls this.
-        if (!enabled || visit?.docId !== docId || visit.submitting) {
+        if (!enabled || visit?.docId !== docId || visit.submission) {
             return;
         }
-        visit.submitting = true;
+        const submission: Submission = { clickedAt: new Date().toISOString(), superseded: false };
+        visit.submission = submission;
         setState({ kind: 'pending' });
         let result;
         try {
             result = await requestScoreAnalysis(docId);
         } finally {
-            visit.submitting = false;
+            visit.submission = null;
         }
-        if (visitRef.current !== visit) {
+        if (visitRef.current !== visit || submission.superseded) {
             return;
         }
         if (!result.ok && result.code === 'already_running') {
@@ -202,8 +278,15 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     /** Apply trimmed realtime payload; only fetch full ScoreData on ready. */
     const applyBroadcast = useCallback(
         (msg: ScoreAnalysisBroadcast) => {
-            if (!enabled || msg.document_id !== docId || visitRef.current?.docId !== docId) {
+            const visit = visitRef.current;
+            if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
+            }
+            if (toMicros(msg.updated_at) < (visit.latestRowAt ?? 0)) {
+                return;
+            }
+            if (outranksGenerate(visit, msg.status, msg.updated_at) && visit.submission) {
+                visit.submission.superseded = true;
             }
             switch (msg.status) {
                 case 'pending':
