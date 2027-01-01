@@ -564,6 +564,165 @@ describe('metronome', () => {
     });
 });
 
+describe('tempo edit during a fermata', () => {
+    const note = (t: number) => ({ t, d: 120, p: 60, h: 0 as const });
+    const score = {
+        ...silentScore(1, 3),
+        holds: [{ tick: 480, beats: 2 }],
+        notes: [note(480), note(960)],
+    };
+
+    const play = async (exercise: typeof tinyScore = score, countIn = false) => {
+        const { ctx, engine } = makeEngine({ score: exercise, attackLagSec: 0 });
+        engine.setMetronome(true);
+        await engine.play({ countIn });
+        const advanceTo = async (time: number) => {
+            await advance(ctx, time - ctx.currentTime);
+            ctx.currentTime = time;
+        };
+        const editAt = async (time: number, bpm: number) => {
+            await advanceTo(time);
+            const tick = engine.getPositionTicks();
+            engine.setBpm(bpm);
+            expect(engine.getPositionTicks()).toBeCloseTo(tick, 6);
+        };
+        return { ctx, engine, advanceTo, editAt };
+    };
+
+    const expectStarts = (nodes: (MockSource | MockOscillator)[], times: number[]) => {
+        const audible = nodes.filter((node) => (node.startedAt ?? Infinity) < node.stoppedAt);
+        expect(audible.map((node) => node.startedAt)).toEqual(times.map((time) => expect.closeTo(time, 3)));
+    };
+
+    it('keeps the cursor at tick 480 until the remaining beat ends at 2.08 s', async () => {
+        const { engine, advanceTo, editAt } = await play();
+        await editAt(1.08, 60);
+        await advanceTo(2.07);
+        expect(engine.getPositionTicks()).toBe(480);
+        await advanceTo(2.09);
+        expect(engine.getPositionTicks()).toBeGreaterThan(480);
+    });
+
+    it.each([
+        { bpm: 60, next: 3.08 },
+        { bpm: 240, next: 1.58 },
+    ])(
+        'plays each attack and click once with tick 960 at $next s after changing to $bpm BPM',
+        async ({ bpm, next }) => {
+            const { ctx, advanceTo, editAt } = await play();
+            await editAt(1.08, bpm);
+            await advanceTo(4.1);
+            expectStarts(ctx.oscillators, [0.08, 0.58, next]);
+            expectStarts(ctx.sources, [0.58, next]);
+        },
+    );
+
+    it.each([
+        { name: 'the same BPM', exercise: score, at: 1.08, bpm: 120, next: 2.08 },
+        { name: 'an edit at departure', exercise: score, at: 1.58, bpm: 60, next: 2.58 },
+        {
+            name: 'coincident holds',
+            exercise: {
+                ...score,
+                holds: [
+                    { tick: 480, beats: 3 },
+                    { tick: 480, beats: 1 },
+                ],
+            },
+            at: 1.08,
+            bpm: 60,
+            next: 4.08,
+        },
+        {
+            name: 'a local change to 60 BPM',
+            exercise: {
+                ...score,
+                tempos: [
+                    { tick: 0, bpm: 120 },
+                    { tick: 480, bpm: 60 },
+                ],
+            },
+            at: 1.08,
+            bpm: 60,
+            next: 6.08,
+        },
+    ])('preserves progress with $name', async ({ exercise, at, bpm, next }) => {
+        const { ctx, advanceTo, editAt } = await play(exercise);
+        await editAt(at, bpm);
+        await advanceTo(next + 0.01);
+        expectStarts(ctx.sources, [0.58, next]);
+        expectStarts(ctx.oscillators, [0.08, 0.58, next]);
+    });
+
+    it('carries the elapsed half-beats across three edits in one hold', async () => {
+        const { ctx, engine, advanceTo, editAt } = await play();
+        await editAt(0.83, 60);
+        await editAt(1.33, 240);
+        await editAt(1.455, 90);
+        await advanceTo(1.78);
+        expect(engine.getPositionTicks()).toBe(480);
+        await advanceTo(1.79);
+        expect(engine.getPositionTicks()).toBeGreaterThan(480);
+        await advanceTo(2.46);
+        expectStarts(ctx.sources, [0.58, 2.455]);
+        expectStarts(ctx.oscillators, [0.08, 0.58, 2.455]);
+    });
+
+    it.each([
+        { name: 'halfway through the hold', countIn: false, edit: 0.58, entry: 0.08, next: 2.58 },
+        { name: 'during count-in', countIn: true, edit: 0.3, entry: 0.3, next: 3.3 },
+    ])('keeps the right remainder at tick zero when edited $name', async ({ countIn, edit, entry, next }) => {
+        const opening = { ...score, holds: [{ tick: 0, beats: 2 }], notes: [note(0), note(480)] };
+        const { ctx, advanceTo, editAt } = await play(opening, countIn);
+        await editAt(edit, 60);
+        await advanceTo(next + 0.01);
+        expectStarts(ctx.sources, [entry, next]);
+        expectStarts(ctx.oscillators, countIn ? [0.08, entry, next] : [entry, next]);
+    });
+
+    it.each([
+        { name: 'without a hold', holds: [], edit: 0.83, first: 0.58, next: 1.33 },
+        { name: 'before arrival', holds: score.holds, edit: 0.33, first: 0.83, next: 3.83 },
+        { name: 'after departure', holds: score.holds, edit: 1.83, first: 0.58, next: 2.33 },
+    ])('scales the remaining ticks $name', async ({ holds, edit, first, next }) => {
+        const { ctx, advanceTo, editAt } = await play({ ...score, holds });
+        await editAt(edit, 60);
+        await advanceTo(next + 0.01);
+        expectStarts(ctx.sources, [first, next]);
+        expectStarts(ctx.oscillators, [0.08, first, next]);
+    });
+
+    it('measures progress from the new arrival after seeking back to the held tick', async () => {
+        const { ctx, engine, advanceTo, editAt } = await play();
+        await advanceTo(1.08);
+        engine.seek(480);
+        await editAt(1.38, 60);
+        await advanceTo(3.89);
+        expectStarts(ctx.sources, [0.58, 1.13, 3.88]);
+        expectStarts(ctx.oscillators, [0.08, 0.58, 1.13, 3.88]);
+    });
+
+    it('replaces a queued loop return once when slowing down 10 ms before departure', async () => {
+        const loopScore = { ...score, holds: [{ tick: 900, beats: 2 }], notes: [note(0)] };
+        const { ctx, engine, advanceTo } = await play(loopScore);
+        engine.setLoop({ startTick: 0, endTick: 960 });
+        await advanceTo(2.0075);
+        expect(engine.getPositionTicks()).toBe(900);
+        const queued = [ctx.sources.at(-1), ctx.oscillators.at(-1)];
+        for (const node of queued) {
+            expect(node?.startedAt).toBeCloseTo(2.08, 3);
+        }
+        engine.setBpm(60);
+        expect(engine.getPositionTicks()).toBe(900);
+        for (const node of queued) {
+            expect(node?.stoppedAt).toBe(ctx.currentTime);
+        }
+        await advanceTo(2.3);
+        expectStarts(ctx.sources, [0.08, 2.1525]);
+        expectStarts(ctx.oscillators, [0.08, 0.58, 2.1525]);
+    });
+});
+
 describe('metronome edits just before a fast loop repeats', () => {
     type Click = readonly [time: number, accent: boolean];
     const EDIT_AT = 0.355;

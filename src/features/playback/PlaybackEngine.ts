@@ -344,8 +344,9 @@ export class PlaybackEngine {
             const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
             const beforeEntry = now < this.anchor.ctxTime;
             this.withdrawUpcomingNotes(now, positionNow);
+            const previous = this.map;
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
-            this.anchor = this.anchorAt(positionNow, now);
+            this.anchor = this.anchorAfterTempoChange(positionNow, now, previous);
             for (const entry of this.active) {
                 if (entry.beatAt <= now) {
                     this.retimeRelease(entry, now);
@@ -551,6 +552,19 @@ export class PlaybackEngine {
     /** An anchor at a tick, pinned to a context time. */
     private anchorAt(tick: number, ctxTime: number): Anchor {
         return { tick, ctxTime, baseSeconds: secondsAtTick(this.map, tick) };
+    }
+
+    private anchorAfterTempoChange(tick: number, now: number, previous: TempoMap): Anchor {
+        const anchor = this.anchorAt(tick, now);
+        const i = previous.ticks.indexOf(tick);
+        const duration = previous.hold[i] ?? 0;
+        if (duration > 0) {
+            const clockNow = this.anchor.baseSeconds + (now - this.anchor.ctxTime);
+            const elapsed = clockNow - (previous.at[i] ?? 0);
+            const fraction = Math.min(1, Math.max(0, elapsed / duration));
+            anchor.baseSeconds += fraction * (this.map.hold[i] ?? 0);
+        }
+        return anchor;
     }
 
     /**
