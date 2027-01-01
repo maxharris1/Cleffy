@@ -332,6 +332,7 @@ const tieKey = (atom: TieStop): string => `${atom.part}:${atom.staff}:${atom.voi
 /** Joins tied notes into single attacks, fed bar by bar in the order the bars sound. */
 const createTieMerger = (minTick: number) => {
     const notes: ScoreNote[] = [];
+    const unisons = new Map<string, { note: ScoreNote; atom: TieAtom }[]>();
     const openTies = new Map<string, OpenTie>();
     /** Where each voice's notes began and its grace notes led to, which later grace notes must not come before. */
     const onsets = new Map<string, Onset[]>();
@@ -345,6 +346,37 @@ const createTieMerger = (minTick: number) => {
     };
 
     const voiceKey = (atom: TieAtom): string => `${atom.part}:${atom.voice}`;
+
+    const collapseUnisons = (): void => {
+        const merged = new Set<ScoreNote>();
+        for (const group of unisons.values()) {
+            if (group.length < 2 || group.some(({ atom }) => atom.tieStart !== false || atom.tieStop !== false)) {
+                continue;
+            }
+            const voices = new Set(group.map(({ atom }) => atom.voice));
+            if (voices.size !== group.length) {
+                continue;
+            }
+            const first = group[0]!.note;
+            for (const { note } of group.slice(1)) {
+                first.d = Math.max(first.d, note.d);
+                if (first.v !== undefined || note.v !== undefined) {
+                    first.v = Math.max(first.v ?? DEFAULT_VELOCITY, note.v ?? DEFAULT_VELOCITY);
+                }
+                merged.add(note);
+            }
+        }
+        if (merged.size === 0) {
+            return;
+        }
+        let kept = 0;
+        for (const note of notes) {
+            if (!merged.has(note)) {
+                notes[kept++] = note;
+            }
+        }
+        notes.length = kept;
+    };
 
     /** Places a grace note before its main note, closer than usual when the note before is too short. */
     const fitGrace = (
@@ -468,6 +500,13 @@ const createTieMerger = (minTick: number) => {
             played.push({ tick: start, main, runEnd: bar.runEnd }, { tick: main, main, runEnd: bar.runEnd });
             onsets.set(voiceKey(atom), played);
             if (!atom.grace) {
+                const key = `${atom.part}:${atom.staff}:${note.h}:${note.t}:${note.p}`;
+                const group = unisons.get(key);
+                if (group) {
+                    group.push({ note, atom });
+                } else {
+                    unisons.set(key, [{ note, atom }]);
+                }
                 leaveOpenOrGate(atom, note);
             }
         },
@@ -491,6 +530,7 @@ const createTieMerger = (minTick: number) => {
         finish: (): number => {
             const unresolved = [...openTies.values()];
             unresolved.forEach(closeUnresolved);
+            collapseUnisons();
             return unresolved.length;
         },
     };
