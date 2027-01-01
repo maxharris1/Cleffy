@@ -91,6 +91,7 @@ const FOLLOW_BOTTOM_FRAC = 0.85;
 const FOLLOW_ANCHOR_X = 0.35;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
+const FLOAT_NOISE_PX = 0.01;
 
 /** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
 const LINE_HALF_WIDTH_PX = 1;
@@ -279,21 +280,26 @@ export class PlayheadController {
         // The follow band is the part of the viewport no toolbar covers.
         const obscured = this.deps.getObscured?.() ?? NO_OBSCURED;
         const bandTop = Math.max(0, obscured.top);
-        const bandHeight = Math.max(1, height - bandTop - Math.max(0, obscured.bottom));
+        const bandBottom = height - Math.max(0, obscured.bottom);
+        const bandHeight = Math.max(1, bandBottom - bandTop);
 
         const line = lineOnScreen(view, pageLayout, rect);
         const halfWidth = (LINE_HALF_WIDTH_PX * view.scale) / renderScale;
         const inViewX = (x: number, margin = halfWidth) => x >= margin && x <= width - margin;
         const comfort = Math.max(halfWidth, width * 0.05);
         const anchorY = (bandTop + bandHeight * FOLLOW_ANCHOR_Y) / height;
-        const targetAt = (x: number) =>
-            clampScroll(
-                scrollForPagePoint(view, pageLayout, x, rect.y0, width, height, FOLLOW_ANCHOR_X, anchorY),
+        const fitsBand = line.bottom - line.top <= bandHeight + FLOAT_NOISE_PX;
+        const minScrollYToFit = fitsBand ? line.bottom + view.scrollY - bandBottom : -Infinity;
+        const targetAt = (x: number) => {
+            const anchored = scrollForPagePoint(view, pageLayout, x, rect.y0, width, height, FOLLOW_ANCHOR_X, anchorY);
+            return clampScroll(
+                { ...anchored, scrollY: Math.max(anchored.scrollY, minScrollYToFit) },
                 layout,
                 width,
                 height,
                 obscured,
             );
+        };
 
         if (!measureChanged && !this.forceFollow) {
             const visible = inViewX(line.x);
@@ -314,7 +320,7 @@ export class PlayheadController {
             inViewX(line.x, comfort);
         const showsLine = (at: ViewState): boolean => {
             const { top, bottom, x } = lineOnScreen(at, pageLayout, rect);
-            return top >= bandTop && bottom <= height - Math.max(0, obscured.bottom) && inViewX(x);
+            return top >= bandTop - FLOAT_NOISE_PX && bottom <= bandBottom + FLOAT_NOISE_PX && inViewX(x);
         };
         // A glide still heading for the last measure can carry this one out of sight.
         const viewAfterGlide = this.anim
