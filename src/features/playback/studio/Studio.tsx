@@ -4,6 +4,7 @@ import {
     useCallback,
     useEffect,
     useEffectEvent,
+    useLayoutEffect,
     useRef,
     useState,
     type ComponentType,
@@ -22,7 +23,7 @@ import {
     type StudioPitchRange,
     type StudioSnapshot,
 } from '@/features/playback/studio/timeline';
-import { prefersReducedMotion } from '@/lib/motion';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData } from '@/types/scoreData';
 import { ArrowLeftIcon } from '@/ui/icons';
@@ -154,6 +155,13 @@ class GuideBoundary extends Component<GuideBoundaryProps, GuideBoundaryState> {
     }
 }
 
+/** Suspense commits this with its siblings, so it reports when a lazy guide is really on screen. */
+const OnMount = ({ onMount }: { onMount: () => void }) => {
+    const report = useEffectEvent(onMount);
+    useLayoutEffect(() => report(), []);
+    return null;
+};
+
 const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
     studioSnapshotAt(
         score,
@@ -179,16 +187,16 @@ export const Studio = ({
     const muteRH = useViewerStore((s) => s.muteRH);
     const muteLH = useViewerStore((s) => s.muteLH);
     const busy = useViewerStore((s) => isBusy(s.playbackStatus));
-    const reducedMotion = prefersReducedMotion();
+    const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
     const [installedPiano] = useState(getLocalPiano);
     const localPiano = guide || reducedMotion ? null : installedPiano;
     const [pianoMode, setPianoMode] = useState<PianoMode>('hands');
     if (!localPiano && pianoMode !== 'hands') {
         setPianoMode('hands');
-    } else if (pianoMode === 'queued' && !busy) {
-        setPianoMode('piano');
     }
-    const Guide = guide ?? (pianoMode === 'piano' && localPiano ? localPiano : PitchHandReadout);
+    const waitingForPause = pianoMode === 'queued' && busy;
+    const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
+    const Guide = guide ?? openPiano ?? PitchHandReadout;
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
     const guideProps: StudioGuideProps = {
         snapshot,
@@ -202,13 +210,7 @@ export const Studio = ({
     const previousFocus = useRef<HTMLElement | null>(null);
     const closing = useRef(false);
 
-    const togglePiano = () => {
-        if (pianoMode !== 'hands') {
-            setPianoMode('hands');
-        } else {
-            setPianoMode(busy ? 'queued' : 'piano');
-        }
-    };
+    const togglePiano = () => setPianoMode(pianoMode === 'hands' ? 'queued' : 'hands');
 
     const close = useCallback(() => {
         closing.current = true;
@@ -308,10 +310,10 @@ export const Studio = ({
                                 pianoMode === 'hands' ? 'hover:bg-ink/5' : 'bg-accent-soft text-accent'
                             }`}
                         >
-                            {pianoMode === 'queued' ? 'Piano on pause' : 'Piano'}
+                            {waitingForPause ? 'Piano on pause' : 'Piano'}
                         </button>
                         <span role="status" aria-live="polite" className="sr-only">
-                            {pianoMode === 'queued'
+                            {waitingForPause
                                 ? 'Piano will open when playback pauses. Press Piano again to cancel.'
                                 : ''}
                         </span>
@@ -330,6 +332,7 @@ export const Studio = ({
                 <GuideBoundary guide={Guide} fallback={readout} onError={() => setPianoMode('hands')}>
                     <Suspense fallback={readout}>
                         <Guide {...guideProps} />
+                        {openPiano ? <OnMount onMount={() => setPianoMode('piano')} /> : null}
                     </Suspense>
                 </GuideBoundary>
             </div>

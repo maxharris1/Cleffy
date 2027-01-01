@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
-import { Component, createRef, lazy, StrictMode, Suspense, type ReactNode } from 'react';
+import { Component, createRef, lazy, StrictMode, Suspense, useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
@@ -84,6 +84,20 @@ const inHost = (props: Partial<StudioProps>) => (
     </HostBoundary>
 );
 
+const stubReducedMotion = (matches: boolean) => {
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: matches && query === '(prefers-reduced-motion: reduce)',
+        addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    return (next: boolean) =>
+        act(async () => {
+            matches = next;
+            listeners.forEach((listener) => listener());
+        });
+};
+
 beforeEach(() => {
     useViewerStore.getState().resetPlayback();
     vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
@@ -119,7 +133,7 @@ describe('Studio', () => {
         }));
         const doc = { getPage } as unknown as PDFDocumentProxy;
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-        vi.stubGlobal('matchMedia', () => ({ matches: true }));
+        stubReducedMotion(true);
         const guide = vi.fn((_props: StudioGuideProps) => null);
         const { container } = render(
             <PdfContext.Provider value={{ doc, pageSizes: [page, page], status: 'ready', error: null }}>
@@ -544,7 +558,7 @@ describe('Studio', () => {
             const transport = { play: vi.fn(), pause: vi.fn(), seek: vi.fn() };
             const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
             const guide = vi.fn((_props: StudioGuideProps) => <p>Loaded guide</p>);
-            vi.stubGlobal('matchMedia', () => ({ matches: true }));
+            stubReducedMotion(true);
             act(() => useViewerStore.getState().setPlaybackStatus('playing'));
             render(inHost({ getEngine: () => Object.assign(engine, transport), guide: lazy(() => pending.promise) }));
             await act(async () => undefined);
@@ -825,6 +839,42 @@ describe('Studio', () => {
             expect(piano()).toBeVisible();
         });
 
+        it.each(['loading', 'counting', 'playing'] as const)(
+            'keeps a pending piano queued when playback resumes to %s, then mounts it at the next pause',
+            async (status) => {
+                const mountedAt: PlaybackStatus[] = [];
+                const Fake = () => {
+                    useLayoutEffect(() => {
+                        mountedAt.push(useViewerStore.getState().playbackStatus);
+                    }, []);
+                    return <div role="region" aria-label="Fake piano" />;
+                };
+                const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+                setLocalPiano(lazy(() => pending.promise));
+                await openStudio();
+                await setStatus('playing');
+                await press();
+                await setStatus('paused');
+                expect(hands()).toBeVisible();
+                expect(toggle()).toHaveTextContent(/^Piano$/);
+
+                await setStatus(status);
+                expect(toggle()).toHaveTextContent(/^Piano on pause$/);
+                expect(announcement()).toHaveTextContent(/press piano again to cancel/i);
+                await act(async () => pending.resolve({ default: Fake }));
+                expect(hands()).toBeVisible();
+                expect(piano()).toBeNull();
+                expect(mountedAt).toEqual([]);
+
+                await setStatus('paused');
+                expect(piano()).toBeVisible();
+                await setStatus(status);
+                expect(piano()).toBeVisible();
+                expect(toggle()).toHaveTextContent(/^Piano$/);
+                expect(mountedAt).toEqual(['paused']);
+            },
+        );
+
         const failure = () => {
             throw new Error('Synthetic piano failure');
         };
@@ -864,7 +914,7 @@ describe('Studio', () => {
             [
                 'reduced motion is on',
                 () => {
-                    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+                    stubReducedMotion(true);
                     return {};
                 },
             ],
@@ -884,21 +934,42 @@ describe('Studio', () => {
             expect(load).not.toHaveBeenCalled();
         });
 
-        it('drops an open piano when reduced motion turns on', async () => {
+        it('drops an open piano when reduced motion turns on at rest', async () => {
+            const setReducedMotion = stubReducedMotion(false);
             fakePiano();
             await openStudio();
             await press();
+            act(() => vi.runOnlyPendingTimers());
             expect(piano()).toBeVisible();
 
-            let reduced = true;
-            vi.stubGlobal('matchMedia', () => ({ matches: reduced }));
-            await setStatus('playing');
+            await setReducedMotion(true);
             expect(hands()).toBeVisible();
+            expect(piano()).toBeNull();
             expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
 
-            reduced = false;
-            await setStatus('paused');
+            await setReducedMotion(false);
             expectHands();
+        });
+
+        it.each<[string, PlaybackStatus]>([
+            ['queued', 'playing'],
+            ['pending', 'paused'],
+        ])('drops a %s piano when reduced motion turns on', async (_case, status) => {
+            const setReducedMotion = stubReducedMotion(false);
+            const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+            const Fake = vi.fn(() => <div role="region" aria-label="Fake piano" />);
+            setLocalPiano(lazy(() => pending.promise));
+            await openStudio();
+            await setStatus(status);
+            await press();
+
+            await setReducedMotion(true);
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+            await act(async () => pending.resolve({ default: Fake }));
+            await setStatus('paused');
+            await setReducedMotion(false);
+            expectHands();
+            expect(Fake).not.toHaveBeenCalled();
         });
     });
 });
