@@ -2790,6 +2790,38 @@ describe('getPosition', () => {
         expect(engine.getPosition()).toEqual(closeTo(3840, 6));
     });
 
+    describe('reaching a hold on the final barline between timer ticks', () => {
+        const reachEnd = async () => {
+            const exercise = { ...silentScore(1), holds: [{ tick: 1920, beats: 2 }] };
+            const playback = await playFrames({ exercise });
+            await playback.framesTo(2.075);
+            playback.ctx.currentTime = 2.09;
+            expect(playback.engine.getStatus()).toBe('playing');
+            expect(playback.engine.getPosition()).toEqual(closeTo(1920, 2));
+            return playback;
+        };
+
+        it('stays at the end through a pause, a tempo change at rest and a resume', async () => {
+            const { engine, framesTo } = await reachEnd();
+            engine.pause();
+            expect(engine.getPosition()).toEqual(closeTo(1920, 2));
+            engine.setBpm(60);
+            expect(engine.getPosition()).toEqual(closeTo(1920, 4, 60));
+            await engine.play();
+            for (const { position } of await framesTo(2.5)) {
+                expect(position).toEqual(closeTo(1920, 4, 60));
+            }
+            expect(engine.getStatus()).toBe('ended');
+        });
+
+        it('stays at the end through a live tempo change', async () => {
+            const { engine } = await reachEnd();
+            engine.setBpm(60);
+            expect(engine.getPosition()).toEqual(closeTo(1920, 4, 60));
+            expect(engine.getStatus()).toBe('ended');
+        });
+    });
+
     it('waits at the target through the seek lead-in, then counts the hold', async () => {
         const { engine, framesTo, positionAt } = await playFrames();
         await framesTo(0.5);

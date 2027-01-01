@@ -615,6 +615,10 @@ export class PlaybackEngine {
     }
 
     private holdFraction(tick: number, now: number): number {
+        // Playback ends on reaching the final barline, so a hold there never starts.
+        if (tick >= this.score.totalTicks) {
+            return 0;
+        }
         const i = this.map.ticks.indexOf(tick);
         const duration = this.map.hold[i] ?? 0;
         if (!duration) {
