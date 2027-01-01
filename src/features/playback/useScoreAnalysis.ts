@@ -7,7 +7,6 @@ import {
     loadCachedScoreAnalysis,
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
-import type { CachedScoreAnalysis } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
 import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
@@ -51,13 +50,31 @@ const isLive = (status: ScoreAnalysisStatus, updatedAt: string): boolean =>
 /**
  * Record a row's version and say whether it outranks a Generate reply still to come.
  * A later version does. So does the latest version while its job is live, even if it
- * was seen before, because a refusal would hide that job and stop the poll.
+ * was seen before, because a refusal would hide that job and stop the poll. A finished
+ * job in the first row of a visit may predate the click, so it only sets the baseline.
  */
 const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: string): boolean => {
     const at = toMicros(updatedAt);
+    const isFirstRow = visit.latestRowAt === null;
     const latest = visit.latestRowAt ?? 0;
     visit.latestRowAt = Math.max(latest, at);
-    return at > latest || (at === latest && isLive(status, updatedAt));
+    return isLive(status, updatedAt) ? at >= latest : at > latest && !isFirstRow;
+};
+
+/** What to show for a row that has no score to play. */
+const stateWithoutScore = (row: {
+    status: ScoreAnalysisStatus;
+    error: string | null;
+    progress?: number | null;
+    updatedAt: string;
+}): ScoreAnalysisState => {
+    if (row.status === 'failed' || row.status === 'ready') {
+        return { kind: 'failed', code: row.error ?? 'internal' };
+    }
+    if (isProcessingStale(row.updatedAt)) {
+        return { kind: 'failed', code: 'stale' };
+    }
+    return row.status === 'processing' ? { kind: 'processing', progress: row.progress ?? null } : { kind: 'pending' };
 };
 
 /** Fallback poll while pending/processing — Realtime is primary. */
@@ -89,8 +106,23 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
             // Only a read that started after the click can supersede, so each read takes its own snapshot.
             const submissionAtRead = visit.submission;
+            const latestRowAtRead = visit.latestRowAt;
+            /** Version of the row this read found, in epoch µs. */
+            let foundRowAt = 0;
+            const recordVersion = (
+                rowStatus: ScoreAnalysisStatus,
+                updatedAt: string,
+                submission: Submission | null,
+            ) => {
+                foundRowAt = Math.max(foundRowAt, toMicros(updatedAt));
+                if (outranksGenerate(visit, rowStatus, updatedAt) && submission) {
+                    submission.superseded = true;
+                }
+            };
             const set = (next: ScoreAnalysisState) => {
-                if (visitRef.current === visit) {
+                // A newer row that arrived while this read was out is already on screen or being read.
+                const isOvertaken = visit.latestRowAt !== latestRowAtRead && (visit.latestRowAt ?? 0) > foundRowAt;
+                if (visitRef.current === visit && !isOvertaken) {
                     setState(next);
                 }
             };
@@ -124,36 +156,23 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 set({ kind: 'none' });
                 return;
             }
-            // A finished job in the first row a visit reads may predate the click, so it only sets the baseline.
-            const canOutrank = visit.latestRowAt !== null || isLive(status.status, status.updatedAt);
-            if (outranksGenerate(visit, status.status, status.updatedAt) && canOutrank && submissionAtRead) {
-                submissionAtRead.superseded = true;
-            }
-            if (status.status === 'failed') {
-                set({ kind: 'failed', code: status.error ?? 'internal' });
-                return;
-            }
-            if (status.status === 'pending' || status.status === 'processing') {
-                if (isProcessingStale(status.updatedAt)) {
-                    set({ kind: 'failed', code: 'stale' });
-                } else if (status.status === 'processing') {
-                    set({ kind: 'processing', progress: status.progress });
-                } else {
-                    set({ kind: 'pending' });
-                }
+            recordVersion(status.status, status.updatedAt, submissionAtRead);
+            if (status.status !== 'ready') {
+                set(stateWithoutScore(status));
                 return;
             }
 
-            // The score row can be later than the status read before it, so its own version counts too.
-            const recordVersion = (row: CachedScoreAnalysis, submission: Submission | null) => {
-                if (row.serverUpdatedAt && outranksGenerate(visit, row.status, row.serverUpdatedAt) && submission) {
-                    submission.superseded = true;
-                }
-            };
             const submissionAtCacheRead = visit.submission;
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
-            if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
-                recordVersion(cached, submissionAtCacheRead);
+            // An old row can be fetched before an update and cached after it, so its version has to match too.
+            const isCacheCurrent =
+                cached !== null &&
+                cached.fetchedAt >= status.updatedAt &&
+                (!cached.serverUpdatedAt || toMicros(cached.serverUpdatedAt) >= toMicros(status.updatedAt));
+            if (isCacheCurrent && cached.status === 'ready' && cached.score) {
+                if (cached.serverUpdatedAt) {
+                    recordVersion(cached.status, cached.serverUpdatedAt, submissionAtCacheRead);
+                }
                 set({
                     kind: 'ready',
                     score: cached.score,
@@ -168,8 +187,10 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
             const submissionAtFullRead = visit.submission;
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
+            // The score row can be later than the status read before it, so its own version counts too.
+            const fullUpdatedAt = full?.serverUpdatedAt ?? status.updatedAt;
             if (full) {
-                recordVersion(full, submissionAtFullRead);
+                recordVersion(full.status, fullUpdatedAt, submissionAtFullRead);
             }
             if (full?.status === 'ready' && full.score) {
                 set({
@@ -180,7 +201,11 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                     engineVersion: full.engineVersion,
                 });
             } else {
-                set({ kind: 'failed', code: 'internal' });
+                set(
+                    full
+                        ? stateWithoutScore({ ...full, updatedAt: fullUpdatedAt })
+                        : { kind: 'failed', code: 'internal' },
+                );
             }
         },
         [setState],
@@ -255,6 +280,9 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         (msg: ScoreAnalysisBroadcast) => {
             const visit = visitRef.current;
             if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
+                return;
+            }
+            if (toMicros(msg.updated_at) < (visit.latestRowAt ?? 0)) {
                 return;
             }
             if (outranksGenerate(visit, msg.status, msg.updated_at) && visit.submission) {
