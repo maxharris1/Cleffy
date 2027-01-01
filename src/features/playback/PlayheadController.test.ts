@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlayheadController, playheadRect } from '@/features/playback/PlayheadController';
 import { measureIndexAtPagePoint } from '@/features/playback/scoreTime';
-import { clampScroll, computeDocumentLayout, reanchorView } from '@/features/viewer/geometry';
+import { clampScroll, computeDocumentLayout, fitPageWidthScale, reanchorView } from '@/features/viewer/geometry';
 import type { DocumentLayout, ObscuredEdges } from '@/features/viewer/geometry';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { useViewerStore } from '@/state/store';
@@ -283,8 +283,47 @@ describe('PlayheadController following', () => {
         const setLayout = (next: DocumentLayout) => {
             layout = next;
         };
+        const setObscured = (next: ObscuredEdges) => {
+            obscured = next;
+        };
+        const resizeLikePdfViewport = (next: { width: number; height: number }, edges = obscured, nextTick = tick) => {
+            const { view } = store();
+            const scale =
+                (view.scale * fitPageWidthScale(layout, next.width)) / fitPageWidthScale(layout, viewport.width);
+            const reframed = clampScroll(
+                {
+                    scale,
+                    scrollX: ((view.scrollX + viewport.width / 2) / view.scale) * scale - next.width / 2,
+                    scrollY: ((view.scrollY + viewport.height / 2) / view.scale) * scale - next.height / 2,
+                },
+                layout,
+                next.width,
+                next.height,
+                edges,
+            );
+            store().setView(reframed);
+            viewport = next;
+            obscured = edges;
+            const writes = watchScroll();
+            zoom(scale, nextTick);
+            return { reframed, writes };
+        };
         settle();
-        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step, seek, zoom, setLayout };
+        return {
+            controller,
+            lineEl,
+            highlightEl,
+            advance,
+            settle,
+            onScreen,
+            lineShows,
+            step,
+            seek,
+            zoom,
+            setLayout,
+            setObscured,
+            resizeLikePdfViewport,
+        };
     };
 
     afterEach(() => {
@@ -527,6 +566,182 @@ describe('PlayheadController following', () => {
             player.advance(400);
             expect(store().view.scrollY).toBe(0);
             expect(player.lineShows()).toBe(false);
+            player.controller.destroy();
+        });
+    });
+
+    describe('a viewport resized while playing', () => {
+        const PORTRAIT = { width: 390, height: 844 };
+        const LANDSCAPE = { width: 844, height: 390 };
+        const PORTRAIT_EDGES = { top: 60, bottom: 93 };
+        const LANDSCAPE_EDGES = { top: 48, bottom: 49 };
+        const NO_EDGES = { top: 0, bottom: 0 };
+        const START = tickOf(1);
+        const rotation = { from: PORTRAIT, to: LANDSCAPE, edges: PORTRAIT_EDGES, nextEdges: LANDSCAPE_EDGES };
+
+        const playing = ({ from = PORTRAIT, edges = PORTRAIT_EDGES, zoom = 1, held = false } = {}) => {
+            store().setPlaybackStatus('paused');
+            const scale = fitPageWidthScale(LAYOUT, from.width) * zoom;
+            const player = open({ measure: 1, viewport: from, obscured: edges, scale, held });
+            player.zoom(scale);
+            const { top } = player.onScreen(player.lineEl);
+            store().setView({ ...store().view, scrollY: store().view.scrollY + top - edges.top - 20 });
+            store().setPlaybackStatus('playing');
+            player.advance(0);
+            return player;
+        };
+
+        describe.each([false, true])('reduced motion %s', (reduce) => {
+            describe.each([
+                { name: 'rotating a phone', ...rotation },
+                {
+                    name: 'shrinking a window',
+                    from: DESKTOP,
+                    to: { width: 980, height: 440 },
+                    edges: NO_EDGES,
+                    nextEdges: NO_EDGES,
+                },
+                {
+                    name: 'shrinking only the height',
+                    from: DESKTOP,
+                    to: { width: 1280, height: 440 },
+                    edges: NO_EDGES,
+                    nextEdges: NO_EDGES,
+                },
+            ])('$name', ({ from, to, edges, nextEdges }) => {
+                it.each([
+                    { tick: 'advancing', by: 12 },
+                    { tick: 'held', by: 0 },
+                ])('shows the line on the next draw and after returning, tick $tick', ({ by }) => {
+                    vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                    const player = playing({ from, edges });
+                    expect(player.lineShows()).toBe(true);
+
+                    const { reframed } = player.resizeLikePdfViewport(to, nextEdges, START + by);
+                    expect(player.lineShows(reframed)).toBe(false);
+                    expect(player.lineShows(), JSON.stringify(player.onScreen(player.lineEl))).toBe(true);
+                    expect(store().view.scale).toBe(reframed.scale);
+                    expect(store().currentMeasureIndex).toBe(1);
+                    player.advance(400, START + by * 20);
+                    expect(player.lineShows()).toBe(true);
+
+                    const back = player.resizeLikePdfViewport(from, edges, START + by * 21);
+                    expect(player.lineShows()).toBe(true);
+                    expect(store().view.scale).toBe(back.reframed.scale);
+                    player.advance(400, START + by * 40);
+                    expect(player.lineShows()).toBe(true);
+                    expect(store().currentMeasureIndex).toBe(1);
+                    const { x } = player.onScreen(player.lineEl);
+                    const measure = player.onScreen(player.highlightEl);
+                    expect(x).toBeGreaterThanOrEqual(measure.x - 1);
+                    expect(x).toBeLessThan(measure.x + Number.parseFloat(player.highlightEl.style.width));
+                    player.controller.destroy();
+                });
+            });
+
+            it.each([0, 12])('fills the band with a system taller than it, tick +%i', (by) => {
+                vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                const player = playing({ zoom: 1.8 });
+                const { reframed } = player.resizeLikePdfViewport(LANDSCAPE, LANDSCAPE_EDGES, START + by);
+                expect(player.onScreen(player.lineEl, reframed).bottom).toBeLessThan(LANDSCAPE_EDGES.top);
+                const { x, top, bottom } = player.onScreen(player.lineEl);
+                expect(top).toBeCloseTo(LANDSCAPE_EDGES.top, 5);
+                expect(bottom).toBeGreaterThan(LANDSCAPE.height - LANDSCAPE_EDGES.bottom);
+                expect(x).toBeGreaterThanOrEqual(0);
+                expect(x).toBeLessThan(LANDSCAPE.width);
+                expect(store().view.scale).toBe(reframed.scale);
+
+                const { reframed: again, writes } = player.resizeLikePdfViewport({ ...LANDSCAPE, height: 380 });
+                expect(store().view).toEqual(again);
+                player.advance(400);
+                expect(writes).not.toHaveBeenCalled();
+                player.controller.destroy();
+            });
+        });
+
+        it('clears a toolbar that reports its new edge after the resize', () => {
+            const player = playing();
+            player.resizeLikePdfViewport(LANDSCAPE, NO_EDGES);
+            expect(player.lineShows()).toBe(true);
+            player.setObscured({ top: 120, bottom: 0 });
+            expect(player.lineShows()).toBe(false);
+            player.advance(16);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it('drops a glide aimed for the old viewport', () => {
+            const player = playing({ from: DESKTOP, edges: NO_EDGES, zoom: 0.5 });
+            const before = store().view.scrollY;
+            player.step(2);
+            player.advance(100);
+            expect(store().view.scrollY).not.toBe(before);
+            const { reframed, writes } = player.resizeLikePdfViewport({ width: 1180, height: 760 });
+            expect(player.lineShows(reframed)).toBe(true);
+            player.advance(100);
+            player.advance(400);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it('keeps tracking the line sideways after a recovery', () => {
+            const player = playing({ zoom: 2.2 });
+            player.resizeLikePdfViewport(LANDSCAPE, LANDSCAPE_EDGES);
+            const { scrollX, scrollY } = store().view;
+            const end = tickOf(2) - 1;
+            for (let tick = START; tick < end; tick += 40) {
+                player.advance(16, tick);
+                const { x } = player.onScreen(player.lineEl);
+                expect(x).toBeGreaterThanOrEqual(0);
+                expect(x).toBeLessThanOrEqual(LANDSCAPE.width);
+            }
+            expect(store().view.scrollX).toBeGreaterThan(scrollX);
+            expect(store().view.scrollY).toBe(scrollY);
+            player.controller.destroy();
+        });
+
+        it.each(['off', 'suspended', 'held', 'panned'] as const)('leaves the view alone while %s', (mode) => {
+            const player = playing({ held: mode === 'held' });
+            if (mode === 'panned') {
+                player.controller.notifyUserGesture();
+                expect(store().followMode).toBe('suspended');
+            } else if (mode !== 'held') {
+                store().setFollowMode(mode);
+            }
+            const { reframed, writes } = player.resizeLikePdfViewport(LANDSCAPE, LANDSCAPE_EDGES, START + 12);
+            player.advance(400, START + 24);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
+            expect(store().view).toEqual(reframed);
+            player.controller.destroy();
+        });
+
+        it.each([false, true])('leaves a paused view alone until Play, panned first: %s', (panned) => {
+            const player = playing();
+            store().setPlaybackStatus('paused');
+            player.settle();
+            if (panned) {
+                player.controller.notifyUserGesture();
+                expect(store().followMode).toBe('on');
+            }
+            const { writes } = player.resizeLikePdfViewport(LANDSCAPE, LANDSCAPE_EDGES);
+            player.advance(400);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
+            store().setPlaybackStatus('playing');
+            player.advance(0);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it('leaves the view alone when a notice covers the line without a resize', () => {
+            const player = playing();
+            const writes = watchScroll();
+            player.setObscured({ top: 300, bottom: 93 });
+            player.advance(16, START + 12);
+            player.advance(400, START + 24);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
             player.controller.destroy();
         });
     });

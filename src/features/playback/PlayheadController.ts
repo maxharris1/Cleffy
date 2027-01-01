@@ -117,6 +117,9 @@ export class PlayheadController {
     private lastRenderScale = -1;
     private lastScore: ScoreData | null = null;
     private lastLayout: DocumentLayout | null = null;
+    private lastViewport = { width: 0, height: 0 };
+    private lastObscured = NO_OBSCURED;
+    private awaitingResizedEdges = false;
     private forceFollow = false;
     private checkStartFollow = false;
     private userFramed = false;
@@ -222,6 +225,12 @@ export class PlayheadController {
         const tick = engine ? engine.getPositionTicks() : 0;
         const renderScale = this.deps.getRenderScale();
         const layoutNow = this.deps.getLayout();
+        const viewport = this.deps.getViewportSize();
+        const obscured = this.deps.getObscured?.() ?? NO_OBSCURED;
+        const viewportResized =
+            viewport.width !== this.lastViewport.width || viewport.height !== this.lastViewport.height;
+        const edgesMoved = obscured.top !== this.lastObscured.top || obscured.bottom !== this.lastObscured.bottom;
+        const bandResized = viewportResized || (this.awaitingResizedEdges && edgesMoved);
         const tickMoved = tick !== this.lastTick;
         // Page geometry is part of the frame's identity: a paused transport
         // holds one tick forever, so without this the overlays would stay
@@ -231,6 +240,7 @@ export class PlayheadController {
             renderScale === this.lastRenderScale &&
             score === this.lastScore &&
             layoutNow === this.lastLayout &&
+            !bandResized &&
             !this.forceFollow &&
             !this.checkStartFollow
         ) {
@@ -245,6 +255,8 @@ export class PlayheadController {
         this.lastRenderScale = renderScale;
         this.lastScore = score;
         this.lastLayout = layoutNow;
+        this.lastViewport = viewport;
+        this.lastObscured = obscured;
 
         const rect = playheadRect(score, tick);
         const measureIndex = rect ? rect.measureIndex : measureIndexAtTick(score.measures, tick);
@@ -253,6 +265,12 @@ export class PlayheadController {
         if (followSystem) {
             useViewerStore.getState().setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             this.lastMeasureIndex = measureIndex;
+            this.awaitingResizedEdges = false;
+        }
+        const active = isActivePlayback(useViewerStore.getState().playbackStatus);
+        if (viewportResized && active) {
+            this.awaitingResizedEdges = true;
+            this.anim = null;
         }
         if (rect && useViewerStore.getState().followMode === 'on') {
             if (followSystem) {
@@ -260,7 +278,7 @@ export class PlayheadController {
             } else {
                 if (checkStart) {
                     this.followTo(rect, 'start', renderScale);
-                } else if (!this.userFramed && pagesResized(previousLayout, layoutNow)) {
+                } else if (!this.userFramed && (pagesResized(previousLayout, layoutNow) || (bandResized && active))) {
                     this.followTo(rect, 'resize', renderScale);
                 }
                 if (tickMoved) {
@@ -332,10 +350,16 @@ export class PlayheadController {
         const anchorY = (bandTop + bandHeight * FOLLOW_ANCHOR_Y) / height;
         const fitsBand = line.bottom - line.top <= bandHeight + FLOAT_NOISE_PX;
         const minScrollYToFit = fitsBand ? line.bottom + view.scrollY - bandBottom : -Infinity;
+        const fillsBand = reason === 'resize' && !fitsBand;
         const targetAt = (x: number) => {
             const anchored = scrollForPagePoint(view, pageLayout, x, rect.y0, width, height, FOLLOW_ANCHOR_X, anchorY);
             return clampScroll(
-                { ...anchored, scrollY: Math.max(anchored.scrollY, minScrollYToFit) },
+                {
+                    ...anchored,
+                    scrollY: fillsBand
+                        ? line.top + view.scrollY - bandTop
+                        : Math.max(anchored.scrollY, minScrollYToFit),
+                },
                 layout,
                 width,
                 height,
@@ -345,6 +369,9 @@ export class PlayheadController {
 
         const showsLineY = (at: ViewState): boolean => {
             const { top, bottom } = lineOnScreen(at, pageLayout, rect);
+            if (fillsBand) {
+                return top <= bandTop + FLOAT_NOISE_PX && bottom >= bandBottom - FLOAT_NOISE_PX;
+            }
             return top >= bandTop - FLOAT_NOISE_PX && bottom <= bandBottom + FLOAT_NOISE_PX;
         };
         const showsLine = (at: ViewState): boolean => showsLineY(at) && inViewX(lineOnScreen(at, pageLayout, rect).x);
