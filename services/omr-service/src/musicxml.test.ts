@@ -1017,6 +1017,129 @@ describe('tempo', () => {
         expect(score.tempos).toEqual([]);
     });
 
+    describe('marks that share a beat', () => {
+        type Rate = [tick: number, bpm: number, src: 'sound' | 'metronome' | 'word' | 'ramp'];
+        const directed = (bpm: number): string => `<direction><sound tempo="${bpm}"/></direction>`;
+        const standalone = (bpm: number): string => `<sound tempo="${bpm}"/>`;
+        const metronome = (perMinute: number, dot = ''): string =>
+            `<direction><direction-type><metronome><beat-unit>quarter</beat-unit>${dot}<per-minute>${perMinute}</per-minute></metronome></direction-type></direction>`;
+        const dottedQuarterAt64 = metronome(64, '<beat-unit-dot/>');
+        const quarter = note('C', 4, 4);
+        const back = (duration: number): string => `<backup><duration>${duration}</duration></backup>`;
+        const onBeatTwo = (opening: string, second: string): string =>
+            `${opening}${quarter}${second}${quarter}${quarter}${quarter}`;
+
+        it.each<[string, string, Rate[]]>([
+            [
+                'a directed pair that cancels out',
+                onBeatTwo(directed(82), directed(131) + directed(82)),
+                [[0, 82, 'sound']],
+            ],
+            ['a dotted quarter, then a directed sound', dottedQuarterAt64 + directed(109), [[0, 109, 'sound']]],
+            ['a dotted quarter, then a standalone sound', dottedQuarterAt64 + standalone(109), [[0, 109, 'sound']]],
+            ['a directed sound, then a dotted quarter', directed(109) + dottedQuarterAt64, [[0, 96, 'metronome']]],
+            ['a standalone sound, then a dotted quarter', standalone(109) + dottedQuarterAt64, [[0, 96, 'metronome']]],
+            [
+                'a sound, then a metronome mark at the same rate',
+                directed(96) + dottedQuarterAt64,
+                [[0, 96, 'metronome']],
+            ],
+            ['a metronome mark, then a sound at the same rate', dottedQuarterAt64 + standalone(96), [[0, 96, 'sound']]],
+            [
+                'a sound reached by a backup, after a metronome mark',
+                `${directed(82)}${quarter}${dottedQuarterAt64}${quarter}${quarter}${back(8)}${standalone(109)}${quarter}`,
+                [
+                    [0, 82, 'sound'],
+                    [480, 109, 'sound'],
+                ],
+            ],
+            [
+                'a metronome mark reached by a backup, after a sound',
+                `${directed(82)}${quarter}${standalone(109)}${quarter}${quarter}${back(8)}${dottedQuarterAt64}${quarter}`,
+                [
+                    [0, 82, 'sound'],
+                    [480, 96, 'metronome'],
+                ],
+            ],
+            [
+                'a sound reached by a backup that restores the rate before it',
+                `${metronome(82)}${quarter}${dottedQuarterAt64}${quarter}${quarter}${back(8)}${standalone(82)}${quarter}`,
+                [[0, 82, 'metronome']],
+            ],
+            [
+                'a metronome mark reached by a backup that restores the rate before it',
+                `${standalone(96)}${quarter}${directed(131)}${quarter}${quarter}${back(8)}${dottedQuarterAt64}${quarter}`,
+                [[0, 96, 'sound']],
+            ],
+            [
+                'three marks, the last a new rate',
+                onBeatTwo(directed(82), directed(131) + standalone(82) + dottedQuarterAt64),
+                [
+                    [0, 82, 'sound'],
+                    [480, 96, 'metronome'],
+                ],
+            ],
+            [
+                'three marks, the last restoring the rate before them',
+                onBeatTwo(directed(82), directed(131) + dottedQuarterAt64 + standalone(82)),
+                [[0, 82, 'sound']],
+            ],
+            [
+                'an "a tempo" that prints its own number',
+                onBeatTwo(
+                    directed(82),
+                    '<direction><direction-type><words>a tempo</words></direction-type><sound tempo="120"/></direction>',
+                ),
+                [
+                    [0, 82, 'sound'],
+                    [480, 120, 'sound'],
+                ],
+            ],
+        ])('plays the last of %s', (_name, content, expected) => {
+            const score = parseMusicXmlString(wrap(`<measure>${ATTRS_44}${content}</measure>`));
+            expect(score.tempos).toEqual(expected.map(([tick, bpm, src]) => ({ tick, bpm, src })));
+            expect(score.defaultBpm).toBe(expected[0]?.[1]);
+        });
+
+        const bend = words('rit.') + words('a tempo');
+        it.each<[string, string, Rate[]]>([
+            ['a word', words('Allegro') + bend, [[0, 132, 'word']]],
+            ['a sound', directed(120) + bend, [[0, 120, 'sound']]],
+            ['a metronome mark', dottedQuarterAt64 + bend, [[0, 96, 'metronome']]],
+            ['a sound sped up and restored', directed(120) + words('accel.') + words('a tempo'), [[0, 120, 'sound']]],
+            [
+                'a sound bent twice before it is restored',
+                directed(120) + words('rit.') + words('accel.') + words('a tempo'),
+                [[0, 120, 'sound']],
+            ],
+            [
+                'a later metronome mark',
+                onBeatTwo(directed(82), dottedQuarterAt64 + bend),
+                [
+                    [0, 82, 'sound'],
+                    [480, 96, 'metronome'],
+                ],
+            ],
+            [
+                'a sound restored by a backup',
+                `${directed(120)}${words('rit.')}${quarter}${back(4)}${words('a tempo')}${quarter}`,
+                [[0, 120, 'sound']],
+            ],
+        ])('keeps the source of %s when "a tempo" shares the beat of the bend it ends', (_name, content, expected) => {
+            const score = parseMusicXmlString(wrap(`<measure>${ATTRS_44}${content}</measure>`));
+            expect(score.tempos).toEqual(expected.map(([tick, bpm, src]) => ({ tick, bpm, src })));
+        });
+
+        it('still marks the restored rate as a ramp when the bend was heard', () => {
+            const score = parseMusicXmlString(
+                wrap(bar(ATTRS_44 + words('Allegro') + words('rit.')) + bar(bend) + bar()),
+            );
+            expect(score.tempos?.[0]).toEqual({ tick: 0, bpm: 132, src: 'word' });
+            expect(score.tempos?.slice(1, -1).every((tempo) => tempo.bpm < 132 && tempo.src === 'ramp')).toBe(true);
+            expect(score.tempos?.at(-1)).toEqual({ tick: 1920, bpm: 132, src: 'ramp' });
+        });
+    });
+
     describe('facts for the page-range join', () => {
         const factsOf = (...leads: string[]) =>
             parseMusicXmlString(wrap(leads.map((lead, i) => bar(i === 0 ? ATTRS_44 + lead : lead)).join('')))
