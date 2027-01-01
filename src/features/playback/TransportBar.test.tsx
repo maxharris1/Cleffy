@@ -29,6 +29,8 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => ({
 
 const PICKUP_REASON = 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
+const SIX_BARS = [2080, 2080, 2080, 1920, 1920, 1920].map((dTicks) => ({ dTicks }));
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 
 const makeMeasuresScore = (
@@ -1221,6 +1223,96 @@ describe('shared playback helpers', () => {
         expect(reviewBeforePlayReason(reversed)).toMatch(expected);
     });
 
+    it.each<[string, Parameters<typeof makeMeasuresScore>[0], Partial<ScoreData>, string | null]>([
+        ['three excesses of 160', SIX_BARS, {}, CUMULATIVE_BARS_REASON],
+        ['479 extra ticks', [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2079 }, { dTicks: 1920 }], {}, null],
+        [
+            '480 extra ticks',
+            [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 1920 }],
+            {},
+            CUMULATIVE_BARS_REASON,
+        ],
+        ['two excesses of 200', [{ dTicks: 2120 }, { dTicks: 2120 }, { dTicks: 1920 }, { dTicks: 1920 }], {}, null],
+        [
+            'a normal bar between long bars',
+            [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 1920 }, { dTicks: 2080 }, { dTicks: 1920 }],
+            {},
+            null,
+        ],
+        [
+            'a short bar between long bars',
+            [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 1900 }, { dTicks: 2080 }, { dTicks: 1920 }],
+            {},
+            null,
+        ],
+        [
+            'a run that needs the final bar',
+            [{ dTicks: 1920 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2080 }],
+            {},
+            null,
+        ],
+        [
+            'a pickup before the run',
+            [{ n: 0, dTicks: 480 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 1920 }],
+            {},
+            CUMULATIVE_BARS_REASON,
+        ],
+        [
+            'a run across a change from 4/4 to 3/4',
+            [{ dTicks: 2080 }, { dTicks: 1600 }, { dTicks: 1600 }, { dTicks: 1440 }],
+            {
+                timeSignatures: [
+                    { tick: 0, num: 4, den: 4 },
+                    { tick: 2080, num: 3, den: 4 },
+                ],
+            },
+            CUMULATIVE_BARS_REASON,
+        ],
+        [
+            'default 4/4 before a delayed first signature',
+            [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 1440 }],
+            { timeSignatures: [{ tick: 6240, num: 3, den: 4 }] },
+            CUMULATIVE_BARS_REASON,
+        ],
+        [
+            'performed order across a repeat seam',
+            [
+                { n: 1, srcIndex: 0, dTicks: 2080 },
+                { n: 2, srcIndex: 1, dTicks: 2080 },
+                { n: 1, srcIndex: 0, dTicks: 2080 },
+                { n: 2, srcIndex: 1, dTicks: 1920 },
+            ],
+            {},
+            CUMULATIVE_BARS_REASON,
+        ],
+        ['no measure_overfull warning', SIX_BARS, { warnings: [] }, null],
+        [
+            'a single long bar after the run',
+            [{ dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2080 }, { dTicks: 2400 }, { dTicks: 1920 }],
+            {},
+            LONG_BAR_REASON,
+        ],
+    ])(
+        'reviews consecutive overlong nonfinal bars that add a quarter note: %s',
+        (_label, bars, overrides, expected) => {
+            const score = makeMeasuresScore(bars, { warnings: ['measure_overfull'], ...overrides });
+            expect(reviewBeforePlayReason(score)).toBe(expected);
+        },
+    );
+
+    it.each([
+        ['repeats_ignored', /first and second endings/i],
+        ['meter_suspect', /don't match their time signature/i],
+        ['check_pickup', PICKUP_REASON],
+        ['measure_geometry_mismatch', CUMULATIVE_BARS_REASON],
+    ])('preserves warning priority for consecutive long bars with %s', (code, expected) => {
+        const score = makeMeasuresScore(SIX_BARS, { warnings: ['measure_overfull', code] });
+        const reversed = makeMeasuresScore(SIX_BARS, { warnings: [code, 'measure_overfull'] });
+
+        expect(reviewBeforePlayReason(score)).toMatch(expected);
+        expect(reviewBeforePlayReason(reversed)).toMatch(expected);
+    });
+
     it('never mutates ScoreData when evaluating review reasons', () => {
         const frozen = deepFreeze(
             makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
@@ -1286,6 +1378,57 @@ describe('shared playback helpers', () => {
         });
         rerender(<TransportBar {...props} state={ready(nextAnalysis)} />);
         expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('blocks Play for consecutive long bars, supports keyboard Preview anyway, resets on new analysis, and avoids per-render rescans', async () => {
+        const score = makeMeasuresScore(SIX_BARS, { warnings: ['measure_overfull'] });
+        const reads = score.measures.map(() => 0);
+        score.measures.forEach((measure, i) => {
+            const { dTicks } = measure;
+            Object.defineProperty(measure, 'dTicks', {
+                enumerable: true,
+                get: () => {
+                    reads[i]! += 1;
+                    return dTicks;
+                },
+            });
+        });
+        const ready = (next: ScoreData): TransportBarProps['state'] => ({
+            kind: 'ready',
+            score: next,
+            bpmDefault: 96,
+            bpmOverride: null,
+            engineVersion: CURRENT_ENGINE,
+        });
+
+        const { engine, props, rerender } = renderBar({ state: ready(score) });
+        expect(screen.getByText(CUMULATIVE_BARS_REASON)).toBeInTheDocument();
+        expect(reads).toEqual([1, 1, 1, 1, 1, 0]);
+        setStore(() => {
+            useViewerStore.getState().setCurrentMeasureIndex(1);
+            useViewerStore.getState().setBpm(104);
+        });
+        expect(reads).toEqual([1, 1, 1, 1, 1, 0]);
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+        await userEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        screen.getByRole('button', { name: 'Preview anyway' }).focus();
+        await userEvent.keyboard('{Enter}');
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        rerender(
+            <TransportBar {...props} state={ready(makeMeasuresScore(SIX_BARS, { warnings: ['measure_overfull'] }))} />,
+        );
+        expect(screen.getByText(CUMULATIVE_BARS_REASON)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
 

@@ -14,6 +14,7 @@ import type { ScoreData } from '@/types/scoreData';
 
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
 
 const makeLongBarScore = (overrides: Partial<ScoreData> = {}): ScoreData => ({
     ...tinyScore,
@@ -26,6 +27,21 @@ const makeLongBarScore = (overrides: Partial<ScoreData> = {}): ScoreData => ({
     totalTicks: 6240,
     warnings: ['measure_overfull'],
     ...overrides,
+});
+
+const makeCumulativeBarsScore = (): ScoreData => ({
+    ...tinyScore,
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    measures: [
+        { n: 1, tick: 0, dTicks: 2080, page: 0, sys: 0, x0: 0.1, x1: 0.2 },
+        { n: 2, tick: 2080, dTicks: 2080, page: 0, sys: 0, x0: 0.2, x1: 0.3 },
+        { n: 3, tick: 4160, dTicks: 2080, page: 0, sys: 0, x0: 0.3, x1: 0.4 },
+        { n: 4, tick: 6240, dTicks: 1920, page: 0, sys: 0, x0: 0.4, x1: 0.5 },
+        { n: 5, tick: 8160, dTicks: 1920, page: 0, sys: 0, x0: 0.5, x1: 0.6 },
+        { n: 6, tick: 10080, dTicks: 1920, page: 0, sys: 0, x0: 0.6, x1: 0.7 },
+    ],
+    totalTicks: 12000,
+    warnings: ['measure_overfull'],
 });
 
 const makeEngine = (positionTicks = 0) =>
@@ -425,82 +441,116 @@ describe('StudioBar review-before-play gate', () => {
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
 
-    it('shares long-bar review consent from Studio back to Practice and resets on a new analysis', async () => {
-        const engine = makeEngine();
-        const firstScore = makeLongBarScore();
-        const secondScore = makeLongBarScore();
+    it('blocks Play for consecutive long bars, supports keyboard Preview anyway, and resets on a new analysis', async () => {
+        const { engine, props, rerender } = renderStudioBar({ score: makeCumulativeBarsScore() });
 
-        const Harness = () => {
-            const [score, setScore] = useState(firstScore);
-            const [studioOpen, setStudioOpen] = useState(false);
-            const [approvedScore, setApprovedScore] = useState<ScoreData | null>(null);
-            const reviewApproved = approvedScore === score;
+        expect(screen.getByText(CUMULATIVE_BARS_REASON)).toBeInTheDocument();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+        await userEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
 
-            return (
-                <div>
-                    <button type="button" onClick={() => setScore(secondScore)}>
-                        Replace analysis
-                    </button>
-                    {studioOpen ? (
-                        <>
-                            <button type="button" onClick={() => setStudioOpen(false)}>
-                                Back to score
-                            </button>
-                            <StudioBar
-                                score={score}
-                                tick={0}
-                                getEngine={() => engine}
-                                reviewApproved={reviewApproved}
-                                onApproveReview={() => setApprovedScore(score)}
-                            />
-                        </>
-                    ) : (
-                        <TransportBar
-                            state={{
-                                kind: 'ready',
-                                score,
-                                bpmDefault: 96,
-                                bpmOverride: null,
-                                engineVersion: CURRENT_ENGINE,
-                            }}
-                            role="owner"
-                            onGenerate={vi.fn()}
-                            getEngine={() => engine}
-                            pageCount={1}
-                            warning={null}
-                            onDismissWarning={vi.fn()}
-                            reviewApproved={reviewApproved}
-                            onApproveReview={() => setApprovedScore(score)}
-                            onOpenStudio={() => setStudioOpen(true)}
-                        />
-                    )}
-                </div>
-            );
-        };
-
-        render(<Harness />);
-
-        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
-
-        await userEvent.click(screen.getByRole('button', { name: 'Studio' }));
-        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
-
-        await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
-        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
-
-        await userEvent.click(screen.getByRole('button', { name: 'Back to score' }));
+        screen.getByRole('button', { name: 'Preview anyway' }).focus();
+        await userEvent.keyboard(' ');
         expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
-        const practicePlay = screen.getByRole('button', { name: 'Play' });
-        expect(practicePlay).toBeEnabled();
-        await userEvent.click(practicePlay);
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
         expect(engine.play).toHaveBeenCalledTimes(1);
 
-        await userEvent.click(screen.getByRole('button', { name: 'Replace analysis' }));
-        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        rerender(<StudioBar {...props} score={makeCumulativeBarsScore()} />);
+        expect(screen.getByText(CUMULATIVE_BARS_REASON)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
+
+    it.each([
+        ['long-bar', makeLongBarScore, LONG_BAR_REASON],
+        ['consecutive-bar', makeCumulativeBarsScore, CUMULATIVE_BARS_REASON],
+    ])(
+        'shares %s review consent between Studio and Practice and resets on a new analysis',
+        async (_label, makeScore, reason) => {
+            const engine = makeEngine();
+            const firstScore = makeScore();
+            const secondScore = makeScore();
+
+            const Harness = () => {
+                const [score, setScore] = useState(firstScore);
+                const [studioOpen, setStudioOpen] = useState(false);
+                const [approvedScore, setApprovedScore] = useState<ScoreData | null>(null);
+                const reviewApproved = approvedScore === score;
+
+                return (
+                    <div>
+                        <button type="button" onClick={() => setScore(secondScore)}>
+                            Replace analysis
+                        </button>
+                        {studioOpen ? (
+                            <>
+                                <button type="button" onClick={() => setStudioOpen(false)}>
+                                    Back to score
+                                </button>
+                                <StudioBar
+                                    score={score}
+                                    tick={0}
+                                    getEngine={() => engine}
+                                    reviewApproved={reviewApproved}
+                                    onApproveReview={() => setApprovedScore(score)}
+                                />
+                            </>
+                        ) : (
+                            <TransportBar
+                                state={{
+                                    kind: 'ready',
+                                    score,
+                                    bpmDefault: 96,
+                                    bpmOverride: null,
+                                    engineVersion: CURRENT_ENGINE,
+                                }}
+                                role="owner"
+                                onGenerate={vi.fn()}
+                                getEngine={() => engine}
+                                pageCount={1}
+                                warning={null}
+                                onDismissWarning={vi.fn()}
+                                reviewApproved={reviewApproved}
+                                onApproveReview={() => setApprovedScore(score)}
+                                onOpenStudio={() => setStudioOpen(true)}
+                            />
+                        )}
+                    </div>
+                );
+            };
+
+            render(<Harness />);
+
+            expect(screen.getByText(reason)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Studio' }));
+            expect(screen.getByText(reason)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+            expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Back to score' }));
+            expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+            const practicePlay = screen.getByRole('button', { name: 'Play' });
+            expect(practicePlay).toBeEnabled();
+            await userEvent.click(practicePlay);
+            expect(engine.play).toHaveBeenCalledTimes(1);
+
+            await userEvent.click(screen.getByRole('button', { name: 'Replace analysis' }));
+            expect(screen.getByText(reason)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Preview anyway' }));
+            await userEvent.click(screen.getByRole('button', { name: 'Studio' }));
+            expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+            expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+        },
+    );
 
     it('memoizes long-bar review evaluation across per-frame tick updates and recomputes on a new score', () => {
         const makeTrackedScore = () => {
