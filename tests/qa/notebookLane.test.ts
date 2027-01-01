@@ -4,11 +4,11 @@ import { join, resolve } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 
+import { getClosedPort } from './closedPort';
 import {
     describeNotebookLane,
     DOCUMENT,
     fenced,
-    getClosedPort,
     ID,
     NOTEBOOK_BOOT,
     NOTEBOOK_DOC,

@@ -17,13 +17,14 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 
 import { PDFDocument } from 'pdf-lib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import { getClosedPort } from './closedPort';
 
 export const ROOT = process.cwd();
 const PHYSICAL_ROOT = realpathSync(ROOT);
@@ -107,14 +108,6 @@ function listen(server: Server): Promise<number> {
 
 function closeServer(server: Server): Promise<void> {
     return new Promise((resolve) => server.close(() => resolve()));
-}
-
-export async function getClosedPort(): Promise<number> {
-    const probe = createNetServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    return port;
 }
 
 export function runCommand(
