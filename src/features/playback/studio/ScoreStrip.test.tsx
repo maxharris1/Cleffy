@@ -84,13 +84,13 @@ const fakePdf = (realHeights: Record<number, number> = {}) => {
 
 const at = (tick: number, score: ScoreData = tinyScore) => ({ score, snapshot: studioSnapshotAt(score, tick, 960) });
 
-const mount = async (pdf: PdfContextValue, props: ScoreStripProps) => {
+const mount = async (pdf: PdfContextValue, props: ScoreStripProps, { reactStrictMode = false } = {}) => {
     const strip = (next: ScoreStripProps, value = pdf) => (
         <PdfContext.Provider value={value}>
             <ScoreStrip {...next} />
         </PdfContext.Provider>
     );
-    const view = render(strip(props));
+    const view = render(strip(props), { reactStrictMode });
     await act(async () => undefined);
     const find = (selector: string) => view.container.querySelector<HTMLElement>(selector);
     return {
@@ -360,26 +360,90 @@ describe('ScoreStrip', () => {
         expect(view.getByRole('alert')).toHaveTextContent("couldn't render");
     });
 
-    it.each([
-        ['forward', at(6240), at(8160), 1, 2],
-        ['back through a repeat', at(12480, repeatsToPage1), at(13920, repeatsToPage1), 2, 1],
-        ['past a skipped page', at(6240, skipsPage2), at(8160, skipsPage2), 1, 3],
-        ['around a loop', { ...at(8160), loopRange: { a: 3, b: 5 } }, { ...at(4320), loopRange: { a: 3, b: 5 } }, 2, 1],
-    ])('shows the prepared page at the first paint of a turn %s', async (_name, before, after, from, to) => {
-        const { rasters, value } = fakePdf();
-        const view = await mount(value, before);
-        await rasters[0]!.finish();
-        await rasters[1]?.finish();
-        expect(pixelsOn(view.canvas())).toBe(from);
-        expect(view.canvas().dataset.stripPage).toBe(String(from - 1));
-        const oldSheet = view.sheet();
+    describe.each([
+        ['ordinary mode', false],
+        ['StrictMode', true],
+    ])('in %s', (_mode, reactStrictMode) => {
+        const loopRange = { a: 3, b: 5 };
 
-        view.showNow(after);
-        expect(view.canvas()).toBeVisible();
-        expect(pixelsOn(view.canvas())).toBe(to);
-        expect(view.canvas().dataset.stripPage).toBe(String(to - 1));
-        expect(view.sheet()).not.toBe(oldSheet);
-        expect(rasters.map((raster) => raster.pageNumber)).toEqual([from, to]);
+        it.each([
+            ['forward', at(6240), at(8160), 1, 2],
+            ['back through a repeat', at(12480, repeatsToPage1), at(13920, repeatsToPage1), 2, 1],
+            ['past a skipped page', at(6240, skipsPage2), at(8160, skipsPage2), 1, 3],
+            ['around a loop', { ...at(8160), loopRange }, { ...at(4320), loopRange }, 2, 1],
+        ])('shows the prepared page at the first paint of a turn %s', async (_name, before, after, from, to) => {
+            const { rasters, value } = fakePdf();
+            const view = await mount(value, before, { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]?.finish();
+            expect(pixelsOn(view.canvas())).toBe(from);
+            expect(view.canvas().dataset.stripPage).toBe(String(from - 1));
+            const oldSheet = view.sheet();
+            const oldCanvas = view.canvas();
+
+            view.showNow(after);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(to);
+            expect(view.canvas().dataset.stripPage).toBe(String(to - 1));
+            expect(view.sheet()).not.toBe(oldSheet);
+            expect(size(oldCanvas)).toEqual([0, 0]);
+            expect(rasters.map((raster) => raster.pageNumber)).toEqual([from, to]);
+        });
+
+        it('shows each prepared page at the first paint of a turn there and back', async () => {
+            const { rasters, value } = fakePdf();
+            const onPage1 = { ...at(6240), loopRange: { a: 4, b: 5 } };
+            const onPage2 = { ...at(8160), loopRange: { a: 4, b: 5 } };
+            const view = await mount(value, onPage1, { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]!.finish();
+            const replaced = [view.canvas()];
+
+            view.showNow(onPage2);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(2);
+            replaced.push(view.canvas());
+            await act(async () => undefined);
+            await rasters[2]!.finish();
+
+            view.showNow(onPage1);
+            expect(view.canvas()).toBeVisible();
+            expect(size(view.canvas())).toEqual([1200, 1600]);
+            expect(pixelsOn(view.canvas())).toBe(1);
+            expect(replaced.map(size)).toEqual([
+                [0, 0],
+                [0, 0],
+            ]);
+            expect(rasters.map((raster) => raster.pageNumber).slice(0, 3)).toEqual([1, 2, 1]);
+        });
+
+        it.each([
+            ['the strip has no room', () => resize({ width: 0, height: 0 })],
+            [
+                'the document closes',
+                (view: Awaited<ReturnType<typeof mount>>) =>
+                    view.show(at(8160), { doc: null, pageSizes: [], status: 'loading', error: null }),
+            ],
+            ['it unmounts', async (view: Awaited<ReturnType<typeof mount>>) => view.unmount()],
+        ])('frees every canvas after a prepared turn when %s', async (_name, lose) => {
+            const { rasters, value } = fakePdf();
+            const view = await mount(value, at(6240), { reactStrictMode });
+            await rasters[0]!.finish();
+            await rasters[1]!.finish();
+            const firstPage = view.canvas();
+            await view.show(at(8160));
+            const secondPage = view.canvas();
+            expect(size(secondPage)).toEqual([1200, 1600]);
+
+            await lose(view);
+            await act(async () => undefined);
+            expect(view.container.querySelector('canvas')).toBeNull();
+            for (const freed of [firstPage, secondPage, ...rasters.map((raster) => raster.canvas)]) {
+                expect(size(freed)).toEqual([0, 0]);
+            }
+        });
     });
 
     it('finishes a page still being prepared when the turn comes, without starting over', async () => {
@@ -555,6 +619,7 @@ describe('ScoreStrip', () => {
 
         view.showNow(at(tick), opened.value);
         expect(view.canvas()).not.toBeVisible();
+        expect(bitmapOn(view.canvas())).toBeUndefined();
         expect(size(old.rasters[1]!.canvas)).toEqual([0, 0]);
         await act(async () => undefined);
         await opened.rasters[0]!.finish();
