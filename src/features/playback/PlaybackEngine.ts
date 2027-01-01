@@ -236,9 +236,22 @@ export class PlaybackEngine {
         const request = { restore: this.status };
         this.pendingPlay = request;
         if (!this.ctx) {
-            this.ctx = this.createContext();
-            this.buildGraph(this.ctx);
-            this.watchStateChanges(this.ctx);
+            let ctx: AudioContextLike;
+            try {
+                ctx = this.createContext();
+            } catch {
+                if (this.pendingPlay === request) {
+                    this.pendingPlay = null;
+                    this.onWarning?.('audio_context_unavailable');
+                }
+                return;
+            }
+            if (this.pendingPlay !== request) {
+                return;
+            }
+            this.ctx = ctx;
+            this.buildGraph(ctx);
+            this.watchStateChanges(ctx);
         }
         const ctx = this.ctx;
         await ctx.resume().catch(() => undefined);
@@ -537,14 +550,14 @@ export class PlaybackEngine {
         this.master.connect(ctx.destination);
         const rh = ctx.createGain();
         const lh = ctx.createGain();
+        rh.gain.value = this.busLevel(HAND_RH);
+        lh.gain.value = this.busLevel(HAND_LH);
         rh.connect(this.master);
         lh.connect(this.master);
         this.handBuses = [rh, lh];
         this.clickBus = ctx.createGain();
         this.clickBus.gain.value = 0.5;
         this.clickBus.connect(this.master);
-        this.applyBusGain(HAND_RH);
-        this.applyBusGain(HAND_LH);
     }
 
     private watchStateChanges(ctx: AudioContextLike): void {
@@ -559,13 +572,16 @@ export class PlaybackEngine {
         }
     }
 
+    private busLevel(hand: 0 | 1): number {
+        return this.muted[hand] ? 0 : this.volumes[hand];
+    }
+
     private applyBusGain(hand: 0 | 1): void {
         const bus = this.handBuses?.[hand];
         if (!bus || !this.ctx) {
             return;
         }
-        const target = this.muted[hand] ? 0 : this.volumes[hand];
-        bus.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+        bus.gain.setTargetAtTime(this.busLevel(hand), this.ctx.currentTime, 0.02);
     }
 
     private startScheduler(): void {
