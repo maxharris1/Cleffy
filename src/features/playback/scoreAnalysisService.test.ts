@@ -123,6 +123,7 @@ describe('engine generation', () => {
     it('offers a re-run for anything older than the current engine', () => {
         expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`)).toBe(false);
         expect(analysisIsStale(`audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION - 1}`)).toBe(true);
+        expect(analysisIsStale('audiveris-5.6.1+svc-13')).toBe(true);
         expect(analysisIsStale(null)).toBe(true);
     });
 

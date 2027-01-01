@@ -11,34 +11,53 @@ import { parseMusicXmlString, parseMxlFiles } from '../src/musicxml.js';
 import { parseOmrGeometry } from '../src/omrGeometry.js';
 import type { ScoreData } from '../src/scoreData.js';
 import type { JobTimings } from '../src/timings.js';
+import { buildVerifiedScoreData } from '../src/verifiedScore.js';
 
 const engine = vi.hoisted(() => ({
     mxlForSheets: (_from: number, _to: number): Buffer => Buffer.alloc(0),
     omrForSheets: (_from: number, _to: number): Buffer | null => null,
+    filesForSheets: null as null | ((from: number, to: number) => Array<{ name: string; content: Buffer }>),
 }));
 
-vi.mock(import('../src/audiveris.js'), async (original) => ({
-    ...(await original()),
-    runAudiveris: async (_pdf: string, outDir: string, options: AudiverisOptions): Promise<AudiverisResult> => {
-        const { from, to } = options.sheets ?? { from: 1, to: Infinity };
-        const path = join(outDir, 'movement.mxl');
-        await writeFile(path, engine.mxlForSheets(from, to));
-        const omr = engine.omrForSheets(from, to);
-        const omrPath = omr && join(outDir, 'book.omr');
-        if (omr && omrPath) {
-            await writeFile(omrPath, omr);
-        }
-        return {
-            mxlPaths: [path],
-            omrPath,
-            jvmStartToFirstSheetMs: null,
-            perSheetMs: [],
-            stepCounts: {},
-            stepDurationsMs: {},
-            audiverisTotalMs: 0,
-        };
-    },
-}));
+vi.mock(import('../src/audiveris.js'), async (original) => {
+    const actual = await original();
+    return {
+        ...actual,
+        runAudiveris: async (_pdf: string, outDir: string, options: AudiverisOptions): Promise<AudiverisResult> => {
+            const { from, to } = options.sheets ?? { from: 1, to: Infinity };
+            if (engine.filesForSheets) {
+                for (const file of engine.filesForSheets(from, to)) {
+                    await writeFile(join(outDir, file.name), file.content);
+                }
+                const outputs = await actual.discoverOutputs(outDir);
+                return {
+                    ...outputs,
+                    jvmStartToFirstSheetMs: null,
+                    perSheetMs: [],
+                    stepCounts: {},
+                    stepDurationsMs: {},
+                    audiverisTotalMs: 0,
+                };
+            }
+            const path = join(outDir, 'movement.mxl');
+            await writeFile(path, engine.mxlForSheets(from, to));
+            const omr = engine.omrForSheets(from, to);
+            const omrPath = omr && join(outDir, 'book.omr');
+            if (omr && omrPath) {
+                await writeFile(omrPath, omr);
+            }
+            return {
+                mxlPaths: [path],
+                omrPath,
+                jvmStartToFirstSheetMs: null,
+                perSheetMs: [],
+                stepCounts: {},
+                stepDurationsMs: {},
+                audiverisTotalMs: 0,
+            };
+        },
+    };
+});
 
 const stubs = { ...engine };
 
@@ -64,16 +83,18 @@ const analyze = async (pageCount: number): Promise<{ score: ScoreData; timings: 
 
 const fixture = (name: string): Buffer => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 
-const time = (beats: string, beatType: string): string =>
-    `<time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time>`;
+const timeFields = (beats: string, beatType: string): string =>
+    `<beats>${beats}</beats><beat-type>${beatType}</beat-type>`;
+
+const time = (beats: string, beatType: string): string => `<time>${timeFields(beats, beatType)}</time>`;
 
 const bar = (n: number, eighths: number, timeXml = '', directions = '', step = 'C'): string => {
     const note = `<note><pitch><step>${step}</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>`;
     return `<measure number="${n}"><attributes><divisions>2</divisions>${timeXml}</attributes>${directions}${note.repeat(eighths)}</measure>`;
 };
 
-const thirtySecondsBar = (n: number, timeXml = ''): string =>
-    bar(n, 12, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
+const thirtySecondsBar = (n: number, timeXml = '', count = 12): string =>
+    bar(n, count, timeXml).replace('<divisions>2</divisions>', '<divisions>8</divisions>');
 
 const doc = (...parts: string[][]): string =>
     `<score-partwise version="4.0"><part-list>${parts.map((_, i) => `<score-part id="P${i + 1}"/>`).join('')}</part-list>${parts
@@ -98,6 +119,17 @@ const laterMeter = (openingTime: string): string[] => [
 ];
 
 describe('opening meter', () => {
+    const firstPair = timeFields('12', '32');
+    const composite = `<time>${firstPair}${timeFields('2', '8')}</time>`;
+    const repeatedBeats = `<time><beats>12</beats>${timeFields('3', '32')}</time>`;
+    const repeatedBeatType = `<time>${firstPair}<beat-type>8</beat-type></time>`;
+
+    const expectOnlyMeterWarningAdded = (flagged: ScoreData, baseline: ScoreData): void => {
+        expect(flagged.warnings.filter((w) => w === 'meter_suspect')).toHaveLength(1);
+        expect(flagged.warnings.filter((w) => w !== 'meter_suspect')).toEqual(baseline.warnings);
+        expect(withoutWarnings(flagged)).toEqual(withoutWarnings(baseline));
+    };
+
     it.each([
         ['missing', ''],
         ['unparseable beats', time('?', '4')],
@@ -187,6 +219,48 @@ describe('opening meter', () => {
         expect(withoutWarnings(flagged)).toEqual(withoutWarnings(clean));
     });
 
+    describe.each([
+        ['XML', scoreOf],
+        ['MXL', (xml: string) => buildScoreData(parseMxlFiles([mxlOf(xml)]), null)],
+    ] as const)('%s', (_format, readScore) => {
+        it.each([
+            ['damaged second pair', `<time>${firstPair}${timeFields('3?', '8')}</time>`],
+            ['repeated beats', repeatedBeats],
+            ['repeated beat-type', repeatedBeatType],
+        ])('warns once and preserves the score for 12/32 with %s', (_name, opening) => {
+            const bars = (signature: string) => doc([thirtySecondsBar(1, signature), thirtySecondsBar(2)]);
+            const flagged = readScore(bars(opening));
+            expectOnlyMeterWarningAdded(flagged, readScore(bars(time('12', '32'))));
+            expect(flagged.measures).toMatchObject([
+                { tick: 0, dTicks: 720 },
+                { tick: 720, dTicks: 720 },
+            ]);
+            expect(flagged.notes).toHaveLength(24);
+        });
+    });
+
+    it('flags a complete 12/32 + 2/8 opening once and keeps the first pair and overfull bars', () => {
+        const bars = (signature: string) => doc([thirtySecondsBar(1, signature, 20), thirtySecondsBar(2, '', 20)]);
+        const flagged = scoreOf(bars(composite));
+        expectOnlyMeterWarningAdded(flagged, scoreOf(bars(time('12', '32'))));
+        expect(flagged.warnings).toContain('measure_overfull');
+        expect(flagged.warnings).not.toContain('meter_corrected');
+        expect(flagged.timeSignatures).toEqual([{ tick: 0, num: 12, den: 32 }]);
+        expect(flagged.measures).toMatchObject([
+            { tick: 0, dTicks: 1200 },
+            { tick: 1200, dTicks: 1200 },
+        ]);
+        expect(flagged.notes).toHaveLength(40);
+    });
+
+    it.each([
+        ['beats', repeatedBeats],
+        ['beat-type', repeatedBeatType],
+    ])('still rejects repeated %s in verified input', (field, opening) => {
+        const xml = doc([thirtySecondsBar(1, opening), thirtySecondsBar(2)]);
+        expect(() => buildVerifiedScoreData({ format: 'musicxml', xml })).toThrow(`Repeated <${field}> in <time>`);
+    });
+
     it('does not correct a meter to a denominator of 32', () => {
         const score = scoreOf(
             doc(Array.from({ length: 12 }, (_, i) => bar(i + 1, 6, i === 0 ? time('24', '64') : ''))),
@@ -241,11 +315,19 @@ describe('opening meter', () => {
         expect(score.warnings.includes('meter_suspect')).toBe(flagged);
     });
 
+    it('flags a repeated pair at the start of a serial run', async () => {
+        engine.mxlForSheets = () => mxlOf(doc([thirtySecondsBar(1, composite), thirtySecondsBar(2)]));
+        const { score, timings } = await analyze(1);
+        expect(timings?.parallelPath).toBeUndefined();
+        expect(score.warnings.filter((w) => w === 'meter_suspect')).toHaveLength(1);
+    });
+
     it.each([
         ['missing', '', time('4', '4'), true],
         ['4/7', time('4', '7'), time('4', '7'), true],
         ['12/32?', time('12', '32?'), time('12', '32'), true],
         ['12?/32', time('12?', '32'), time('12', '32'), true],
+        ['12/32 + 2/8', composite, time('12', '32'), true],
         ['12/32', time('12', '32'), time('12', '32'), false],
     ])('in a parallel run, judges a %s signature on the opening shard', async (_name, opening, later, flagged) => {
         engine.mxlForSheets = (from) =>
@@ -260,6 +342,7 @@ describe('opening meter', () => {
         ['4/7', time('4', '7'), time('12', '32'), 'serial_fallback'],
         ['12/32?', time('12', '32?'), time('12', '32'), 'merged'],
         ['12?/32', time('12?', '32'), time('12', '32'), 'merged'],
+        ['12/32 + 2/8', composite, time('12', '32'), 'merged'],
         ['12/32', time('12', '32'), time('12', '32'), 'merged'],
     ])('in a parallel run, ignores a %s signature on a later shard', async (_name, later, opening, path) => {
         const shard = doc([thirtySecondsBar(1, later), thirtySecondsBar(2)]);
@@ -665,5 +748,133 @@ describe('authored vs saved', () => {
         expect(saved.warnings).toEqual([]);
         expect(flagged.warnings).toEqual(['check_pickup']);
         expect(withoutWarnings(flagged)).toEqual(saved);
+    });
+});
+
+describe('numbered movements', () => {
+    interface MovementSpec {
+        step: string;
+        octave: number;
+        midi: number;
+        staff: 1 | 2;
+        bpm: number;
+        num: number;
+        den: number;
+    }
+
+    const SPECS: MovementSpec[] = [
+        { step: 'C', octave: 4, midi: 60, staff: 1, bpm: 70, num: 3, den: 4 },
+        { step: 'D', octave: 4, midi: 62, staff: 2, bpm: 80, num: 2, den: 4 },
+        { step: 'E', octave: 4, midi: 64, staff: 1, bpm: 90, num: 4, den: 4 },
+        { step: 'F', octave: 4, midi: 65, staff: 2, bpm: 100, num: 6, den: 8 },
+        { step: 'G', octave: 4, midi: 67, staff: 1, bpm: 110, num: 5, den: 4 },
+        { step: 'A', octave: 4, midi: 69, staff: 2, bpm: 120, num: 3, den: 8 },
+        { step: 'B', octave: 4, midi: 71, staff: 2, bpm: 130, num: 7, den: 8 },
+        { step: 'C', octave: 5, midi: 72, staff: 1, bpm: 140, num: 2, den: 2 },
+        { step: 'D', octave: 5, midi: 74, staff: 2, bpm: 150, num: 9, den: 8 },
+        { step: 'E', octave: 5, midi: 76, staff: 1, bpm: 160, num: 5, den: 8 },
+        { step: 'F', octave: 5, midi: 77, staff: 2, bpm: 170, num: 4, den: 8 },
+        { step: 'G', octave: 5, midi: 79, staff: 1, bpm: 180, num: 6, den: 4 },
+    ];
+
+    const barTicksOf = (num: number, den: number): number => Math.round((num / den) * 4 * 480);
+
+    const movementMxl = (spec: MovementSpec): Buffer => {
+        const eighths = (spec.num * 8) / spec.den;
+        const rest =
+            eighths > 1
+                ? `<note><rest/><duration>${eighths - 1}</duration><voice>1</voice><staff>${spec.staff}</staff></note>`
+                : '';
+        const xml = doc([
+            `<measure number="1">` +
+                `<attributes><divisions>2</divisions><staves>2</staves>${time(String(spec.num), String(spec.den))}</attributes>` +
+                `<direction><sound tempo="${spec.bpm}"/></direction>` +
+                `<note><pitch><step>${spec.step}</step><octave>${spec.octave}</octave></pitch><duration>1</duration><voice>1</voice><staff>${spec.staff}</staff></note>` +
+                `${rest}</measure>`,
+        ]);
+        return mxlOf(xml);
+    };
+
+    const sheetWithSystems = (count: number): string => {
+        const staffLines = (id: number, top: number): string =>
+            `<staff id="${id}"><lines>${[0, 1, 2, 3, 4]
+                .map((i) => `<line><point x="240" y="${top + i * 20}"/><point x="1240" y="${top + i * 20}"/></line>`)
+                .join('')}</lines></staff>`;
+        const systems = Array.from({ length: count }, (_, idx) => {
+            const top = 120 + idx * 650;
+            return (
+                `<system id="${idx + 1}">` +
+                `<stack id="1" left="240" right="1240"><slot x-offset="60" time-offset="0"/></stack>` +
+                `<part id="1">${staffLines(1, top)}${staffLines(2, top + 200)}</part>` +
+                `</system>`
+            );
+        }).join('');
+        return `<sheet><picture width="2482" height="3000"/><page id="1">${systems}</page></sheet>`;
+    };
+
+    const runBook = async (specs: MovementSpec[]) => {
+        const pages = 3;
+        const perPage = specs.length / pages;
+        const sheets = Array.from({ length: pages }, () => sheetWithSystems(perPage));
+        const mxlFiles = specs.map((spec, idx) => ({
+            name: `original.mvt${idx + 1}.mxl`,
+            content: movementMxl(spec),
+        }));
+        const shuffledMxl = [...mxlFiles].reverse();
+        engine.filesForSheets = () => [...shuffledMxl, { name: 'original.omr', content: omrOfSheets(sheets) }];
+        return analyze(pages);
+    };
+
+    const expectPrintedOrder = (score: ScoreData, specs: MovementSpec[]) => {
+        expect(score.ticksPerQuarter).toBe(480);
+        expect(score.warnings).toContain('multiple_movements_concatenated');
+        expect(score.warnings).not.toContain('measure_geometry_mismatch');
+        expect(score.measures).toHaveLength(specs.length);
+        expect(score.systems).toHaveLength(specs.length);
+
+        const perPage = specs.length / 3;
+        let expectedTick = 0;
+        const expectedTempos: Array<{ tick: number; bpm: number; src: 'sound' }> = [];
+        const expectedTimeSigs: Array<{ tick: number; num: number; den: number }> = [];
+
+        specs.forEach((spec, idx) => {
+            const dTicks = barTicksOf(spec.num, spec.den);
+            const measure = score.measures[idx]!;
+            expect(measure.tick).toBe(expectedTick);
+            expect(measure.dTicks).toBe(dTicks);
+            expect(measure.sys).toBe(idx);
+            expect(measure.page).toBe(Math.floor(idx / perPage));
+            expect(score.systems[measure.sys]?.page).toBe(measure.page);
+
+            const firstAttack = score.notes.find((n) => n.t >= measure.tick && n.t < measure.tick + measure.dTicks);
+            expect(firstAttack).toMatchObject({
+                t: expectedTick,
+                p: spec.midi,
+                h: spec.staff === 1 ? 0 : 1,
+            });
+
+            expectedTempos.push({ tick: expectedTick, bpm: spec.bpm, src: 'sound' });
+            expectedTimeSigs.push({ tick: expectedTick, num: spec.num, den: spec.den });
+            expectedTick += dTicks;
+        });
+
+        expect(score.tempos).toEqual(expectedTempos);
+        expect(score.timeSignatures).toEqual(expectedTimeSigs);
+    };
+
+    it('keeps nine shuffled movements in printed order as a control below ten', async () => {
+        const nine = SPECS.slice(0, 9);
+        const { score } = await runBook(nine);
+        expectPrintedOrder(score, nine);
+        expect(score.measures[1]?.tick).toBe(1440);
+        expect(score.measures[2]?.tick).toBe(2400);
+    });
+
+    it('keeps twelve shuffled movements aligned with systems, attacks, staves, tempos, meters, and ticks', async () => {
+        const { score } = await runBook(SPECS);
+        expect(score.ticksPerQuarter).toBe(480);
+        expect(score.measures[1]?.tick).toBe(1440);
+        expect(score.measures[2]?.tick).toBe(2400);
+        expectPrintedOrder(score, SPECS);
     });
 });
