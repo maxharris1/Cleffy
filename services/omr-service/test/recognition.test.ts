@@ -708,7 +708,7 @@ describe('opening pickup after picture-only covers', () => {
             expect(score).toEqual(serial);
             expect(timings?.parallelPath).toBe('serial_fallback');
             expect(timings?.parallelFallbackReasons).toContain(reason);
-            expect(engineVersion).toBe('audiveris-5.6.1+svc-17');
+            expect(engineVersion).toBe('audiveris-5.6.1+svc-18');
         },
     );
 
@@ -727,7 +727,7 @@ describe('opening pickup after picture-only covers', () => {
             serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
         );
         expect(score.systems).toEqual(serial.systems);
-        expect(engineVersion).toBe('audiveris-5.6.1+svc-17');
+        expect(engineVersion).toBe('audiveris-5.6.1+svc-18');
     });
 
     it.each([
