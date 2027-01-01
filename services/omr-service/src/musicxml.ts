@@ -960,6 +960,23 @@ interface RawMeasure {
 /** The optional <staff> child of a <direction>; null when unattributed. */
 const directionStaff = (direction: Elem): EventStaff => childInt(direction, 'staff');
 
+const STANDALONE_SOUND_TEMPO_RE = /^\s*\+?(\d+(\.\d*)?|\.\d+)\s*$/;
+
+const standaloneSoundTempo = (sound: Elem): number | null => {
+    if (firstChild(sound, 'offset') !== null || sound.hasAttribute('time-only')) {
+        return null;
+    }
+    const tempoAttr = sound.getAttribute('tempo');
+    if (tempoAttr === null || !STANDALONE_SOUND_TEMPO_RE.test(tempoAttr)) {
+        return null;
+    }
+    const parsed = Number(tempoAttr);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        return null;
+    }
+    return Math.round(parsed);
+};
+
 /**
  * Pass 1 — the only place that knows about document order. Emits measure-RELATIVE
  * onsets: absolute ticks depend on padding, padding depends on the signature, and
@@ -1125,6 +1142,13 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 v: roundVelocity(clampVelocity((pct / 100) * 0.82)),
                             });
                         }
+                    }
+                    break;
+                }
+                case 'sound': {
+                    const qbpm = standaloneSoundTempo(child);
+                    if (qbpm !== null) {
+                        events.push({ k: 'tempo', rel: cursor, qbpm, src: 'sound' });
                     }
                     break;
                 }
