@@ -46,6 +46,7 @@ interface Raster {
 
 interface Travel {
     readonly system: System;
+    readonly viewHeight: number;
     readonly viewTop: number;
     readonly minViewTop: number;
     readonly maxViewTop: number;
@@ -62,16 +63,18 @@ const tallestSystemOnPage = (systems: readonly System[], pageIndex: number) =>
     Math.max(...systems.filter(({ page }) => page === pageIndex).map(({ y0, y1 }) => y1 - y0));
 
 const fitStrip = (box: PageSize, page: PageSize, system: System, systems: readonly System[]) => {
-    const viewHeight = Math.min(1, tallestSystemOnPage([system, ...systems], system.page) + 2 * SYSTEM_PAD);
+    const cropHeight = Math.min(1, tallestSystemOnPage([system, ...systems], system.page) + 2 * SYSTEM_PAD);
     const middle = (system.y0 + system.y1) / 2;
-    const scale = Math.min(box.width / page.width, box.height / (viewHeight * page.height));
+    const scale = Math.min(box.width / page.width, box.height / (cropHeight * page.height));
+    const height = page.height * scale;
+    const viewHeight = height <= box.height * (1 + ROUNDOFF) ? 1 : cropHeight;
     return {
         scale,
         viewHeight,
         viewTop: Math.min(1 - viewHeight, Math.max(0, middle - viewHeight / 2)),
         width: page.width * scale,
-        height: page.height * scale,
-        frameHeight: viewHeight * page.height * scale,
+        height,
+        frameHeight: viewHeight * height,
     };
 };
 
@@ -81,9 +84,12 @@ const travelTo = (
     { viewTop, viewHeight }: ReturnType<typeof fitStrip>,
     canGlide: boolean,
 ): Travel => {
-    const arrived = { system, viewTop, minViewTop: viewTop, maxViewTop: viewTop };
+    const arrived = { system, viewHeight, viewTop, minViewTop: viewTop, maxViewTop: viewTop };
     if (!from || from.system.page !== system.page) {
         return { ...arrived, snapped: false };
+    }
+    if (from.viewHeight !== viewHeight) {
+        return { ...arrived, snapped: true };
     }
     if (from.system === system && from.viewTop === viewTop) {
         return from;
@@ -92,7 +98,7 @@ const travelTo = (
     const maxViewTop = Math.max(from.maxViewTop, viewTop);
     const staysInView = maxViewTop <= system.y0 + ROUNDOFF && minViewTop + viewHeight >= system.y1 - ROUNDOFF;
     return canGlide && staysInView
-        ? { system, viewTop, minViewTop, maxViewTop, snapped: false }
+        ? { ...arrived, minViewTop, maxViewTop, snapped: false }
         : { ...arrived, snapped: true };
 };
 
