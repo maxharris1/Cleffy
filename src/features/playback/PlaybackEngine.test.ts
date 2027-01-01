@@ -2216,3 +2216,114 @@ describe('shortening a loop before the return', () => {
         expectRelease(revived, 2.16);
     });
 });
+
+describe('a delayed scheduler callback', () => {
+    const LOOP = { startTick: 480, endTick: 2400 };
+    const LAG = 0.02;
+
+    const upper = Array.from({ length: 16 }, (_, i) => ({ t: 480 + 240 * i, d: 120, p: 60 + i, h: 0 as const }));
+    const lower = upper.flatMap(({ t }, i) => (i % 2 ? [] : [{ t, d: 720, p: 40 + i, h: 1 as const }]));
+    const backlogScore = { ...silentScore(4), notes: [...upper, ...lower].sort((a, b) => a.t - b.t) };
+
+    const struck = (ctx: MockContext) =>
+        ctx.sources.map((source) => ({
+            pitch:
+                (source.buffer as unknown as { midi: number }).midi +
+                Math.round(12 * Math.log2(source.playbackRate.value)),
+            start: source.startedAt ?? Infinity,
+            release: source.output?.gain.targets.find((event) => event.kind === 'target')?.time ?? Infinity,
+            stop: source.stoppedAt,
+        }));
+
+    const note = (pitch: number, start: number, release: number, digits = 3) => ({
+        pitch,
+        start: expect.closeTo(start, digits),
+        release: expect.closeTo(release, digits),
+        stop: expect.closeTo(release + 0.35, digits),
+    });
+
+    const delayUntil = async (ctx: MockContext, time: number) => {
+        ctx.currentTime = time;
+        await vi.advanceTimersByTimeAsync(25);
+    };
+
+    const playBacklog = async (loop: typeof LOOP | null) => {
+        const made = makeEngine({ score: backlogScore, attackLagSec: LAG });
+        made.engine.setLoop(loop);
+        made.engine.setMetronome(true);
+        made.engine.seek(480);
+        await made.engine.play();
+        return made;
+    };
+
+    it('strikes only the live note of the new pass after missing the loop return', async () => {
+        const { ctx, engine } = await playBacklog(LOOP);
+        await advance(ctx, 1.4);
+        const before = ctx.sources.length;
+        await delayUntil(ctx, 2.3);
+
+        expect(struck(ctx).slice(before)).toEqual([note(40, 2.3, 2.83), note(61, 2.31, 2.435)]);
+        expect(engine.getPositionTicks()).toBeCloseTo(691.2, 6);
+        const guide = studioSnapshotAt(
+            backlogScore,
+            engine.getPositionTicks(),
+            0,
+            engine.getLoop(),
+            engine.getAudibleFromTick(),
+        );
+        expect(guide.active.map((event) => event.pitch)).toEqual([40]);
+
+        await advance(ctx, 0.2);
+        expect(struck(ctx).slice(before + 2)).toEqual([note(62, 2.56, 2.685), note(42, 2.56, 3.31)]);
+        const clicks = ctx.oscillators.map((osc) => osc.startedAt ?? 0);
+        expect(clicks.filter((at) => at > 1.6)).toEqual([expect.closeTo(2.58, 3)]);
+    });
+
+    it('strikes only the live notes of a backlog without a loop', async () => {
+        const { ctx } = await playBacklog(null);
+        await advance(ctx, 1.4);
+        const before = ctx.sources.length;
+        await delayUntil(ctx, 2.3);
+        expect(struck(ctx).slice(before)).toEqual([note(46, 2.3, 2.35), note(48, 2.3, 2.83), note(69, 2.31, 2.435)]);
+    });
+
+    it('leaves every attack and release of a loop pass and its return on time', async () => {
+        const { ctx } = await playBacklog(LOOP);
+        await advance(ctx, 2.5);
+        const firstPass = backlogScore.notes.filter((n) => n.t < LOOP.endTick);
+        const secondPass = firstPass.filter((n) => n.t <= 960).map((n) => ({ ...n, pass: 2 }));
+        const expected = [...firstPass.map((n) => ({ ...n, pass: 0 })), ...secondPass].map(({ t, d, p, pass }) => {
+            const at = (tick: number) => 0.08 + pass + (tick - LOOP.startTick) * SPT_120 - LAG;
+            return note(p, at(t), at(Math.min(t + d, LOOP.endTick)), 9);
+        });
+        expect(struck(ctx)).toEqual(expected);
+    });
+
+    describe.each([
+        { end: 'natural', d: 120, loop: null },
+        { end: 'loop-clipped', d: 300, loop: { startTick: 0, endTick: 272 } },
+    ])('at the $end end of a missed note', ({ d, loop }) => {
+        const END = 0.352;
+
+        const wakeAt = async (time: number) => {
+            const score = { ...silentScore(1), defaultBpm: 125, notes: [{ t: 152, d, p: 60, h: 0 as const }] };
+            const { ctx, engine } = makeEngine({ score, bpm: 125 });
+            engine.setLoop(loop);
+            await engine.play();
+            await advance(ctx, 0.1);
+            expect(ctx.sources).toHaveLength(0);
+            await delayUntil(ctx, time);
+            return struck(ctx);
+        };
+
+        it('stays silent at the floating-point boundary and after it', async () => {
+            expect(0.08 + 272 * (60 / (125 * 480))).toBeGreaterThan(END);
+            expect(await wakeAt(END)).toEqual([]);
+            expect(await wakeAt(END + 0.0001)).toEqual([]);
+        });
+
+        it('sounds for the 50 ms minimum just before it', async () => {
+            expect(await wakeAt(END - 0.0001)).toEqual([note(60, 0.3519, 0.4019, 6)]);
+        });
+    });
+});
