@@ -18,9 +18,51 @@ import {
 } from '@/features/playback/TransportBar';
 import type { TransportBarProps } from '@/features/playback/TransportBar';
 import { useViewerStore } from '@/state/store';
+import type { ScoreData } from '@/types/scoreData';
 
 const PICKUP_REASON = 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
+const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
+
+const makeMeasuresScore = (
+    bars: Array<{ n?: number; dTicks: number; srcIndex?: number }>,
+    overrides: Partial<ScoreData> = {},
+): ScoreData => {
+    let tick = 0;
+    const measures = bars.map((bar, i) => {
+        const measure = {
+            n: bar.n ?? i + 1,
+            tick,
+            dTicks: bar.dTicks,
+            page: 0,
+            sys: 0,
+            x0: 0.1,
+            x1: 0.9,
+            ...(bar.srcIndex !== undefined ? { srcIndex: bar.srcIndex } : {}),
+        };
+        tick += bar.dTicks;
+        return measure;
+    });
+    return {
+        ...tinyScore,
+        ticksPerQuarter: 480,
+        timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+        measures,
+        totalTicks: Math.max(1, tick),
+        warnings: [],
+        ...overrides,
+    };
+};
+
+const deepFreeze = <T,>(value: T): T => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+        Object.freeze(value);
+        for (const child of Object.values(value as Record<string, unknown>)) {
+            deepFreeze(child);
+        }
+    }
+    return value;
+};
 
 const makeEngine = () => {
     return {
@@ -667,11 +709,13 @@ describe('review consent held by the parent', () => {
 });
 
 describe('shared playback helpers', () => {
+    const withWarnings = (warnings: string[]): ScoreData => ({ ...tinyScore, warnings });
+
     it('picks the most misleading reason that needs review', () => {
-        expect(reviewBeforePlayReason(['measure_geometry_mismatch', 'repeats_unrolled', 'meter_suspect'])).toMatch(
-            /don't match their time signature/i,
-        );
-        expect(reviewBeforePlayReason(['repeats_unrolled', 'unknown_code'])).toBeNull();
+        expect(
+            reviewBeforePlayReason(withWarnings(['measure_geometry_mismatch', 'repeats_unrolled', 'meter_suspect'])),
+        ).toMatch(/don't match their time signature/i);
+        expect(reviewBeforePlayReason(withWarnings(['repeats_unrolled', 'unknown_code']))).toBeNull();
     });
 
     it.each([
@@ -679,15 +723,339 @@ describe('shared playback helpers', () => {
         [['check_pickup', 'meter_suspect', 'repeats_ignored'], /first and second endings/i],
         [['measure_geometry_mismatch', 'check_pickup'], PICKUP_REASON],
     ])('ranks the pickup reason among %j', (warnings, reason) => {
-        expect(reviewBeforePlayReason(warnings)).toMatch(reason);
-        expect(reviewBeforePlayReason([...warnings].reverse())).toMatch(reason);
+        expect(reviewBeforePlayReason(withWarnings(warnings))).toMatch(reason);
+        expect(reviewBeforePlayReason(withWarnings([...warnings].reverse()))).toMatch(reason);
     });
 
     it('leaves warning-free and meter-only scores without the pickup advice', () => {
-        expect(reviewBeforePlayReason([])).toBeNull();
-        expect(reviewBeforePlayReason(['meter_suspect'])).toBe(
+        expect(reviewBeforePlayReason(withWarnings([]))).toBeNull();
+        expect(reviewBeforePlayReason(withWarnings(['meter_suspect']))).toBe(
             "Some bars don't match their time signature. Rhythms in that section may be off.",
         );
+    });
+
+    it('triggers review at 240 excess ticks (one eighth at 480 PPQ) and stays playable at 239', () => {
+        const belowThreshold = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 + 239 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull'],
+        });
+        const atThreshold = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 + 240 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull'],
+        });
+        const extraQuarter = makeMeasuresScore(
+            [
+                { dTicks: 1920 },
+                { dTicks: 2400 },
+                { dTicks: 1920 },
+                { dTicks: 1920 },
+                { dTicks: 1920 },
+                { dTicks: 1920 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+
+        expect(reviewBeforePlayReason(belowThreshold)).toBeNull();
+        expect(reviewBeforePlayReason(atThreshold)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(extraQuarter)).toBe(LONG_BAR_REASON);
+    });
+
+    it('evaluates each bar against the active time signature at the bar start in mixed meter', () => {
+        const cleanMixed = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1440 }, { dTicks: 1440 }, { dTicks: 1440 }], {
+            timeSignatures: [
+                { tick: 0, num: 4, den: 4 },
+                { tick: 1920, num: 3, den: 4 },
+                { tick: 3360, num: 6, den: 8 },
+            ],
+            warnings: ['measure_overfull'],
+        });
+        const fourBeatsIn34 = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 }, { dTicks: 1440 }], {
+            timeSignatures: [
+                { tick: 0, num: 4, den: 4 },
+                { tick: 1920, num: 3, den: 4 },
+            ],
+            warnings: ['measure_overfull'],
+        });
+        const sevenEighthsIn68 = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1680 }, { dTicks: 1440 }], {
+            timeSignatures: [
+                { tick: 0, num: 4, den: 4 },
+                { tick: 1920, num: 6, den: 8 },
+            ],
+            warnings: ['measure_overfull'],
+        });
+        const underThresholdIn68 = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1679 }, { dTicks: 1440 }], {
+            timeSignatures: [
+                { tick: 0, num: 4, den: 4 },
+                { tick: 1920, num: 6, den: 8 },
+            ],
+            warnings: ['measure_overfull'],
+        });
+
+        expect(reviewBeforePlayReason(cleanMixed)).toBeNull();
+        expect(reviewBeforePlayReason(fourBeatsIn34)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(sevenEighthsIn68)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(underThresholdIn68)).toBeNull();
+    });
+
+    it('uses 4/4 before a delayed meter so final-only excess stays playable', () => {
+        const finalOnlyDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1680 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const nonfinalLongAtDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1680 }, { dTicks: 1440 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const nonfinalBelowThresholdAtDelayed34 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1679 }, { dTicks: 1440 }], {
+                timeSignatures: [{ tick: 1920, num: 3, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+
+        expect(reviewBeforePlayReason(finalOnlyDelayed34)).toBeNull();
+        expect(reviewBeforePlayReason(nonfinalLongAtDelayed34)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(nonfinalBelowThresholdAtDelayed34)).toBeNull();
+
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: finalOnlyDelayed34,
+                bpmDefault: 96,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
+    it('uses 4/4 before a delayed meter so an overfull opening requests review', () => {
+        const openingLongBeforeDelayed64 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 2160 }, { dTicks: 2880 }], {
+                timeSignatures: [{ tick: 2160, num: 6, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+        const openingBelowThresholdBeforeDelayed64 = deepFreeze(
+            makeMeasuresScore([{ dTicks: 2159 }, { dTicks: 2880 }], {
+                timeSignatures: [{ tick: 2159, num: 6, den: 4 }],
+                warnings: ['measure_overfull'],
+            }),
+        );
+
+        expect(reviewBeforePlayReason(openingLongBeforeDelayed64)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(openingBelowThresholdBeforeDelayed64)).toBeNull();
+
+        renderBar({
+            state: {
+                kind: 'ready',
+                score: openingLongBeforeDelayed64,
+                bpmDefault: 96,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+        });
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('handles pickups without false positives and still flags a later nonfinal long bar', () => {
+        const cleanWithPickup = makeMeasuresScore(
+            [
+                { n: 0, dTicks: 480 },
+                { n: 1, dTicks: 1920 },
+                { n: 2, dTicks: 1920 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+        const longAfterPickup = makeMeasuresScore(
+            [
+                { n: 0, dTicks: 480 },
+                { n: 1, dTicks: 2400 },
+                { n: 2, dTicks: 1920 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+
+        expect(reviewBeforePlayReason(cleanWithPickup)).toBeNull();
+        expect(reviewBeforePlayReason(longAfterPickup)).toBe(LONG_BAR_REASON);
+    });
+
+    it('checks performed order when a printed final bar repeats before another performance', () => {
+        const repeatedOverfullEarlier = makeMeasuresScore(
+            [
+                { n: 1, srcIndex: 0, dTicks: 1920 },
+                { n: 2, srcIndex: 1, dTicks: 2400 },
+                { n: 2, srcIndex: 1, dTicks: 1920 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+        const repeatedOverfullOnlyLast = makeMeasuresScore(
+            [
+                { n: 1, srcIndex: 0, dTicks: 1920 },
+                { n: 2, srcIndex: 1, dTicks: 1920 },
+                { n: 2, srcIndex: 1, dTicks: 2400 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+
+        expect(reviewBeforePlayReason(repeatedOverfullEarlier)).toBe(LONG_BAR_REASON);
+        expect(reviewBeforePlayReason(repeatedOverfullOnlyLast)).toBeNull();
+    });
+
+    it('keeps the eighth-note tick threshold independent of tempo changes and fermata holds', () => {
+        const expressive = {
+            defaultBpm: 42,
+            tempos: [
+                { tick: 0, bpm: 42, src: 'metronome' as const },
+                { tick: 1920, bpm: 184, src: 'metronome' as const },
+            ],
+            holds: [{ tick: 1920, beats: 4 }],
+            warnings: ['measure_overfull'],
+        };
+        const under = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 + 239 }, { dTicks: 1920 }], expressive);
+        const at = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 + 240 }, { dTicks: 1920 }], expressive);
+
+        expect(reviewBeforePlayReason(under)).toBeNull();
+        expect(reviewBeforePlayReason(at)).toBe(LONG_BAR_REASON);
+    });
+
+    it('handles an intentional long implicit opening with measure_overfull or an unrelated warning', () => {
+        const longImplicitWithOverfull = makeMeasuresScore(
+            [
+                { n: 0, dTicks: 2400 },
+                { n: 1, dTicks: 1920 },
+                { n: 2, dTicks: 1940 },
+            ],
+            { warnings: ['measure_overfull'] },
+        );
+        const longImplicitWithUnrelated = makeMeasuresScore(
+            [
+                { n: 0, dTicks: 2400 },
+                { n: 1, dTicks: 1920 },
+                { n: 2, dTicks: 1920 },
+            ],
+            { warnings: ['grace_notes_skipped'] },
+        );
+
+        const reason = reviewBeforePlayReason(longImplicitWithOverfull);
+        expect(reason).toBe(LONG_BAR_REASON);
+        expect(reason).toMatch(/\bmay\b/i);
+        expect(reviewBeforePlayReason(longImplicitWithUnrelated)).toBeNull();
+    });
+
+    it('keeps final-only, absent warning, isolated short excesses, and clean scores directly playable unless another reason applies', () => {
+        const finalOnly = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 }, { dTicks: 2400 }], {
+            warnings: ['measure_overfull'],
+        });
+        const singleBar = makeMeasuresScore([{ dTicks: 2400 }], { warnings: ['measure_overfull'] });
+        const absentWarning = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
+            warnings: [],
+        });
+        const isolatedShort = makeMeasuresScore([{ dTicks: 2120 }, { dTicks: 2120 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull'],
+        });
+        const clean = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 1920 }], { warnings: [] });
+        const finalOnlyWithExistingReason = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }], {
+            warnings: ['measure_overfull', 'measure_geometry_mismatch'],
+        });
+        const shortWithMeterSuspect = makeMeasuresScore([{ dTicks: 2120 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull', 'meter_suspect'],
+        });
+
+        expect(reviewBeforePlayReason(finalOnly)).toBeNull();
+        expect(reviewBeforePlayReason(singleBar)).toBeNull();
+        expect(reviewBeforePlayReason(absentWarning)).toBeNull();
+        expect(reviewBeforePlayReason(isolatedShort)).toBeNull();
+        expect(reviewBeforePlayReason(clean)).toBeNull();
+        expect(reviewBeforePlayReason(finalOnlyWithExistingReason)).toMatch(/stopped lining up with the page/i);
+        expect(reviewBeforePlayReason(shortWithMeterSuspect)).toMatch(/don't match their time signature/i);
+    });
+
+    it.each([
+        [['measure_overfull', 'repeats_ignored'], /first and second endings/i],
+        [['measure_overfull', 'meter_suspect'], /don't match their time signature/i],
+        [['measure_overfull', 'check_pickup'], PICKUP_REASON],
+        [['measure_geometry_mismatch', 'measure_overfull'], LONG_BAR_REASON],
+    ])('preserves warning priority for long-bar scores among %j', (warnings, expected) => {
+        const score = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], { warnings });
+        const reversed = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
+            warnings: [...warnings].reverse(),
+        });
+
+        expect(reviewBeforePlayReason(score)).toMatch(expected);
+        expect(reviewBeforePlayReason(reversed)).toMatch(expected);
+    });
+
+    it('never mutates ScoreData when evaluating review reasons', () => {
+        const frozen = deepFreeze(
+            makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
+                warnings: ['measure_overfull'],
+            }),
+        );
+        expect(reviewBeforePlayReason(frozen)).toBe(LONG_BAR_REASON);
+    });
+
+    it('blocks Play on long-bar scores, supports keyboard Preview anyway, resets on new analysis, and avoids per-render rescans', async () => {
+        let dTicksReads = 0;
+        const longScore = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull'],
+        });
+        const secondBar = longScore.measures[1]!;
+        const storedDTicks = secondBar.dTicks;
+        Object.defineProperty(secondBar, 'dTicks', {
+            configurable: true,
+            enumerable: true,
+            get: () => {
+                dTicksReads += 1;
+                return storedDTicks;
+            },
+        });
+
+        const ready = (score: ScoreData): TransportBarProps['state'] => ({
+            kind: 'ready',
+            score,
+            bpmDefault: 96,
+            bpmOverride: null,
+            engineVersion: CURRENT_ENGINE,
+        });
+
+        const { engine, props, rerender } = renderBar({ state: ready(longScore) });
+        expect(dTicksReads).toBe(1);
+        expect(screen.getByText(LONG_BAR_REASON)).toBeInTheDocument();
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        setStore(() => {
+            useViewerStore.getState().setCurrentMeasureIndex(1);
+            useViewerStore.getState().setBpm(104);
+        });
+        expect(dTicksReads).toBe(1);
+
+        await userEvent.click(play);
+        fireEvent.keyDown(play, { key: 'Enter' });
+        fireEvent.keyDown(play, { key: ' ' });
+        expect(engine.play).not.toHaveBeenCalled();
+
+        const preview = screen.getByRole('button', { name: 'Preview anyway' });
+        preview.focus();
+        await userEvent.keyboard('{Enter}');
+
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        const nextAnalysis = makeMeasuresScore([{ dTicks: 1920 }, { dTicks: 2400 }, { dTicks: 1920 }], {
+            warnings: ['measure_overfull'],
+        });
+        rerender(<TransportBar {...props} state={ready(nextAnalysis)} />);
+        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
 
     it('renders a reason with its approval', async () => {
