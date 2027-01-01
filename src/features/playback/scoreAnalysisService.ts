@@ -23,7 +23,7 @@ export interface ScoreAnalysisStatusRow {
  * still plays, but is missing whatever that bump added, and nothing else in
  * the system ever re-runs it — so the reader has to be offered the choice.
  */
-export const CURRENT_ENGINE_GENERATION = 19;
+export const CURRENT_ENGINE_GENERATION = 20;
 
 const engineGeneration = (engineVersion: string | null): number | null => {
     const match = /\+svc-(\d+)$/.exec(engineVersion ?? '');
@@ -67,7 +67,45 @@ export const fetchScoreAnalysisStatus = async (docId: string): Promise<ScoreAnal
     return { status: data.status, error: data.error, progress: data.progress, updatedAt: data.updated_at };
 };
 
-/** Full row (including ScoreData), validated and mirrored into the Dexie cache. */
+const SERVER_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])([01]\d|2[0-3]):([0-5]\d))$/;
+
+const parseServerTime = (value: string): { wholeSecondMs: number; nanos: number } | null => {
+    const match = SERVER_TIME.exec(value);
+    if (!match) {
+        return null;
+    }
+    const [, date, time, fraction = '', sign, offsetHours = '0', offsetMinutes = '0'] = match;
+    const wallTime = `${date}T${time}.000Z`;
+    const wallMs = Date.parse(wallTime);
+    // Date.parse rolls some impossible dates (Feb 30) over instead of rejecting them.
+    if (Number.isNaN(wallMs) || new Date(wallMs).toISOString() !== wallTime) {
+        return null;
+    }
+    const offsetMs = (Number(offsetHours) * 60 + Number(offsetMinutes)) * 60_000;
+    return {
+        wholeSecondMs: sign === '-' ? wallMs + offsetMs : wallMs - offsetMs,
+        nanos: Number(fraction.padEnd(9, '0')),
+    };
+};
+
+/**
+ * Order two server timestamps to the nanosecond; Date alone would tie Postgres
+ * microseconds that share a millisecond. Null when either cannot be parsed.
+ */
+export const compareServerTimes = (a: string, b: string): -1 | 0 | 1 | null => {
+    const left = parseServerTime(a);
+    const right = parseServerTime(b);
+    if (!left || !right) {
+        return null;
+    }
+    const difference = left.wholeSecondMs - right.wholeSecondMs || left.nanos - right.nanos;
+    return difference === 0 ? 0 : difference < 0 ? -1 : 1;
+};
+
+/**
+ * Full row (including ScoreData), validated and mirrored into the Dexie cache.
+ * Returns the stored row instead when the cache already holds a newer version.
+ */
 export const fetchScoreAnalysisFull = async (docId: string): Promise<CachedScoreAnalysis | null> => {
     const { data, error } = await getSupabase()
         .from('score_analyses')
@@ -80,8 +118,7 @@ export const fetchScoreAnalysisFull = async (docId: string): Promise<CachedScore
     if (!data) {
         return null;
     }
-    const previous = await getDb().scoreCache.get(docId);
-    const cached: CachedScoreAnalysis = {
+    const incoming: CachedScoreAnalysis = {
         docId,
         status: data.status,
         error: data.error,
@@ -89,10 +126,21 @@ export const fetchScoreAnalysisFull = async (docId: string): Promise<CachedScore
         engineVersion: data.engine_version,
         bpmDefault: data.bpm_default,
         fetchedAt: new Date().toISOString(),
-        ...(previous?.bpmOverride !== undefined ? { bpmOverride: previous.bpmOverride } : {}),
+        serverUpdatedAt: data.updated_at,
     };
-    await getDb().scoreCache.put(cached);
-    return cached;
+    const db = getDb();
+    return db.transaction('rw', db.scoreCache, async () => {
+        const previous = await db.scoreCache.get(docId);
+        if (previous?.serverUpdatedAt && compareServerTimes(previous.serverUpdatedAt, data.updated_at) === 1) {
+            return previous;
+        }
+        const cached: CachedScoreAnalysis = {
+            ...incoming,
+            ...(previous?.bpmOverride !== undefined ? { bpmOverride: previous.bpmOverride } : {}),
+        };
+        await db.scoreCache.put(cached);
+        return cached;
+    });
 };
 
 export const loadCachedScoreAnalysis = async (docId: string): Promise<CachedScoreAnalysis | null> => {
@@ -101,10 +149,13 @@ export const loadCachedScoreAnalysis = async (docId: string): Promise<CachedScor
 
 /** Remember the user's practice tempo for this score across sessions. */
 export const saveBpmOverride = async (docId: string, bpm: number): Promise<void> => {
-    const cached = await getDb().scoreCache.get(docId);
-    if (cached) {
-        await getDb().scoreCache.put({ ...cached, bpmOverride: bpm });
-    }
+    const db = getDb();
+    await db.transaction('rw', db.scoreCache, async () => {
+        const cached = await db.scoreCache.get(docId);
+        if (cached) {
+            await db.scoreCache.put({ ...cached, bpmOverride: bpm });
+        }
+    });
 };
 
 export interface RequestAnalysisResult {
