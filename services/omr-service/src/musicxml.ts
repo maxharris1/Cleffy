@@ -4,6 +4,7 @@ import { DOMParser } from '@xmldom/xmldom';
 import { DEFAULT_VELOCITY, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
+import type { MovementTempoFacts } from './mergeScoreData.js';
 
 /** Musical content extracted from MusicXML — geometry-free (that comes from the .omr). */
 export interface MusicalScore {
@@ -15,6 +16,8 @@ export interface MusicalScore {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    /** One entry per movement, in score order. Never enters ScoreData. */
+    movementTempos?: MovementTempoFacts[];
     /** Repeat structure per measure, aligned with `measures`. Never enters ScoreData. */
     repeats: MeasureRepeatMarks[];
     /** Notes per measure before ties are merged, aligned with `measures`. Never enters ScoreData. */
@@ -755,6 +758,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         clefs: leadResult.clefs,
         tempos: leadResult.tempos,
         holds: leadResult.holds,
+        movementTempos: [leadResult.tempoFacts],
         repeats: leadResult.repeats,
         measureTies: leadResult.measureTies,
         defaultBpm: leadResult.defaultBpm,
@@ -891,6 +895,7 @@ interface PartResult {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    tempoFacts: MovementTempoFacts;
     repeats: MeasureRepeatMarks[];
     measureTies: MeasureTieData[];
     defaultBpm: number | null;
@@ -1493,16 +1498,20 @@ const resolveTempos = (
     barTicksAt: (tick: number) => number,
     beatTicksAt: (tick: number) => number,
     warnings: Set<string>,
-): ScoreTempo[] => {
+): { tempos: ScoreTempo[]; facts: MovementTempoFacts } => {
     // A printed number anywhere in the movement beats a word everywhere in it.
     const hasPrinted = marks.some((m) => m.kind === 'abs' && m.src !== 'word');
     const usable = marks
         .filter((m) => !(m.kind === 'abs' && m.src === 'word' && hasPrinted))
         .slice()
         .sort((a, b) => a.tick - b.tick);
-    if (usable.length === 0) {
-        return [];
-    }
+    const facts: MovementTempoFacts = {
+        firstMeasure: 0,
+        printed: hasPrinted,
+        worded: marks.some((m) => m.kind === 'abs' && m.src === 'word'),
+        relativeFirst: usable[0] !== undefined && usable[0].kind !== 'abs',
+        rampOpenAtEnd: false,
+    };
     if (usable.some((m) => m.kind === 'abs' && m.src === 'word')) {
         warnings.add('tempo_inferred');
     }
@@ -1549,7 +1558,9 @@ const resolveTempos = (
         }
         const next = usable[i + 1];
         const limit = mark.tick + GRADUAL_TEMPO_BARS * barTicksAt(mark.tick);
-        const spanEnd = Math.min(endTick, limit, next ? next.tick : Number.POSITIVE_INFINITY);
+        const naturalEnd = Math.min(limit, next ? next.tick : Number.POSITIVE_INFINITY);
+        const spanEnd = Math.min(endTick, naturalEnd);
+        facts.rampOpenAtEnd = endTick < naturalEnd;
         const step = Math.max(1, beatTicksAt(mark.tick));
         const from: number = current;
         const target: number = from * (mark.kind === 'rit' ? RITARDANDO_FACTOR : ACCELERANDO_FACTOR);
@@ -1563,7 +1574,7 @@ const resolveTempos = (
         }
         current = target;
     }
-    return out;
+    return { tempos: out, facts };
 };
 
 /** Where a measure sits once padding is settled. */
@@ -2223,15 +2234,13 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         }
         return sigs[0] ?? { num: 4, den: 4 };
     };
-    const tempos = ctx.timeline
-        ? []
-        : resolveTempos(
-              tempoMarks,
-              endTick,
-              (tick) => barTicksOf(sigAtTick(tick)),
-              (tick) => Math.round((TICKS_PER_QUARTER * 4) / sigAtTick(tick).den),
-              ctx.warnings,
-          );
+    const { tempos, facts: tempoFacts } = resolveTempos(
+        ctx.timeline ? [] : tempoMarks,
+        endTick,
+        (tick) => barTicksOf(sigAtTick(tick)),
+        (tick) => Math.round((TICKS_PER_QUARTER * 4) / sigAtTick(tick).den),
+        ctx.warnings,
+    );
 
     // Dedupe holds: a fermata over a chord is one pause, not one per note.
     const holdByTick = new Map<number, ScoreHold>();
@@ -2250,6 +2259,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         clefs,
         tempos,
         holds: [...holdByTick.values()].sort((a, b) => a.tick - b.tick),
+        tempoFacts,
         repeats: raws.map((raw) => raw.repeat),
         measureTies,
         defaultBpm: tempos[0]?.bpm ?? null,
@@ -2298,6 +2308,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         throw new JobError(ERROR_CODES.musicXmlParseFailed, 'No MusicXML produced');
     }
     const measureTies: MeasureTieData[] = [];
+    const movementTempos: MovementTempoFacts[] = [];
     const combined: MusicalScore = {
         notes: [],
         measures: [],
@@ -2306,6 +2317,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         clefs: [],
         tempos: [],
         holds: [],
+        movementTempos,
         repeats: [],
         measureTies,
         defaultBpm: null,
@@ -2317,6 +2329,9 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     const warnings = new Set<string>();
     for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
+        for (const facts of parsed.movementTempos ?? []) {
+            movementTempos.push({ ...facts, firstMeasure: combined.measures.length });
+        }
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
         combined.timeSignatures.push(...parsed.timeSignatures);

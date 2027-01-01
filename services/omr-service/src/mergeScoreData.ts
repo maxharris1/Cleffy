@@ -3,6 +3,22 @@ import { activeTimeSigAt } from './seamCompare.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER, scoreDataSchema } from './scoreData.js';
 import type { ScoreData, ScoreTimeSig } from './scoreData.js';
 
+/**
+ * What one movement's tempo marks say about music outside its page range.
+ */
+export interface MovementTempoFacts {
+    /** Index in `measures` of the movement's first bar. */
+    firstMeasure: number;
+    /** A numeric rate is printed. */
+    printed: boolean;
+    /** A rate was read from a heading, even one that a printed number then overruled. */
+    worded: boolean;
+    /** The first mark in effect is a rit., accel. or "a tempo", so it needs a rate from earlier music. */
+    relativeFirst: boolean;
+    /** The music ran out while a gradual change was still in progress. */
+    rampOpenAtEnd: boolean;
+}
+
 export interface ScoreDataPart {
     score: ScoreData;
     pages: 'pdf' | 'shard';
@@ -11,6 +27,7 @@ export interface ScoreDataPart {
     /** Unresolved tie-starts at end of this part's MusicXML (from parse). */
     openTiesAtEnd?: number;
     returnWithoutOpening?: number;
+    movementTempos?: MovementTempoFacts[];
 }
 
 const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
@@ -242,6 +259,56 @@ const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): 
     return !(overlaps && page === later.sheets.from - 1);
 };
 
+/**
+ * Tempo joins where the two ranges, read apart, cannot give the full read's clock:
+ *
+ * - `tempo_ramp_at_seam`: the full read spreads a rit. or accel. past the join; the
+ *   earlier range squeezes it into its own last bars.
+ * - `tempo_context_at_start`: the full read bends or restores a rate printed before the
+ *   later range, which skips the mark because it has no rate to apply it to.
+ * - `tempo_word_vs_number`: a printed number overrules a heading's rate anywhere in the
+ *   movement, but only one range can see the number.
+ * - `tempo_repeat_entry`: the full read restores the rate in force at the repeat's
+ *   opening bar, which was printed before the later range.
+ *
+ * A movement that starts exactly at the join is read as a continuation of the earlier one.
+ */
+const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[] => {
+    const reasons: string[] = [];
+    const sharedPage = earlier.sheets.to >= later.sheets.from ? later.sheets.from - 1 : null;
+    const kept = withPdfPages(later).measures.filter((m) => m.page !== sharedPage);
+    if (kept.length === 0) {
+        return reasons;
+    }
+    const firstKept = kept[0]!.srcIndex ?? 0;
+    const outgoing = earlier.movementTempos?.at(-1);
+    const joining = later.movementTempos?.filter((movement) => movement.firstMeasure <= firstKept).at(-1);
+    if (outgoing?.rampOpenAtEnd) {
+        reasons.push(`tempo_ramp_at_seam sheets=${earlier.sheets.from}-${earlier.sheets.to}`);
+    }
+    if (outgoing && joining) {
+        if (joining.relativeFirst && (outgoing.printed || outgoing.worded)) {
+            reasons.push(`tempo_context_at_start sheet=${later.sheets.from}`);
+        }
+        const overruledBy = (word: MovementTempoFacts, number: MovementTempoFacts): boolean =>
+            word.worded && !word.printed && number.printed;
+        if (overruledBy(outgoing, joining) || overruledBy(joining, outgoing)) {
+            reasons.push(`tempo_word_vs_number sheet=${later.sheets.from}`);
+        }
+    }
+
+    const joiningMovementTick =
+        later.score.measures.find((m) => (m.srcIndex ?? 0) >= (joining?.firstMeasure ?? 0))?.tick ?? 0;
+    const firstRate = later.score.tempos?.find((tempo) => tempo.tick >= joiningMovementTick)?.tick;
+    if (firstRate !== undefined && (earlier.score.tempos?.length ?? 0) > 0) {
+        const beforeRate = new Set(kept.filter((m) => m.tick < firstRate).map((m) => m.srcIndex));
+        if (kept.some((m) => m.tick >= firstRate && m.srcIndex !== undefined && beforeRate.has(m.srcIndex))) {
+            reasons.push(`tempo_repeat_entry sheet=${later.sheets.from}`);
+        }
+    }
+    return reasons;
+};
+
 /** Whether parallel merge should fall back to a full serial Audiveris run. */
 export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons: string[] } => {
     const reasons: string[] = [];
@@ -266,6 +333,7 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
         if (orphanReturnPastOverlap(earlier, later)) {
             reasons.push(`repeat_opens_before sheet=${later.sheets.from}`);
         }
+        reasons.push(...tempoSeamReasons(earlier, later));
     }
     return { unsafe: reasons.length > 0, reasons };
 };
