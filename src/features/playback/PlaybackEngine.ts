@@ -31,11 +31,13 @@ const CLICK_STOP_S = 0.09;
 const MIN_NOTE_S = 0.05;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
+const RENDER_BLOCK_FRAMES = 128;
 const MAX_ACTIVE_SOURCES = 64;
 
 /** Structural subset of AudioContext used by the engine — mockable in tests. */
 export interface AudioContextLike {
     readonly currentTime: number;
+    readonly sampleRate: number;
     readonly state: string;
     readonly destination: unknown;
     createGain(): GainNodeLike;
@@ -112,6 +114,7 @@ interface ActiveNote {
     leadSec: number;
     gainValue: number;
     endAt: number;
+    stopAt: number;
 }
 
 type ClickKind = 'metronome' | 'count-in';
@@ -780,7 +783,8 @@ export class PlaybackEngine {
         // Start from the measured onset so no codec padding is heard —
         // decoded mp3s carry ~50 ms of it at the front.
         source.start(at, voice.onsetSec);
-        source.stop(endAt + RELEASE_STOP_S);
+        const stopAt = endAt + RELEASE_STOP_S;
+        source.stop(stopAt);
 
         const entry: ActiveNote = {
             source,
@@ -793,17 +797,15 @@ export class PlaybackEngine {
             leadSec,
             gainValue,
             endAt,
+            stopAt,
         };
         this.active.add(entry);
         source.onended = () => this.releaseNote(entry);
     }
 
     private retimeRelease(entry: ActiveNote, now: number): void {
-        if (entry.loopPass !== this.schedulingPass) {
-            return;
-        }
-        const note = this.score.notes[entry.noteIndex];
-        if (entry.endAt <= now || !note || entry.endTick !== note.t + note.d) {
+        const ctx = this.ctx;
+        if (!ctx || entry.loopPass !== this.schedulingPass || entry.endAt <= now) {
             return;
         }
         const endAt = Math.max(now, entry.soundAt + MIN_NOTE_S, this.timeOfTick(entry.endTick) - entry.leadSec);
@@ -815,7 +817,12 @@ export class PlaybackEngine {
         param.setValueAtTime(entry.gainValue, endAt);
         param.setTargetAtTime(0, endAt, RELEASE_TAU_S);
         entry.endAt = endAt;
-        this.replaceStop(entry.source, endAt + RELEASE_STOP_S);
+        const stopAt = endAt + RELEASE_STOP_S;
+        const driftFromCommittedStop = Math.abs(stopAt - entry.stopAt);
+        if (driftFromCommittedStop >= RENDER_BLOCK_FRAMES / ctx.sampleRate) {
+            entry.stopAt = stopAt;
+            this.replaceStop(entry.source, stopAt);
+        }
     }
 
     private releaseNote(entry: ActiveNote): void {
