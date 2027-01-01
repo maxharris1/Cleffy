@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 const SCRIPT = 'services/omr-service/scripts/check-engine-version.mjs';
 const MERGE = 'services/omr-service/src/mergeScoreData.ts';
 const REPEATS = 'services/omr-service/src/repeats.ts';
+const TIMELINE = 'services/omr-service/src/timeline.ts';
 const MUSICXML = 'services/omr-service/src/musicxml.ts';
 const MERGE_TEST = 'services/omr-service/src/mergeScoreData.test.ts';
 const REPEATS_TEST = 'services/omr-service/src/repeats.test.ts';
@@ -116,6 +117,7 @@ describe('check-engine-version', () => {
     it.each([
         { name: 'mergeScoreData.ts', paths: [MERGE] },
         { name: 'repeats.ts', paths: [REPEATS] },
+        { name: 'timeline.ts', paths: [TIMELINE] },
         { name: 'mergeScoreData.ts and repeats.ts', paths: [MERGE, REPEATS] },
         { name: 'musicxml.ts', paths: [MUSICXML] },
     ])('fails when $name changes at the same version', ({ paths }) => {
