@@ -1,18 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentType, type RefObject } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { ScoreStrip } from '@/features/playback/studio/ScoreStrip';
 import { StudioBar } from '@/features/playback/studio/StudioBar';
-import { studioSnapshotAt } from '@/features/playback/studio/timeline';
+import { studioSnapshotAt, type StudioSnapshot } from '@/features/playback/studio/timeline';
+import { prefersReducedMotion } from '@/lib/motion';
 import { useViewerStore } from '@/state/store';
 import type { ScoreData } from '@/types/scoreData';
 import { ArrowLeftIcon } from '@/ui/icons';
+
+export interface StudioGuideProps {
+    readonly snapshot: StudioSnapshot;
+    readonly muteRH: boolean;
+    readonly muteLH: boolean;
+    readonly reducedMotion: boolean;
+}
+
+export type StudioGuideRenderer = ComponentType<StudioGuideProps>;
 
 export interface StudioProps {
     readonly score: ScoreData;
     readonly title: string;
     readonly getEngine: () => PlaybackEngine | null;
     readonly onClose: () => void;
+    readonly guide?: StudioGuideRenderer;
+    readonly returnFocusTo?: RefObject<HTMLElement | null>;
     readonly warning?: string | null;
     readonly onDismissWarning?: () => void;
     readonly reviewApproved?: boolean;
@@ -34,13 +46,41 @@ export const Studio = ({
     title,
     getEngine,
     onClose,
+    guide: Guide,
+    returnFocusTo,
     warning,
     onDismissWarning,
     reviewApproved,
     onApproveReview,
 }: StudioProps) => {
     const loopRange = useViewerStore((s) => s.loopRange);
+    const muteRH = useViewerStore((s) => s.muteRH);
+    const muteLH = useViewerStore((s) => s.muteLH);
+    const reducedMotion = prefersReducedMotion();
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
+    const backRef = useRef<HTMLButtonElement>(null);
+    const previousFocus = useRef<HTMLElement | null>(null);
+    const closing = useRef(false);
+
+    const close = useCallback(() => {
+        closing.current = true;
+        onClose();
+    }, [onClose]);
+
+    const restoreFocus = useEffectEvent(() => {
+        if (!closing.current) return;
+        const trigger = returnFocusTo?.current;
+        const target = trigger?.isConnected ? trigger : previousFocus.current;
+        if (target?.isConnected) target.focus();
+    });
+
+    useEffect(() => {
+        if (document.activeElement instanceof HTMLElement) {
+            previousFocus.current ??= document.activeElement;
+        }
+        backRef.current?.focus();
+        return () => restoreFocus();
+    }, []);
 
     useEffect(() => {
         let frame: number | null = null;
@@ -81,12 +121,12 @@ export const Studio = ({
     useEffect(() => {
         const closeOnEscape = (event: KeyboardEvent) => {
             if (event.key === 'Escape' && !event.defaultPrevented) {
-                onClose();
+                close();
             }
         };
         window.addEventListener('keydown', closeOnEscape);
         return () => window.removeEventListener('keydown', closeOnEscape);
-    }, [onClose]);
+    }, [close]);
 
     return (
         <section
@@ -96,8 +136,9 @@ export const Studio = ({
         >
             <header className="flex flex-none items-center gap-2 border-b border-hairline px-2 pt-[var(--safe-top)]">
                 <button
+                    ref={backRef}
                     type="button"
-                    onClick={onClose}
+                    onClick={close}
                     className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors hover:bg-ink/5 motion-reduce:transition-none"
                 >
                     <ArrowLeftIcon size={16} />
@@ -108,10 +149,16 @@ export const Studio = ({
             <ScoreStrip
                 score={score}
                 snapshot={snapshot}
+                reducedMotion={reducedMotion}
                 loopRange={loopRange}
                 onSeek={(tick) => getEngine()?.seek(tick)}
                 className="m-3 min-h-0 flex-1"
             />
+            {Guide && (
+                <div className="flex-none px-3" data-studio-guide>
+                    <Guide snapshot={snapshot} muteRH={muteRH} muteLH={muteLH} reducedMotion={reducedMotion} />
+                </div>
+            )}
             <StudioBar
                 score={score}
                 tick={snapshot.tick}
