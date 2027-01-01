@@ -1247,6 +1247,44 @@ describe('tempo', () => {
         });
     });
 
+    describe('a direction whose sound is offset', () => {
+        const attributes = (divisions: number): string =>
+            ATTRS_44.replace('>4</divisions>', `>${divisions}</divisions>`);
+        const offsetTo = (offset: number): string =>
+            `<direction><offset sound="yes">${offset}</offset><sound tempo="60"/></direction>`;
+        const quarters = (count: number, divisions = 8): string => note('C', 4, divisions).repeat(count);
+
+        it.each<[name: string, opening: string, barTicks: number, tick: number]>([
+            [
+                'the last tick it can reach in a full bar',
+                attributes(480) + offsetTo(1919) + quarters(4, 480),
+                1920,
+                1919,
+            ],
+            ['a third of a beat at nine divisions', attributes(9) + offsetTo(3) + quarters(4, 9), 1920, 160],
+            ['a beat before a mark that ends the bar', attributes(8) + quarters(4) + offsetTo(-8), 1920, 1440],
+            ['the silent end of a short bar', attributes(8) + offsetTo(24) + quarters(1), 1920, 1440],
+            ['the fifth beat of a long bar', attributes(8) + offsetTo(36) + quarters(5), 2400, 2160],
+        ])('reaches %s', (_name, opening, barTicks, tick) => {
+            const score = parseMusicXmlString(wrap(`<measure number="1">${opening}</measure>`));
+            expect(score.measures[0]?.dTicks).toBe(barTicks);
+            expect(score.tempos).toEqual([{ tick, bpm: 60, src: 'sound' }]);
+        });
+
+        it.each<[name: string, divisions: number, offset: number, tick: number]>([
+            ['inside a pickup', 8, 4, 240],
+            ['not onto the downbeat after a pickup', 8, 8, 0],
+            ['not past the downbeat after a pickup', 8, 16, 0],
+            ['not to a fraction of a tick at seven divisions', 7, 1, 0],
+            ['not to a fraction of a tick at nine divisions', 9, 1, 0],
+        ])('moves %s', (_name, divisions, offset, tick) => {
+            const pickup = `<measure number="0" implicit="yes">${attributes(divisions)}${offsetTo(offset)}${quarters(1, divisions)}</measure>`;
+            const score = parseMusicXmlString(wrap(`${pickup}<measure number="1">${quarters(4, divisions)}</measure>`));
+            expect(score.measures.map((measure) => measure.tick)).toEqual([0, 480]);
+            expect(score.tempos).toEqual([{ tick, bpm: 60, src: 'sound' }]);
+        });
+    });
+
     describe('facts for the page-range join', () => {
         const factsOf = (...leads: string[]) =>
             parseMusicXmlString(wrap(leads.map((lead, i) => bar(i === 0 ? ATTRS_44 + lead : lead)).join('')))

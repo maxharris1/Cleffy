@@ -994,7 +994,7 @@ type RawEvent =
     | { k: 'dyn'; rel: number; staff: EventStaff; v: number }
     | { k: 'accentDyn'; rel: number; staff: EventStaff; toPiano: boolean }
     | { k: 'wedge'; rel: number; staff: EventStaff; dir: 'crescendo' | 'diminuendo' | 'stop'; num: number }
-    | { k: 'tempo'; rel: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
+    | { k: 'tempo'; rel: number; offsetTicks?: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
     | { k: 'gradual'; rel: number; kind: 'rit' | 'accel' | 'atempo' }
     /** `exact` is false when `num` or `den` is only the leading digits of a damaged field, such as `4?`. */
     | { k: 'time'; rel: number; num: number; den: number; exact: boolean }
@@ -1085,6 +1085,28 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
         return null;
     }
     return Math.round(parsed);
+};
+
+const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/offset/ */
+const directionTempoOffsetTicks = (direction: Elem, divisions: number): number | undefined => {
+    const [sound, ...otherSounds] = childElements(direction, 'sound');
+    const [offset, ...otherOffsets] = childElements(direction, 'offset');
+    if (!sound || !offset || otherSounds.length > 0 || otherOffsets.length > 0) {
+        return undefined;
+    }
+    const text = offset.textContent ?? '';
+    if (
+        standaloneSoundTempo(sound) === null ||
+        offset.getAttribute('sound') !== 'yes' ||
+        childElements(offset).length > 0 ||
+        !SIGNED_INTEGER_RE.test(text)
+    ) {
+        return undefined;
+    }
+    const scaled = Number(text) * TICKS_PER_QUARTER;
+    return Number.isSafeInteger(scaled) && scaled % divisions === 0 ? scaled / divisions : undefined;
 };
 
 const readTime = (time: Elem, rel: number): TimeEvent | null => {
@@ -1214,7 +1236,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm !== null) {
-                        events.push({ k: 'tempo', rel: cursor, qbpm, src: tempoSrc });
+                        const offsetTicks = directionTempoOffsetTicks(child, divisions);
+                        events.push({ k: 'tempo', rel: cursor, offsetTicks, qbpm, src: tempoSrc });
                     }
 
                     const wordsForTempo = child.getElementsByTagName('words').item(0) as Elem | null;
@@ -2253,7 +2276,9 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     break;
                 }
                 case 'tempo': {
-                    tempoMarks.push({ rel: ev.rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
+                    const target = ev.rel + (ev.offsetTicks ?? 0);
+                    const rel = target >= 0 && target < place.dTicks ? target : ev.rel;
+                    tempoMarks.push({ rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
                     break;
                 }
                 case 'gradual': {
