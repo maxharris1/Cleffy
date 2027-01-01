@@ -357,44 +357,28 @@ export const buildTempoMap = (score: ScoreData, scale: number, fallbackBpm: numb
     const tempos = score.tempos ?? [];
     const holds = score.holds ?? [];
 
-    const boundaries = new Set<number>([0]);
-    for (const tempo of tempos) {
-        boundaries.add(tempo.tick);
+    const tempoTicks = tempos.map((tempo) => tempo.tick);
+    const holdBeats = new Map<number, number>();
+    for (const { tick, beats } of holds) {
+        holdBeats.set(tick, Math.max(holdBeats.get(tick) ?? 0, beats));
     }
-    for (const hold of holds) {
-        boundaries.add(hold.tick);
-    }
-    const ticks = [...boundaries].sort((a, b) => a - b);
-
-    const bpmAt = (tick: number): number => {
-        let bpm = score.defaultBpm ?? fallbackBpm;
-        for (const tempo of tempos) {
-            if (tempo.tick > tick) {
-                break;
-            }
-            bpm = tempo.bpm;
-        }
-        return bpm;
-    };
-    const holdBeatsAt = (tick: number): number => {
-        let beats = 0;
-        for (const hold of holds) {
-            if (hold.tick === tick) {
-                beats = Math.max(beats, hold.beats);
-            }
-        }
-        return beats;
-    };
+    const ticks = [...new Set([0, ...tempoTicks, ...holdBeats.keys()])].sort((a, b) => a - b);
 
     const spt: number[] = [];
     const hold: number[] = [];
     const at: number[] = [];
+    let writtenBpm = score.defaultBpm ?? fallbackBpm;
+    let nextTempo = 0;
     for (let i = 0; i < ticks.length; i++) {
         const tick = ticks[i] ?? 0;
-        const bpm = Math.max(1, bpmAt(tick) * safeScale);
+        while (nextTempo < tempos.length && (tempoTicks[nextTempo] ?? 0) <= tick) {
+            writtenBpm = tempos[nextTempo]?.bpm ?? writtenBpm;
+            nextTempo += 1;
+        }
+        const bpm = Math.max(1, writtenBpm * safeScale);
         spt.push(secondsPerTick(bpm));
         // A hold is measured in beats, so it stretches with the practice tempo.
-        hold.push((holdBeatsAt(tick) * 60) / bpm);
+        hold.push(((holdBeats.get(tick) ?? 0) * 60) / bpm);
         if (i === 0) {
             at.push(0);
         } else {
