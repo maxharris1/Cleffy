@@ -18,7 +18,11 @@ const SCRIPT_NAMES = [
 
 const RESET_CALLS = ['vi.useRealTimers()', 'vi.unstubAllGlobals()', 'vi.unstubAllEnvs()', 'vi.resetModules()'] as const;
 
-const PAGE_ENTRIES = ['tests/ui/fixtures/libraryToast.tsx', 'tests/ui/fixtures/toolbarFirstTouch.tsx'] as const;
+const PAGE_ENTRIES = [
+    'tests/ui/fixtures/libraryToast.tsx',
+    'tests/ui/fixtures/pageCorrection.tsx',
+    'tests/ui/fixtures/toolbarFirstTouch.tsx',
+] as const;
 
 const JOB_INDENT = ' '.repeat(4);
 
