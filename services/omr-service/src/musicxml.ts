@@ -1123,6 +1123,8 @@ const directionTempoOffsetTicks = (direction: Elem, divisions: number | null): n
     }
     if (
         standaloneSoundTempo(sound) === null ||
+        // MusicXML does not define `time-only` on these two, so there it is damage.
+        [direction, offset].some((element) => element.hasAttribute('time-only')) ||
         NON_XML_SPACE_RE.test(sound.getAttribute('tempo') ?? '') ||
         offset.getAttribute('sound') !== 'yes'
     ) {

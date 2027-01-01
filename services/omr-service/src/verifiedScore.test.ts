@@ -1013,6 +1013,20 @@ describe('buildVerifiedScoreData', () => {
             expectTwins(threeBars({ 1: mark }), threeBars({ 1: unmoved }));
         });
 
+        it.each([
+            ['direction', 8],
+            ['direction', 20_000_000_000_000],
+            ['offset', 8],
+            ['offset', 20_000_000_000_000],
+        ])('leaves the tempo where it is written with time-only on its %s at %d divisions', (element, divisions) => {
+            const withMark = (mark: string): string => singlePart(bar(1, divisions, { 0: START, 1: mark }));
+            const mark = offsetBy(String(divisions));
+            const limited = mark.replace(`<${element}`, `$& time-only="2"`);
+
+            expect(expectTwins(withMark(limited), withMark(placed)).tempos).toEqual(changesAt(480));
+            expect(importBoth(withMark(mark)).tempos).toEqual(changesAt(960));
+        });
+
         it.each<[string, string, string]>([
             ['two sounds', offsetBy('16', SLOWER + SLOWER), direction(SLOWER, SLOWER)],
             ...['0', '-60', '60abc', '1e2'].map((tempo): [string, string, string] => {
