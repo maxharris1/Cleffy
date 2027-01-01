@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergeScoreDataParts, seamIsUnsafe, splitSheetRanges, splitSheetRangesOverlapping } from './mergeScoreData.js';
+import {
+    firstReturnWithoutOpening,
+    mergeScoreDataParts,
+    seamIsUnsafe,
+    splitSheetRanges,
+    splitSheetRangesOverlapping,
+} from './mergeScoreData.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
 
@@ -309,6 +315,7 @@ describe('seamIsUnsafe', () => {
             totalTicks: pages.length * 1920,
             measures: pages.map((page, i) => ({
                 n: i + 1,
+                srcIndex: i,
                 tick: i * 1920,
                 dTicks: 1920,
                 page,
@@ -318,10 +325,15 @@ describe('seamIsUnsafe', () => {
             })),
             systems: [0, 1].map((page) => ({ page, y0: 0.1, y1: 0.3 })),
         });
-    const sharedSheetReasons = (later: ScoreData, from: number): string[] =>
+    const sharedSheetReasons = (later: ScoreData, from: number, returnWithoutOpening?: number): string[] =>
         seamIsUnsafe([
             { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
-            { pages: 'shard', score: later, sheets: { from, to: from + 1 } },
+            {
+                pages: 'shard',
+                score: later,
+                sheets: { from, to: from + 1 },
+                ...(returnWithoutOpening === undefined ? {} : { returnWithoutOpening }),
+            },
         ]).reasons;
 
     it.each([
@@ -338,5 +350,37 @@ describe('seamIsUnsafe', () => {
         ['a repeat in a range that shares no sheet', onPages(0, 1, 0, 1), 3],
     ])('accepts %s', (_name, later, from) => {
         expect(sharedSheetReasons(later, from)).toEqual([]);
+    });
+
+    it.each([
+        ['past the shared sheet', onPages(0, 1), 2, 1, ['repeat_opens_before sheet=2']],
+        ['on a bar with no page position', onPages(-1, 1), 2, 0, ['repeat_opens_before sheet=2']],
+        ['when the measure index is absent', onPages(0, 1), 2, 5, ['repeat_opens_before sheet=2']],
+        ['in a range that shares no sheet', onPages(0, 1), 3, 0, ['repeat_opens_before sheet=3']],
+    ])('flags an orphan return %s', (_name, later, from, returnWithoutOpening, expected) => {
+        expect(sharedSheetReasons(later, from, returnWithoutOpening)).toEqual(expected);
+    });
+
+    it('accepts an orphan return on the shared sheet', () => {
+        expect(sharedSheetReasons(onPages(0, 1), 2, 0)).toEqual([]);
+    });
+
+    it('accepts an orphan return on the first range', () => {
+        const result = seamIsUnsafe([
+            { pages: 'shard', score: onPages(0, 1), sheets: { from: 1, to: 2 }, returnWithoutOpening: 1 },
+            { pages: 'shard', score: onPages(0, 1), sheets: { from: 2, to: 4 } },
+        ]);
+        expect(result).toEqual({ unsafe: false, reasons: [] });
+    });
+});
+
+describe('firstReturnWithoutOpening', () => {
+    const mark = (repeatForward = false, repeatBackward = false) => ({ repeatForward, repeatBackward });
+
+    it('finds a closing repeat before any opening repeat and ignores self-contained repeats', () => {
+        expect(firstReturnWithoutOpening([])).toBeUndefined();
+        expect(firstReturnWithoutOpening([mark(), mark(false, true), mark(true, false)])).toBe(1);
+        expect(firstReturnWithoutOpening([mark(true, false), mark(false, true)])).toBeUndefined();
+        expect(firstReturnWithoutOpening([mark(true, true)])).toBeUndefined();
     });
 });

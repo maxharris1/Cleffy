@@ -66,14 +66,16 @@ afterEach(() => {
     Object.assign(engine, stubs);
 });
 
-const analyze = async (pageCount: number): Promise<{ score: ScoreData; timings: JobTimings | undefined }> => {
+const analyze = async (
+    pageCount: number,
+): Promise<{ score: ScoreData; engineVersion: string; timings: JobTimings | undefined }> => {
     vi.stubGlobal('fetch', async () => new Response('%PDF-1.4'));
-    const ready: Array<{ score: ScoreData; timings: JobTimings | undefined }> = [];
+    const ready: Array<{ score: ScoreData; engineVersion: string; timings: JobTimings | undefined }> = [];
     await runJob(
         { documentId: 'shard-test', pdfSignedUrl: 'https://example.test/a.pdf', pageCount },
         {
             processing: async () => {},
-            ready: async (_id, score, _version, timings) => void ready.push({ score, timings }),
+            ready: async (_id, score, engineVersion, timings) => void ready.push({ score, engineVersion, timings }),
             failed: async (_id, code) => expect.unreachable(code),
         },
     );
@@ -668,6 +670,64 @@ describe('opening pickup after picture-only covers', () => {
         );
         expect(score.notes).toEqual(serial.notes);
         expect(score.totalTicks).toBe(serial.totalTicks);
+    });
+
+    const BLANK_SECOND = [inStaff, BARE_COVER, inStaff, inStaff];
+    const BLANK_THIRD = [inStaff, inStaff, BARE_COVER, inStaff, inStaff];
+
+    it.each([
+        [
+            'four sheets with blank second sheet (1..3)',
+            BLANK_SECOND,
+            repeatSheets(1, 3),
+            'repeat_opens_before sheet=2',
+            80,
+            19200,
+        ],
+        [
+            'five sheets with blank third sheet (2..5)',
+            BLANK_THIRD,
+            repeatSheets(2, 5),
+            'repeat_opens_before sheet=3',
+            112,
+            26880,
+        ],
+    ])(
+        'falls back to the full read when a repeat crosses a blank divider: %s',
+        async (_name, sheets, edit, reason, attacks, totalTicks) => {
+            const { score, engineVersion, timings } = await analyzeBook(sheets, edit);
+            const serial = serialBook(sheets, edit);
+            expect(score.notes).toHaveLength(attacks);
+            expect(score.notes).toEqual(serial.notes);
+            expect(score.totalTicks).toBe(totalTicks);
+            expect(score.totalTicks).toBe(serial.totalTicks);
+            expect(score.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex])).toEqual(
+                serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
+            );
+            expect(score.systems).toEqual(serial.systems);
+            expect(score).toEqual(serial);
+            expect(timings?.parallelPath).toBe('serial_fallback');
+            expect(timings?.parallelFallbackReasons).toContain(reason);
+            expect(engineVersion).toBe('audiveris-5.6.1+svc-17');
+        },
+    );
+
+    it.each([
+        ['plain blank divider', asPrinted, 48, 11520],
+        ['local repeat after blank second sheet (3..4)', repeatSheets(3, 4), 80, 19200],
+    ])('keeps the two-range merge for %s', async (_name, edit, attacks, totalTicks) => {
+        const { score, engineVersion, timings } = await analyzeBook(BLANK_SECOND, edit);
+        const serial = serialBook(BLANK_SECOND, edit);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.notes).toHaveLength(attacks);
+        expect(score.notes).toEqual(serial.notes);
+        expect(score.totalTicks).toBe(totalTicks);
+        expect(score.totalTicks).toBe(serial.totalTicks);
+        expect(score.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex])).toEqual(
+            serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
+        );
+        expect(score.systems).toEqual(serial.systems);
+        expect(engineVersion).toBe('audiveris-5.6.1+svc-17');
     });
 
     it.each([
