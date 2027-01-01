@@ -190,9 +190,32 @@ const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => ({
     engineVersion: `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`,
 });
 
+const LONG_BAR_EXTRA_TICKS = 480;
+const LONG_BAR_INDEX = 2;
+const LONG_BAR_SHIFT_FROM = SCORE.measures[LONG_BAR_INDEX + 1]!.tick;
+
+const LONG_BAR_SCORE: Partial<ScoreData> = {
+    timeSignatures: SCORE.timeSignatures.map((sig) =>
+        sig.tick >= LONG_BAR_SHIFT_FROM ? { ...sig, tick: sig.tick + LONG_BAR_EXTRA_TICKS } : sig,
+    ),
+    totalTicks: SCORE.totalTicks + LONG_BAR_EXTRA_TICKS,
+    measures: SCORE.measures.map((measure, i) =>
+        i === LONG_BAR_INDEX
+            ? { ...measure, dTicks: measure.dTicks + LONG_BAR_EXTRA_TICKS }
+            : i > LONG_BAR_INDEX
+              ? { ...measure, tick: measure.tick + LONG_BAR_EXTRA_TICKS }
+              : measure,
+    ),
+    notes: SCORE.notes.map((note) =>
+        note.t >= LONG_BAR_SHIFT_FROM ? { ...note, t: note.t + LONG_BAR_EXTRA_TICKS } : note,
+    ),
+    warnings: ['measure_overfull'],
+};
+
 const STATES = new Map([
     ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
     ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
+    ['long_bar', readyWith(LONG_BAR_SCORE)],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
     ['five_lines', readyWith(FIVE_LINES_SCORE)],
 ]);

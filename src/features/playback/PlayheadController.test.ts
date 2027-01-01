@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlayheadController, playheadRect } from '@/features/playback/PlayheadController';
 import { measureIndexAtPagePoint } from '@/features/playback/scoreTime';
-import { computeDocumentLayout } from '@/features/viewer/geometry';
+import { clampScroll, computeDocumentLayout, reanchorView } from '@/features/viewer/geometry';
 import type { DocumentLayout, ObscuredEdges } from '@/features/viewer/geometry';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { useViewerStore } from '@/state/store';
@@ -206,6 +206,7 @@ describe('PlayheadController following', () => {
         obscured?: ObscuredEdges;
         held?: boolean;
         score?: typeof tinyScore;
+        layout?: DocumentLayout;
     }
 
     const open = ({
@@ -215,6 +216,7 @@ describe('PlayheadController following', () => {
         obscured = { top: 0, bottom: 0 },
         held = false,
         score = tinyScore,
+        layout = LAYOUT,
     }: Setup) => {
         let now = 0;
         let tick = tickOf(measure);
@@ -230,7 +232,7 @@ describe('PlayheadController following', () => {
             getScore: () => score,
             lineEl,
             highlightEl,
-            getLayout: () => LAYOUT,
+            getLayout: () => layout,
             getRenderScale: () => renderScale,
             getViewportSize: () => viewport,
             getObscured: () => obscured,
@@ -277,8 +279,11 @@ describe('PlayheadController following', () => {
             controller.wake();
             advance(0);
         };
+        const setLayout = (next: DocumentLayout) => {
+            layout = next;
+        };
         settle();
-        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step, seek, zoom };
+        return { controller, lineEl, highlightEl, advance, settle, onScreen, lineShows, step, seek, zoom, setLayout };
     };
 
     afterEach(() => {
@@ -287,6 +292,148 @@ describe('PlayheadController following', () => {
         vi.unstubAllGlobals();
         store().resetPlayback();
         store().setView({ scale: 1, scrollX: 0, scrollY: 0 });
+    });
+
+    const originalSetView = store().setView;
+    const watchScroll = () => {
+        const writes = vi.fn(originalSetView);
+        useViewerStore.setState({ setView: writes });
+        return writes;
+    };
+    afterEach(() => useViewerStore.setState({ setView: originalSetView }));
+
+    describe('a page remeasured while paused', () => {
+        const page = { width: 612, height: 792 };
+        const obscured = { top: 60, bottom: 93 };
+        const paused = ({
+            spread = false,
+            scale = 1.6,
+            estimated = { ...page, width: page.width * 2.25 },
+            held = false,
+        } = {}) => {
+            const columns = spread ? 2 : 1;
+            const width = spread ? 896 : 390;
+            const height = 844;
+            const estimate = computeDocumentLayout([page, estimated], columns);
+            const actual = computeDocumentLayout([page, page], columns);
+            store().setPlaybackStatus('paused');
+            const player = open({ measure: 6, layout: estimate, viewport: { width, height }, obscured, scale, held });
+            player.step(7);
+            player.settle();
+            expect(player.lineShows()).toBe(!held);
+
+            const remeasure = () => {
+                const centered = reanchorView(store().view, estimate, actual, width, height, obscured);
+                const reanchored = clampScroll(centered, actual, width, height, obscured);
+                store().setView(reanchored);
+                const writes = watchScroll();
+                player.setLayout(actual);
+                player.zoom(reanchored.scale);
+                return { reanchored, writes };
+            };
+            return { ...player, remeasure };
+        };
+
+        describe.each([false, true])('reduced motion %s', (reduce) => {
+            it.each([
+                { name: 'portrait' },
+                { name: 'spread', spread: true },
+                { name: 'a tall line', scale: 2.05 },
+                { name: 'a horizontal shift', estimated: { ...page, width: 200 } },
+                { name: 'a height correction', scale: 3.6, estimated: { ...page, height: 360 } },
+            ])('recovers on the first frame and stays visible for $name', ({ name, ...options }) => {
+                vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+                const player = paused(options);
+                expect(frames).toHaveLength(0);
+                const { reanchored } = player.remeasure();
+                expect(player.lineShows(reanchored), name).toBe(false);
+                expect(player.lineShows(), JSON.stringify(player.onScreen(player.lineEl))).toBe(true);
+                const first = store().view;
+                expect(first.scale).toBe(reanchored.scale);
+                player.advance(400);
+                expect(player.lineShows()).toBe(true);
+                expect(store().view).toEqual(first);
+                expect(frames).toHaveLength(0);
+                player.controller.destroy();
+            });
+        });
+
+        it('leaves a visible line outside the comfort band in place', () => {
+            const player = paused({ estimated: { ...page, width: page.width * 1.25 } });
+            const { writes } = player.remeasure();
+            player.advance(400);
+            expect(player.lineShows()).toBe(true);
+            expect(player.onScreen(player.lineEl).top).toBeLessThan(obscured.top + 30);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it('respects a manual pan across measurement until following resumes', () => {
+            const player = paused();
+            player.controller.notifyUserGesture();
+            store().setView({ ...store().view, scrollY: 0 });
+            expect(store().followMode).toBe('on');
+            const { writes } = player.remeasure();
+            player.advance(400);
+            expect(writes).not.toHaveBeenCalled();
+            expect(player.lineShows()).toBe(false);
+            store().setFollowMode('suspended');
+            store().setFollowMode('on');
+            player.settle();
+            expect(player.lineShows()).toBe(true);
+            player.step(8);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it.each(['seek', 'resume'])('recovers again after a manual pan and a %s', (action) => {
+            const player = paused();
+            player.controller.notifyUserGesture();
+            store().setView({ ...store().view, scrollY: 0 });
+            if (action === 'seek') {
+                player.step(8);
+            } else {
+                store().setFollowMode('suspended');
+                store().setFollowMode('on');
+            }
+            player.settle();
+            expect(player.lineShows()).toBe(true);
+            const { reanchored } = player.remeasure();
+            expect(player.lineShows(reanchored)).toBe(false);
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
+        it.each(['off', 'suspended', 'held'] as const)('does not scroll while %s', (mode) => {
+            const player = paused({ held: mode === 'held' });
+            if (mode !== 'held') {
+                store().setFollowMode(mode);
+            }
+            const { writes } = player.remeasure();
+            player.advance(400);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+
+        it.each(['raster refresh', 'column switch'])('ignores a %s alone', (change) => {
+            store().setPlaybackStatus('paused');
+            const player = open({ measure: 7, scale: 2 });
+            store().setView({ ...store().view, scrollY: 0 });
+            expect(player.lineShows()).toBe(false);
+            const writes = watchScroll();
+            if (change === 'column switch') {
+                player.setLayout(computeDocumentLayout([page, page], 2));
+                player.controller.wake();
+                player.advance(0);
+            } else {
+                player.zoom(3);
+            }
+            player.advance(400);
+            expect(player.lineShows()).toBe(false);
+            expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
     });
 
     describe('across a wide measure', () => {
@@ -366,14 +513,6 @@ describe('PlayheadController following', () => {
                 player.controller.destroy();
             });
         });
-
-        const originalSetView = store().setView;
-        const watchScroll = () => {
-            const writes = vi.fn(originalSetView);
-            useViewerStore.setState({ setView: writes });
-            return writes;
-        };
-        afterEach(() => useViewerStore.setState({ setView: originalSetView }));
 
         it('leaves an idle pan and zoom alone until the tick moves', () => {
             const player = open(wide);

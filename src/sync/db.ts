@@ -141,6 +141,8 @@ export interface CachedScoreAnalysis {
     /** Practice tempo the user chose for this score (survives reloads). */
     bpmOverride?: number;
     fetchedAt: string;
+    /** score_analyses.updated_at of this row; a write never replaces a newer one. Absent on legacy rows. */
+    serverUpdatedAt?: string;
 }
 
 /** First-page render for the library row (local-only, never synced). */
