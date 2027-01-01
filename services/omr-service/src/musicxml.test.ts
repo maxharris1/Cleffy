@@ -804,6 +804,42 @@ describe('tempo', () => {
         expect(score.defaultBpm).toBe(120);
     });
 
+    it('reads tempo from a sound placed directly in the measure', () => {
+        const xml = wrap(
+            `<measure number="1">${ATTRS_44}<sound tempo="72"/>${note('C', 4, 4)}${note('D', 4, 4)}<sound tempo="105"/>${note('E', 4, 4)}${note('F', 4, 4)}</measure>` +
+                `<measure number="2"><sound tempo="84.6"/>${note('G', 4, 4)}${note('A', 4, 4)}${note('B', 4, 4)}${note('C', 5, 4)}</measure>`,
+        );
+        const score = parseMusicXmlString(xml);
+        expect(score.defaultBpm).toBe(72);
+        expect(score.tempos).toEqual([
+            { tick: 0, bpm: 72, src: 'sound' },
+            { tick: 960, bpm: 105, src: 'sound' },
+            { tick: 1920, bpm: 85, src: 'sound' },
+        ]);
+    });
+
+    it('reads a plain standalone sound tempo as a positive control', () => {
+        const score = parseMusicXmlString(wrap(bar(`${ATTRS_44}<sound tempo="90"/>`)));
+        expect(score.defaultBpm).toBe(90);
+        expect(score.tempos).toEqual([{ tick: 0, bpm: 90, src: 'sound' }]);
+    });
+
+    it.each<[string, string]>([
+        ['an offset child', '<sound tempo="90"><offset>2</offset></sound>'],
+        ['a time-only restriction', '<sound tempo="90" time-only="2"/>'],
+        ['a missing tempo attribute', '<sound dynamics="80"/>'],
+        ['trailing non-numeric text', '<sound tempo="72abc"/>'],
+        ['non-numeric text', '<sound tempo="abc"/>'],
+        ['scientific notation', '<sound tempo="1e2"/>'],
+        ['a nonfinite value', `<sound tempo="${'9'.repeat(400)}"/>`],
+        ['a zero tempo', '<sound tempo="0"/>'],
+        ['a negative tempo', '<sound tempo="-60"/>'],
+    ])('does not read a tempo from a standalone sound with %s', (_label, soundXml) => {
+        const score = parseMusicXmlString(wrap(bar(`${ATTRS_44}${soundXml}`)));
+        expect(score.defaultBpm).toBeNull();
+        expect(score.tempos).toEqual([]);
+    });
+
     it('infers a tempo from an Italian heading when no number is printed', () => {
         const score = parseMusicXmlString(wrap(bar(`${ATTRS_44}${words('Andantino.')}`) + bar()));
         expect(score.tempos).toEqual([{ tick: 0, bpm: 94, src: 'word' }]);
