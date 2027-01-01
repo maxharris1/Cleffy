@@ -112,6 +112,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: 'Some bars came out short and were padded, so notes there may fall early.',
     },
     {
+        code: 'missing_duration',
+        text: 'Playback skips notes with unreadable lengths. Later notes may start too early.',
+    },
+    {
         code: 'multiple_movements_concatenated',
         text: 'The pieces in this file play back to back as one, so bar numbers restart partway through.',
     },
@@ -132,7 +136,13 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
     },
 ];
 
-const REVIEW_BEFORE_PLAY = new Set(['meter_suspect', 'check_pickup', 'repeats_ignored', 'measure_geometry_mismatch']);
+const REVIEW_BEFORE_PLAY = new Set([
+    'meter_suspect',
+    'check_pickup',
+    'repeats_ignored',
+    'missing_duration',
+    'measure_geometry_mismatch',
+]);
 const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REVIEW_REASON = 'Several bars run long in a row. Check the beat before playing.';
 const DEFAULT_REVIEW_METER = { num: 4, den: 4 } as const;
