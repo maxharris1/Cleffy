@@ -107,7 +107,12 @@ export class PlayheadController {
     private lastLayout: DocumentLayout | null = null;
     private forceFollow = false;
 
-    private anim: { from: { x: number; y: number }; to: { x: number; y: number }; startedAt: number } | null = null;
+    private anim: {
+        from: { x: number; y: number };
+        to: { x: number; y: number };
+        startedAt: number;
+        resuming: boolean;
+    } | null = null;
 
     private unsubscribeStore: () => void;
 
@@ -293,6 +298,10 @@ export class PlayheadController {
         if (!measureChanged && !this.forceFollow) {
             const visible = inViewX(line.x);
             const afterX = this.anim ? line.x + view.scrollX - this.anim.to.x : line.x;
+            // Re-follow can start far off screen. Keep its destination while it still shows both edges.
+            if (this.anim?.resuming && inViewX(afterX)) {
+                return;
+            }
             if (!visible || !inViewX(afterX, comfort)) {
                 this.keepLineInViewX(view, targetAt(rect.x).scrollX, visible);
             }
@@ -322,7 +331,7 @@ export class PlayheadController {
             store.setView(target);
             return;
         }
-        this.glideTo(view, target.scrollX, target.scrollY);
+        this.glideTo(view, target.scrollX, target.scrollY, this.forceFollow && !inViewX(line.x));
     }
 
     private keepLineInViewX(view: ViewState, scrollX: number, visible: boolean): void {
@@ -333,6 +342,7 @@ export class PlayheadController {
             return;
         }
         if (this.anim && this.anim.to.y !== view.scrollY) {
+            this.anim.resuming = false;
             this.anim.from.x = scrollX;
             this.anim.to.x = scrollX;
             return;
@@ -343,11 +353,12 @@ export class PlayheadController {
         }
     }
 
-    private glideTo(view: ViewState, x: number, y: number): void {
+    private glideTo(view: ViewState, x: number, y: number, resuming = false): void {
         this.anim = {
             from: { x: view.scrollX, y: view.scrollY },
             to: { x, y },
             startedAt: performance.now(),
+            resuming,
         };
     }
 
@@ -397,6 +408,6 @@ export class PlayheadController {
         if (Math.abs(target.scrollX - anim.to.x) < 0.5 && Math.abs(target.scrollY - anim.to.y) < 0.5) {
             return;
         }
-        this.glideTo(view, target.scrollX, target.scrollY);
+        this.glideTo(view, target.scrollX, target.scrollY, anim.resuming);
     }
 }

@@ -438,6 +438,58 @@ describe('PlayheadController following', () => {
             player.controller.destroy();
         });
 
+        const resumeDuringPlayback = (offset: number, panY = 0) => {
+            const player = open(wide);
+            const barline = store().view;
+            const tick = tickOf(1) + offset;
+            store().setPlaybackStatus('playing');
+            player.controller.notifyUserGesture();
+            expect(store().followMode).toBe('suspended');
+            store().setView({ ...barline, scrollX: 0, scrollY: barline.scrollY + panY });
+            player.advance(16, tick);
+            expect(player.lineShows()).toBe(false);
+
+            store().setFollowMode('on');
+            player.advance(0);
+            expect(store().view.scrollX).toBe(0);
+            return { player, barline, tick };
+        };
+
+        it.each([
+            { offset: 300, panY: 0 },
+            { offset: 300, panY: 600 },
+            { offset: 403, panY: 0 },
+            { offset: 1500, panY: 0 },
+        ])('glides back during playback from tick +$offset with vertical pan $panY', ({ offset, panY }) => {
+            const { player, barline, tick } = resumeDuringPlayback(offset, panY);
+            player.advance(16, tick + 10);
+            const first = store().view.scrollX;
+            player.advance(80, tick + 60);
+            const midway = store().view.scrollX;
+            player.advance(184);
+            const settled = store().view;
+            expect(first).toBeGreaterThan(0);
+            expect(first).toBeLessThan(midway);
+            expect(midway).toBeLessThan(settled.scrollX);
+            expect(settled.scrollY).toBeCloseTo(barline.scrollY);
+            expect(player.lineShows()).toBe(true);
+            if (player.lineShows(barline)) {
+                expect(settled.scrollX).toBeCloseTo(barline.scrollX);
+            }
+            player.controller.destroy();
+        });
+
+        it('corrects a resume glide as soon as the barline would clip the advancing line', () => {
+            const { player, barline, tick } = resumeDuringPlayback(403);
+            player.advance(16, tick + 10);
+            player.advance(80, tick + 61);
+            expect(player.lineShows(barline)).toBe(false);
+            expect(player.lineShows()).toBe(true);
+            player.settle();
+            expect(player.lineShows()).toBe(true);
+            player.controller.destroy();
+        });
+
         it('keeps the barline anchor on resume when the line fits there', () => {
             const player = open(wide);
             const before = store().view;
