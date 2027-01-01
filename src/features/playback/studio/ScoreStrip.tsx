@@ -1,5 +1,5 @@
 import { RenderingCancelledException, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 
 import { measureIndexAtPagePoint, measureStartTick } from '@/features/playback/scoreTime';
 import type { StudioSnapshot } from '@/features/playback/studio/timeline';
@@ -32,6 +32,7 @@ interface PageView {
 interface Raster {
     readonly view: PageView;
     readonly buffer: HTMLCanvasElement;
+    readonly speculative: boolean;
     readonly failed: boolean;
 }
 
@@ -82,7 +83,7 @@ const pageBitmap = (pageSize: PageSize, stripScale: number) =>
         Math.min(window.devicePixelRatio || 1, MAX_DPR),
     );
 
-const drawPage = (view: PageView, onSettled: (raster: Raster) => void) => {
+const drawPage = (view: PageView, speculative: boolean, onSettled: (raster: Raster) => void) => {
     const buffer = document.createElement('canvas');
     let cancelled = false;
     let renderTask: RenderTask | null = null;
@@ -94,18 +95,25 @@ const drawPage = (view: PageView, onSettled: (raster: Raster) => void) => {
                 return;
             }
             const viewport = page.getViewport({ scale: view.pxPerBase });
-            buffer.width = Math.floor(viewport.width);
-            buffer.height = Math.floor(viewport.height);
+            const width = Math.floor(viewport.width);
+            const height = Math.floor(viewport.height);
+            if (speculative && width * height > MAX_PREPARED_PIXELS) {
+                freeCanvas(buffer);
+                onSettled({ view, buffer, speculative, failed: true });
+                return;
+            }
+            buffer.width = width;
+            buffer.height = height;
             renderTask = page.render({ canvas: buffer, viewport, background: 'rgba(255,255,255,1)' });
             await renderTask.promise;
             if (!cancelled) {
-                onSettled({ view, buffer, failed: false });
+                onSettled({ view, buffer, speculative, failed: false });
             }
         } catch (err) {
             freeCanvas(buffer);
             if (!cancelled && !(err instanceof RenderingCancelledException)) {
                 console.warn(`PDF page ${view.pageIndex + 1} failed to render`, err);
-                onSettled({ view, buffer, failed: true });
+                onSettled({ view, buffer, speculative, failed: true });
             }
         }
     };
@@ -175,7 +183,8 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
     };
 
     const onShownPage = raster && samePage(raster.view, shown) ? raster : null;
-    const settled = latest && sameView(latest.view, shown) ? latest : onShownPage;
+    const unprepared = latest !== null && latest.speculative && latest.failed;
+    const settled = latest && !unprepared && sameView(latest.view, shown) ? latest : onShownPage;
     const drawn = settled !== null && !settled.failed;
     const upToDate = settled !== null && sameView(settled.view, shown);
     const next = drawn && upToDate ? nextPage() : null;
@@ -189,12 +198,14 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
     const viewToDraw = upToDate ? next : shown;
     const pageToDraw = viewToDraw?.pageIndex ?? -1;
     const drawPxPerBase = viewToDraw?.pxPerBase ?? 0;
+    const drawsOnDemand = unprepared && sameView(latest.view, shown);
+    const startDraw = useEffectEvent((view: PageView) => drawPage(view, upToDate, setLatest));
     useEffect(() => {
         if (!doc || pageToDraw < 0) {
             return;
         }
-        return drawPage({ doc, pageIndex: pageToDraw, pxPerBase: drawPxPerBase }, setLatest);
-    }, [doc, pageToDraw, drawPxPerBase]);
+        return startDraw({ doc, pageIndex: pageToDraw, pxPerBase: drawPxPerBase });
+    }, [doc, pageToDraw, drawPxPerBase, drawsOnDemand]);
 
     // React runs this before the paint and before the cleanup above frees the bitmap.
     useLayoutEffect(() => {
