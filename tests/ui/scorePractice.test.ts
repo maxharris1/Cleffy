@@ -76,7 +76,11 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
     const withFixture = async (
         query: string,
         drive: (page: Page) => Promise<void>,
-        options: { viewport?: { width: number; height: number }; beforeLoad?: (page: Page) => Promise<void> } = {},
+        options: {
+            viewport?: { width: number; height: number };
+            beforeLoad?: (page: Page) => Promise<void>;
+            firstBar?: string;
+        } = {},
     ) => {
         const page = await browser!.newPage({ viewport: options.viewport ?? { width: 1280, height: 800 } });
         const problems: string[] = [];
@@ -100,7 +104,7 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
                 await options.beforeLoad(page);
             }
             await page.goto(`${origin.href}tests/ui/fixtures/scorePractice.html${query}`);
-            await measureLabel(page, 0).waitFor();
+            await page.getByText(options.firstBar ?? 'm. 0 / 14', { exact: true }).waitFor();
             await waitForNotation(page, 0);
             await drive(page);
             expect(problems).toEqual([]);
@@ -460,6 +464,192 @@ describe.skipIf(!CHROMIUM)('the score practice fixture in Chromium', () => {
         },
         60_000,
     );
+
+    describe('on a page of five uneven lines', () => {
+        const LINES = [
+            [0.015, 0.12],
+            [0.235, 0.29],
+            [0.302, 0.352],
+            [0.422, 0.55],
+            [0.697, 0.914],
+        ] as const;
+        const BAR_TICKS = 1920;
+        const HALF_PIXEL = 0.5;
+
+        interface Sample {
+            at: 'commit' | 'frame';
+            sheetTop: number;
+            sheetHeight: number;
+            stripWidth: number;
+            marks: { top: number; bottom: number; overhang: number }[];
+        }
+
+        const printedLines = (page: Page) =>
+            page.locator('canvas[data-strip-page="0"]').evaluate((element) => {
+                const canvas = element as HTMLCanvasElement;
+                const { data } = canvas
+                    .getContext('2d')!
+                    .getImageData(Math.round(0.1 * canvas.width), 0, 1, canvas.height);
+                const dark = (y: number) => y >= 0 && y < canvas.height && data[y * 4]! < 128;
+                const edges = Array.from({ length: canvas.height + 1 }, (_, y) => y).filter(
+                    (y) => dark(y) !== dark(y - 1),
+                );
+                return { edges, height: canvas.height };
+            });
+
+        const recordStrip = (page: Page) =>
+            page.evaluate(() => {
+                const samples: Sample[] = [];
+                const sample = (at: Sample['at']) => {
+                    const strip = document.querySelector('[data-strip-frame]')!.getBoundingClientRect();
+                    const sheet = document.querySelector('canvas[data-strip-page]')!.getBoundingClientRect();
+                    const marks = ['[data-strip-highlight]', '[data-strip-playhead]'].map((mark) => {
+                        const { top, bottom, left, right } = document.querySelector(mark)!.getBoundingClientRect();
+                        return {
+                            top: top - sheet.top,
+                            bottom: bottom - sheet.top,
+                            overhang: Math.max(
+                                strip.top - top,
+                                bottom - strip.bottom,
+                                strip.left - left,
+                                right - strip.right,
+                            ),
+                        };
+                    });
+                    samples.push({
+                        at,
+                        sheetTop: sheet.top - strip.top,
+                        sheetHeight: sheet.height,
+                        stripWidth: strip.width,
+                        marks,
+                    });
+                };
+                new MutationObserver(() => sample('commit')).observe(document.querySelector('[data-strip-frame]')!, {
+                    attributes: true,
+                    attributeFilter: ['style', 'class'],
+                    subtree: true,
+                });
+                const everyFrame = () => {
+                    sample('frame');
+                    requestAnimationFrame(everyFrame);
+                };
+                requestAnimationFrame(everyFrame);
+                Object.assign(window, { __stripSamples: samples });
+            });
+
+        const takeSamples = async (page: Page) => {
+            await page.waitForTimeout(PAST_GLIDE_MS);
+            return page.evaluate(() => (window as unknown as { __stripSamples: Sample[] }).__stripSamples.splice(0));
+        };
+
+        const lineMarked = ({ marks, sheetHeight }: Sample) =>
+            1 +
+            LINES.findIndex(([y0, y1]) =>
+                marks.every(
+                    ({ top, bottom }) =>
+                        Math.abs(top - y0 * sheetHeight) <= HALF_PIXEL &&
+                        Math.abs(bottom - y1 * sheetHeight) <= HALF_PIXEL,
+                ),
+            );
+
+        const expectInView = (samples: readonly Sample[], lines: readonly number[]) => {
+            const marked = samples.map(lineMarked);
+            const changes = samples.filter((_, i) => i > 0 && marked[i] !== marked[i - 1]);
+            expect(marked.filter((line, i) => line !== marked[i - 1])).toEqual(lines);
+            expect(changes.every(({ at }) => at === 'commit')).toBe(true);
+            const overhangs = samples.flatMap(({ marks }) => marks.map(({ overhang }) => overhang));
+            expect(Math.max(...overhangs)).toBeLessThanOrEqual(HALF_PIXEL);
+        };
+
+        const offsetsOn = (samples: readonly Sample[], line: number) =>
+            new Set(samples.filter((sample) => lineMarked(sample) === line).map(({ sheetTop }) => sheetTop)).size;
+
+        it.each([
+            { width: 1280, height: 800, resizedTo: 900 },
+            { width: 390, height: 844, resizedTo: 340 },
+        ])(
+            'keeps both marks in the strip in every frame at $width px wide',
+            async ({ width, height, resizedTo }) => {
+                const drive = async (page: Page) => {
+                    const host = page.getByRole('region', { name: 'Studio', exact: true });
+                    const next = host.getByRole('button', { name: 'Next measure' });
+                    const seek = host.getByRole('slider', { name: 'Seek position' });
+                    await page.getByRole('button', { name: 'Studio', exact: true }).click();
+                    await waitForStrip(page, 0);
+
+                    const printed = await printedLines(page);
+                    expect(printed.edges).toHaveLength(2 * LINES.length);
+                    LINES.flat().forEach((y, i) => {
+                        expect(Math.abs(printed.edges[i]! - y * printed.height)).toBeLessThanOrEqual(1);
+                    });
+
+                    await recordStrip(page);
+                    expectInView(await takeSamples(page), [1]);
+
+                    const step = async (from: number, to: number, motion: 'glide' | 'snap') => {
+                        await next.click();
+                        const samples = await takeSamples(page);
+                        expectInView(samples, [from, to]);
+                        const offsets = offsetsOn(samples, to);
+                        if (motion === 'snap') {
+                            expect(offsets).toBe(1);
+                        } else {
+                            expect(offsets).toBeGreaterThan(2);
+                        }
+                    };
+                    await step(1, 2, 'snap');
+                    await step(2, 3, 'glide');
+                    await step(3, 4, 'snap');
+                    await step(4, 5, 'snap');
+                    await step(5, 2, 'snap');
+
+                    await seek.fill('0');
+                    expectInView(await takeSamples(page), [2, 1]);
+
+                    for (const line of [1, 2]) {
+                        await seek.fill(String(BAR_TICKS));
+                        await takeSamples(page);
+                        const caughtMoving = await seek.evaluate(
+                            async (slider: HTMLInputElement, [glideTo, seekTo]) => {
+                                const sheet = document.querySelector('canvas[data-strip-page]')!.parentElement!;
+                                const moveTo = (tick: number) => {
+                                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+                                        slider,
+                                        String(tick),
+                                    );
+                                    slider.dispatchEvent(new Event('input', { bubbles: true }));
+                                };
+                                const nextFrame = () => new Promise(requestAnimationFrame);
+                                moveTo(glideTo!);
+                                let glide: Animation | undefined;
+                                for (let i = 0; i < 60 && !(Number(glide?.currentTime) > 0); i++) {
+                                    await nextFrame();
+                                    [glide] = sheet.getAnimations();
+                                }
+                                moveTo(seekTo!);
+                                return glide?.playState === 'running';
+                            },
+                            [2 * BAR_TICKS, (line - 1) * BAR_TICKS],
+                        );
+                        expect(caughtMoving).toBe(true);
+                        expectInView(await takeSamples(page), [2, 3, line]);
+                    }
+
+                    for (const newWidth of [resizedTo, width]) {
+                        await page.setViewportSize({ width: newWidth, height });
+                        const samples = await takeSamples(page);
+                        expectInView(samples, [2]);
+                        expect(new Set(samples.map(({ stripWidth }) => stripWidth)).size).toBe(2);
+                    }
+                };
+                await withFixture('?state=five_lines', drive, {
+                    viewport: { width, height },
+                    firstBar: 'm. 1 / 5',
+                });
+            },
+            60_000,
+        );
+    });
 
     it('keeps a muted hand, slower tempo and loop from Studio on a phone', async () => {
         await withFixture(
