@@ -1394,6 +1394,122 @@ describe('repeat structure', () => {
         );
         expect(parseMusicXmlString(xml).repeats[0]).toMatchObject({ endingStop: true });
     });
+
+    describe('repeat counts through score construction', () => {
+        const FORWARD = bl('<repeat direction="forward"/>', 'left');
+        const backward = (times?: string): string =>
+            bl(`<repeat direction="backward"${times === undefined ? '' : ` times="${times}"`}/>`);
+        const attrs = (beats: number): string =>
+            `<attributes><divisions>4</divisions><time><beats>${beats}</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>`;
+        const quarters = (steps: string, octave: number, staff: number): string =>
+            [...steps].map((step) => note(step, octave, 4, `<staff>${staff}</staff>`)).join('');
+        const pianoBar = (right: string, left: string): string =>
+            `${quarters(right, 5, 1)}<backup><duration>${right.length * 4}</duration></backup>${quarters(left, 3, 2)}`;
+        const measure = (body: string, attributes = '', number = 1): string =>
+            `<measure number="${number}">${attributes}${body}</measure>`;
+        const build = (measures: string) => buildScoreData(parseMusicXmlString(wrap(measures)), null);
+        const order = (measures: string) => build(measures).measures.map((m) => m.srcIndex);
+
+        const SKIPPED_NOTE = '<note><pitch><step>A</step><octave>5</octave></pitch><voice>1</voice></note>';
+        const section = (open: string, close: string, attributes = ''): string =>
+            measure(open + pianoBar('CDEF', 'CGEG'), attributes) +
+            measure(pianoBar('GFED', 'BGDG') + SKIPPED_NOTE + close);
+        const written = (sections: number) =>
+            build(Array.from({ length: sections }, (_, i) => section('', '', i === 0 ? attrs(4) : '')).join(''));
+        const expectWrittenOnce = (score: ReturnType<typeof build>, sections: number) => {
+            const plainScore = written(sections);
+            expect(plainScore.warnings).toEqual(expect.arrayContaining(['missing_duration', 'no_geometry']));
+            expect(score).toEqual({
+                ...plainScore,
+                warnings: expect.arrayContaining([...plainScore.warnings, 'repeats_ignored']),
+            });
+            expect(score.warnings).toHaveLength(plainScore.warnings.length + 1);
+            expect(score.measures.map((m) => m.srcIndex)).toEqual(Array.from({ length: sections * 2 }, (_, i) => i));
+            expect(score.totalTicks).toBe(sections * 2 * 1920);
+            expect(score.notes.filter((n) => n.h === 0)).toHaveLength(sections * 8);
+            expect(score.notes.filter((n) => n.h === 1)).toHaveLength(sections * 8);
+        };
+
+        const UNSUPPORTED = ['0', '1', '17', '99999999999999999999999999', '', '   ', '3x', '2.5', '-2'];
+
+        it.each(UNSUPPORTED)('plays the written bars once and keeps the warning for times="%s"', (times) => {
+            expectWrittenOnce(build(section(FORWARD, backward(times), attrs(4))), 1);
+        });
+
+        it.each(UNSUPPORTED)('falls back for the whole score when one section has times="%s"', (times) => {
+            const bad = backward(times);
+            expectWrittenOnce(build(section(FORWARD, bad, attrs(4)) + section(FORWARD, backward())), 2);
+            expectWrittenOnce(build(section(FORWARD, backward(), attrs(4)) + section(FORWARD, bad)), 2);
+        });
+
+        it.each([[backward('17') + backward('3')], [backward('3') + backward('17')], [backward('17') + backward()]])(
+            'keeps an unsupported count when a bar has two backward repeats: %s',
+            (close) => {
+                expectWrittenOnce(build(section(FORWARD, close, attrs(4))), 1);
+            },
+        );
+
+        it.each([
+            [undefined, 2],
+            ...Array.from({ length: 15 }, (_, i): [string, number] => [String(i + 2), i + 2]),
+            [' 3 ', 3],
+            ['&#9;3&#10;', 3],
+            ['+3', 3],
+            ['03', 3],
+            [' +0016 ', 16],
+        ])('performs times=%j as %i passes', (times, passes) => {
+            const score = build(section(FORWARD, backward(times), attrs(4)));
+            expect(score.measures.map((m) => m.srcIndex)).toEqual(Array.from({ length: passes }, () => [0, 1]).flat());
+            expect(score.totalTicks).toBe(passes * 2 * 1920);
+            expect(score.notes).toHaveLength(passes * 16);
+            expect(score.warnings).toContain('repeats_unrolled');
+            expect(score.warnings).not.toContain('repeats_ignored');
+        });
+
+        it('performs a one-bar section sixteen times', () => {
+            const score = build(measure(FORWARD + pianoBar('CDEF', 'CGEG') + backward('16'), attrs(4)));
+            expect(score.measures.map((m) => m.srcIndex)).toEqual(Array.from({ length: 16 }, () => 0));
+            expect(score.measures.map((m) => m.tick)).toEqual(Array.from({ length: 16 }, (_, i) => i * 1920));
+            expect(score.warnings).toContain('repeats_unrolled');
+        });
+
+        it('performs a repeated 3/4 section on 3/4 bar lengths', () => {
+            const score = build(
+                measure(FORWARD + pianoBar('CDE', 'CGE'), attrs(3)) + measure(pianoBar('FED', 'BGD') + backward('3')),
+            );
+            expect(score.measures.map((m) => m.srcIndex)).toEqual([0, 1, 0, 1, 0, 1]);
+            expect(score.measures.map((m) => m.dTicks)).toEqual(Array.from({ length: 6 }, () => 1440));
+            expect(score.totalTicks).toBe(6 * 1440);
+        });
+
+        it('returns to the top, but not into a pickup, without a forward repeat', () => {
+            const body = pianoBar('CDEF', 'CGEG');
+            expect(order(measure(body, attrs(4)) + measure(body + backward()))).toEqual([0, 1, 0, 1]);
+
+            const pickup = `<measure number="0" implicit="yes">${attrs(4)}${quarters('G', 4, 1)}</measure>`;
+            expect(order(pickup + measure(body) + measure(body + backward('3'), '', 2))).toEqual([0, 1, 2, 1, 2, 1, 2]);
+        });
+
+        it('takes endings in turn and keeps the written bars when no pass reaches one', () => {
+            const body = pianoBar('CDEF', 'CGEG');
+            const volta = (number: string, close = ''): string =>
+                measure(
+                    bl(`<ending number="${number}" type="start"/>`, 'left') +
+                        body +
+                        bl(`<ending number="${number}" type="stop"/>${close}`),
+                );
+            const opening = measure(FORWARD + body, attrs(4));
+            const back = (times = ''): string => `<repeat direction="backward"${times}/>`;
+
+            expect(order(opening + volta('1', back()) + volta('2'))).toEqual([0, 1, 0, 2]);
+            expect(order(opening + volta('1, 2', back(' times="3"')) + volta('3'))).toEqual([0, 1, 0, 1, 0, 2]);
+
+            const unmatched = build(opening + volta('1', back()) + volta('3'));
+            expect(unmatched.measures.map((m) => m.srcIndex)).toEqual([0, 1, 2]);
+            expect(unmatched.warnings).toContain('repeats_ignored');
+            expect(unmatched.warnings).not.toContain('repeats_unrolled');
+        });
+    });
 });
 
 describe('explicit ties across overfull bars', () => {
