@@ -1,6 +1,6 @@
 import '@/index.css';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
@@ -154,7 +154,6 @@ export const Fixture = () => {
     const [stripOpen, setStripOpen] = useState(false);
     const [reviewApproved, setReviewApproved] = useState(false);
     const studioButtonRef = useRef<HTMLButtonElement | null>(null);
-    const wasOpenRef = useRef(false);
     const { playbackFeature, getEngine, warning, dismissWarning } = usePlayback(DOC_ID, analysis);
 
     useEffect(() => {
@@ -162,13 +161,6 @@ export const Fixture = () => {
             .then((response) => response.arrayBuffer())
             .then(setPdf);
     }, []);
-
-    useLayoutEffect(() => {
-        if (wasOpenRef.current && !stripOpen) {
-            studioButtonRef.current?.focus();
-        }
-        wasOpenRef.current = stripOpen;
-    }, [stripOpen]);
 
     const closeStrip = useCallback(() => {
         setStripOpen(false);
@@ -195,6 +187,7 @@ export const Fixture = () => {
                                 onDismissWarning={dismissWarning}
                                 reviewApproved={reviewApproved}
                                 onApproveReview={approveReview}
+                                returnFocusTo={studioButtonRef}
                                 onClose={closeStrip}
                             />
                         ) : null}
