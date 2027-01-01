@@ -1,5 +1,6 @@
 import { emitTiedNotes } from './musicxml.js';
 import type { MeasureRepeatMarks, MeasureTieData, TieSegment } from './musicxml.js';
+import { remapStateEvents } from './timeline.js';
 
 /**
  * Turn engraved repeat structure into the order the measures are actually
@@ -152,47 +153,6 @@ interface Segment extends TieSegment {
     /** Where the printed bar sits in the original timeline. */
     srcTick: number;
 }
-
-/**
- * State events (time/key/clef/tempo) describe what is in force from a tick
- * onward, so they cannot simply be copied: a jump can land in the middle of a
- * span. Walk the performance and re-emit whenever the value in force at a
- * segment's start differs from what the performed timeline last said.
- */
-const remapStateEvents = <T extends { tick: number }>(events: readonly T[], segments: readonly Segment[]): T[] => {
-    if (events.length === 0) {
-        return [];
-    }
-    const sorted = [...events].sort((a, b) => a.tick - b.tick);
-    const inForceAt = (tick: number): T | undefined => {
-        let found: T | undefined;
-        for (const e of sorted) {
-            if (e.tick > tick) {
-                break;
-            }
-            found = e;
-        }
-        return found;
-    };
-
-    const out: T[] = [];
-    let emitted: T | undefined;
-    for (const seg of segments) {
-        const active = inForceAt(seg.srcTick);
-        if (active && active !== emitted) {
-            out.push({ ...active, tick: seg.destTick });
-            emitted = active;
-        }
-        // Anything changing strictly inside this bar keeps its offset.
-        for (const e of sorted) {
-            if (e.tick > seg.srcTick && e.tick < seg.srcTick + seg.dTicks) {
-                out.push({ ...e, tick: seg.destTick + (e.tick - seg.srcTick) });
-                emitted = e;
-            }
-        }
-    }
-    return out;
-};
 
 const cloneNotes = <N extends { t: number; d: number }>(notes: readonly N[], segments: readonly Segment[]): N[] => {
     const out: N[] = [];
