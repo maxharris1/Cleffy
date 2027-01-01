@@ -8,6 +8,7 @@ import {
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
+import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
 
 export type ScoreAnalysisState =
@@ -29,18 +30,29 @@ export type ScoreAnalysisState =
 interface Visit {
     docId: string;
     submission: { superseded: boolean } | null;
-    /** Latest row `updated_at` seen, in epoch ms. 0 means no row, null means nothing heard yet. */
+    /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
     latestRowAt: number | null;
 }
 
-/** Record a row's version and say whether it is later than every version this visit had seen. */
-const isNewVersion = (visit: Visit, updatedAt: string): boolean => {
-    const at = Date.parse(updatedAt);
-    if (visit.latestRowAt !== null && at <= visit.latestRowAt) {
-        return false;
-    }
-    visit.latestRowAt = at;
-    return true;
+/** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
+const toMicros = (timestamp: string): number => {
+    const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? '';
+    return Math.floor(Date.parse(timestamp) / 1000) * 1e6 + Number(fraction.slice(0, 6).padEnd(6, '0'));
+};
+
+const isLive = (status: ScoreAnalysisStatus, updatedAt: string): boolean =>
+    (status === 'pending' || status === 'processing') && !isProcessingStale(updatedAt);
+
+/**
+ * Record a row's version and say whether it outranks a Generate reply still to come.
+ * A later version does. So does the latest version while its job is live, even if it
+ * was seen before, because a refusal would hide that job and stop the poll.
+ */
+const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: string): boolean => {
+    const at = toMicros(updatedAt);
+    const latest = visit.latestRowAt ?? 0;
+    visit.latestRowAt = Math.max(latest, at);
+    return at > latest || (at === latest && isLive(status, updatedAt));
 };
 
 /** Fallback poll while pending/processing — Realtime is primary. */
@@ -103,9 +115,9 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 set({ kind: 'none' });
                 return;
             }
-            // The first row a visit reads may predate the click, so it only sets the baseline.
-            const hadBaseline = visit.latestRowAt !== null;
-            if (isNewVersion(visit, status.updatedAt) && hadBaseline && submissionAtRead) {
+            // A finished job in the first row a visit reads may predate the click, so it only sets the baseline.
+            const canOutrank = visit.latestRowAt !== null || isLive(status.status, status.updatedAt);
+            if (outranksGenerate(visit, status.status, status.updatedAt) && canOutrank && submissionAtRead) {
                 submissionAtRead.superseded = true;
             }
             if (status.status === 'failed') {
@@ -221,7 +233,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
             }
-            if (isNewVersion(visit, msg.updated_at) && visit.submission) {
+            if (outranksGenerate(visit, msg.status, msg.updated_at) && visit.submission) {
                 visit.submission.superseded = true;
             }
             switch (msg.status) {
