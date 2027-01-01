@@ -122,6 +122,26 @@ const skipsPage2: ScoreData = {
     systems: tinyScore.systems.map((system) => (system.page === 1 ? { ...system, page: 2 } : system)),
 };
 
+const onOnePage = (...extents: [number, number][]): ScoreData => ({
+    ...tinyScore,
+    totalTicks: extents.length * 1920,
+    timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+    systems: extents.map(([y0, y1]) => ({ page: 0, y0, y1 })),
+    measures: extents.map((_, i) => ({
+        n: i + 1,
+        tick: i * 1920,
+        dTicks: 1920,
+        page: 0,
+        sys: i,
+        x0: 0.1,
+        x1: 0.9,
+        sl: [{ x: 0.15, t: 0 }],
+    })),
+    notes: [],
+});
+
+const fiveLines = onOnePage([0.015, 0.12], [0.235, 0.29], [0.302, 0.352], [0.422, 0.55], [0.697, 0.914]);
+
 const size = ({ width, height }: HTMLCanvasElement) => [width, height];
 
 beforeEach(() => {
@@ -545,5 +565,135 @@ describe('ScoreStrip', () => {
         for (const freed of [...canvases, ...rasters.map((raster) => raster.canvas)]) {
             expect(size(freed)).toEqual([0, 0]);
         }
+    });
+});
+
+describe('same-page line changes', () => {
+    let animations: Animation[] = [];
+
+    beforeEach(() => {
+        animations = [];
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        Element.prototype.getAnimations = () => animations;
+    });
+
+    afterEach(() => {
+        Reflect.deleteProperty(Element.prototype, 'getAnimations');
+    });
+
+    const open = async (score: ScoreData, line: number, props: Partial<ScoreStripProps> = {}) => {
+        const { rasters, value } = fakePdf();
+        const onLine = (n: number, ticksIn = 0) => ({ ...at((n - 1) * 1920 + ticksIn, score), ...props });
+        const view = await mount(value, onLine(line));
+        await rasters[0]!.finish();
+        return {
+            rasters,
+            sheet: view.sheet,
+            tickTo: (n: number, ticksIn: number) => view.showNow(onLine(n, ticksIn)),
+            settle: () => fireEvent.transitionEnd(view.sheet()),
+            moveTo: (n: number) => {
+                const before = view.sheet().style.transform;
+                view.showNow(onLine(n));
+                expect(view.sheet().style.transform).not.toBe(before);
+                return view.sheet().classList.contains('transition-none') ? 'snap' : 'glide';
+            },
+        };
+    };
+
+    it.each([
+        [1, 2, 'snap'],
+        [2, 3, 'glide'],
+        [3, 2, 'glide'],
+        [3, 4, 'snap'],
+        [4, 5, 'snap'],
+        [5, 2, 'snap'],
+        [2, 1, 'snap'],
+    ])('from line %i to line %i: %s', async (from, to, motion) => {
+        const strip = await open(fiveLines, from);
+        expect(strip.moveTo(to)).toBe(motion);
+    });
+
+    it('decides each move of a walk on its own and never draws the page again', async () => {
+        const strip = await open(fiveLines, 1);
+        const walk = [2, 3, 2, 3, 4, 5, 2, 1].map((line) => {
+            const motion = strip.moveTo(line);
+            strip.settle();
+            return motion;
+        });
+        expect(walk).toEqual(['snap', 'glide', 'glide', 'glide', 'snap', 'snap', 'snap', 'snap']);
+        expect(strip.rasters).toHaveLength(1);
+    });
+
+    it.each([
+        [1, 'snap'],
+        [2, 'glide'],
+    ])('a seek to line %i while line 2 glides to line 3: %s', async (line, motion) => {
+        const strip = await open(fiveLines, 2);
+        expect(strip.moveTo(3)).toBe('glide');
+        expect(strip.moveTo(line)).toBe(motion);
+    });
+
+    const staggered = onOnePage([0.1, 0.3], [0.2, 0.3], [0.31, 0.36]);
+
+    it('counts the offsets of a glide until it ends', async () => {
+        const interrupted = await open(staggered, 1);
+        expect(interrupted.moveTo(2)).toBe('glide');
+        expect(interrupted.moveTo(3)).toBe('snap');
+        cleanup();
+
+        const settled = await open(staggered, 1);
+        expect(settled.moveTo(2)).toBe('glide');
+        settled.settle();
+        expect(settled.moveTo(3)).toBe('glide');
+    });
+
+    it('ignores the end of an earlier glide that arrives during the next one', async () => {
+        const strip = await open(staggered, 1);
+        expect(strip.moveTo(2)).toBe('glide');
+        animations = [{} as Animation];
+        strip.settle();
+        expect(strip.moveTo(3)).toBe('snap');
+    });
+
+    it('snaps mid-glide to a line that shares the sheet offset but starts above the strip', async () => {
+        const strip = await open(onOnePage([0.01, 0.03], [0.11, 0.13], [0.13, 0.33]), 3);
+        expect(strip.moveTo(2)).toBe('glide');
+        strip.tickTo(1, 0);
+        expect(strip.sheet()).toHaveClass('transition-none');
+    });
+
+    it('stays snapped through the ticks that follow a snap', async () => {
+        const strip = await open(fiveLines, 1);
+        expect(strip.moveTo(2)).toBe('snap');
+        strip.tickTo(2, 10);
+        expect(strip.sheet()).toHaveClass('transition-none');
+    });
+
+    it('keeps the easing of a glide and drops it under reduced motion', async () => {
+        const moving = await open(fiveLines, 2);
+        moving.moveTo(3);
+        expect(moving.sheet()).toHaveClass('transition-transform', 'duration-200', 'ease-out');
+        cleanup();
+
+        const asked = await open(fiveLines, 2, { reducedMotion: true });
+        expect(asked.moveTo(3)).toBe('snap');
+        cleanup();
+
+        vi.stubGlobal('matchMedia', () => ({ matches: true }));
+        const system = await open(fiveLines, 2);
+        expect(system.moveTo(3)).toBe('snap');
+    });
+
+    it('reads no layout on ticks or line changes', async () => {
+        const strip = await open(fiveLines, 1);
+        const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+        const styles = vi.spyOn(window, 'getComputedStyle');
+        for (const line of [1, 2, 3, 4, 5]) {
+            for (const ticksIn of [0, 480, 960]) {
+                strip.tickTo(line, ticksIn);
+            }
+        }
+        const reads = [rects.mock.calls.length, styles.mock.calls.length];
+        expect(reads).toEqual([0, 0]);
     });
 });

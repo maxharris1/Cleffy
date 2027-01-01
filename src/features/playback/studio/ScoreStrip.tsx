@@ -1,5 +1,14 @@
 import { RenderingCancelledException, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useEffectEvent,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type MouseEvent,
+    type TransitionEvent,
+} from 'react';
 
 import { measureIndexAtPagePoint, measureStartTick } from '@/features/playback/scoreTime';
 import type { StudioSnapshot } from '@/features/playback/studio/timeline';
@@ -36,6 +45,14 @@ interface Raster {
     readonly failed: boolean;
 }
 
+interface Travel {
+    readonly system: System;
+    readonly viewTop: number;
+    readonly minViewTop: number;
+    readonly maxViewTop: number;
+    readonly snapped: boolean;
+}
+
 const SYSTEM_PAD = 0.025;
 const MAX_DPR = 2;
 const MAX_PREPARED_PIXELS = 3_145_728;
@@ -50,11 +67,33 @@ const fitStrip = (box: PageSize, page: PageSize, system: System, systems: readon
     const scale = Math.min(box.width / page.width, box.height / (viewHeight * page.height));
     return {
         scale,
+        viewHeight,
         viewTop: Math.min(1 - viewHeight, Math.max(0, middle - viewHeight / 2)),
         width: page.width * scale,
         height: page.height * scale,
         frameHeight: viewHeight * page.height * scale,
     };
+};
+
+const travelTo = (
+    from: Travel | null,
+    system: System,
+    { viewTop, viewHeight }: ReturnType<typeof fitStrip>,
+    canGlide: boolean,
+): Travel => {
+    const arrived = { system, viewTop, minViewTop: viewTop, maxViewTop: viewTop };
+    if (!from || from.system.page !== system.page) {
+        return { ...arrived, snapped: false };
+    }
+    if (from.system === system && from.viewTop === viewTop) {
+        return from;
+    }
+    const minViewTop = Math.min(from.minViewTop, viewTop);
+    const maxViewTop = Math.max(from.maxViewTop, viewTop);
+    const staysInView = maxViewTop <= system.y0 && minViewTop + viewHeight >= system.y1;
+    return canGlide && staysInView
+        ? { system, viewTop, minViewTop, maxViewTop, snapped: false }
+        : { ...arrived, snapped: true };
 };
 
 const percent = (fraction: number) => `${fraction * 100}%`;
@@ -218,7 +257,20 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
         canvas.getContext('2d')?.drawImage(settled.buffer, 0, 0);
     }, [settled]);
 
-    const glides = drawn && !(reducedMotion ?? prefersReducedMotion());
+    const canGlide = drawn && !(reducedMotion ?? prefersReducedMotion());
+    const [lastTravel, setTravel] = useState<Travel | null>(null);
+    const travel = strip && travelTo(lastTravel, system, strip, canGlide);
+    if (travel !== lastTravel) {
+        setTravel(travel);
+    }
+    const glides = canGlide && !travel?.snapped;
+
+    const endGlide = (event: TransitionEvent<HTMLDivElement>) => {
+        // Chromium can deliver the previous glide's transitionend after the next glide has started.
+        if (event.currentTarget.getAnimations().length === 0) {
+            setTravel((last) => last && { ...last, minViewTop: last.viewTop, maxViewTop: last.viewTop });
+        }
+    };
 
     const seekToTap = (event: MouseEvent<HTMLDivElement>) => {
         const sheet = event.currentTarget.getBoundingClientRect();
@@ -252,6 +304,7 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
                     <div
                         key={pageIndex}
                         onClick={onSeek ? seekToTap : undefined}
+                        onTransitionEnd={endGlide}
                         className={`absolute left-0 top-0 ${onSeek ? 'cursor-pointer' : ''} ${
                             glides ? 'transition-transform duration-200 ease-out' : 'transition-none'
                         }`}
