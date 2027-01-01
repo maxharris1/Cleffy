@@ -748,6 +748,7 @@ describe('review before playing an uncertain score', () => {
         ['check_pickup', PICKUP_REASON],
         ['repeats_ignored', /first and second endings/i],
         ['measure_geometry_mismatch', /stopped lining up with the page/i],
+        ['missing_duration', /skips notes with unreadable lengths/i],
     ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
         const { engine } = renderBar({ state: readyState([code]) });
 
@@ -830,6 +831,21 @@ describe('review before playing an uncertain score', () => {
         rerender(<TransportBar {...props} state={readyState(['meter_suspect'])} />);
         expect(screen.getByRole('button', { name: /preview anyway/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('previews a skipped-note score from the keyboard and asks again for a different score', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['missing_duration']) });
+        const preview = () => screen.getByRole('button', { name: /preview anyway/i });
+        const play = () => screen.getByRole('button', { name: 'Play' });
+        for (const key of ['{Enter}', ' ']) {
+            expect(play()).toBeDisabled();
+            preview().focus();
+            await userEvent.keyboard(key);
+            expect(play()).toBeEnabled();
+            rerender(<TransportBar {...props} state={readyState(['missing_duration'])} />);
+            expect(preview()).toBeInTheDocument();
+        }
+        expect(play()).toBeDisabled();
     });
 
     it('clears consent across a regeneration cycle', async () => {
@@ -955,7 +971,14 @@ describe('shared playback helpers', () => {
         [['check_pickup', 'meter_suspect'], /don't match their time signature/i],
         [['check_pickup', 'meter_suspect', 'repeats_ignored'], /first and second endings/i],
         [['measure_geometry_mismatch', 'check_pickup'], PICKUP_REASON],
-    ])('ranks the pickup reason among %j', (warnings, reason) => {
+        [['missing_duration', 'repeats_ignored'], /first and second endings/i],
+        [['missing_duration', 'meter_suspect'], /don't match their time signature/i],
+        [['missing_duration', 'check_pickup'], PICKUP_REASON],
+        [
+            ['measure_geometry_mismatch', 'missing_duration'],
+            /^Playback skips notes with unreadable lengths\. Later notes may start too early\.$/,
+        ],
+    ])('ranks the review reasons among %j', (warnings, reason) => {
         expect(reviewBeforePlayReason(withWarnings(warnings))).toMatch(reason);
         expect(reviewBeforePlayReason(withWarnings([...warnings].reverse()))).toMatch(reason);
     });
