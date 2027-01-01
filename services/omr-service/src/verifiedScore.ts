@@ -4,7 +4,7 @@ import AdmZip from 'adm-zip';
 
 import { buildScoreData } from './buildScoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
-import { extractMxl, parseMusicXmlString } from './musicxml.js';
+import { extractMxl, normalizeLineEndings, parseMusicXmlString } from './musicxml.js';
 import type { MusicalScore } from './musicxml.js';
 import { TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
@@ -46,6 +46,7 @@ const parseStrictXml = (source: string): Document => {
     const xml = source.replace(/^\uFEFF/, '');
     checkWellFormed(xml);
     return new DOMParser({
+        normalizeLineEndings,
         onError: (_level, message) => {
             // Raised for any U+FFFD, which is legal XML (a title in another encoding).
             if (!message.startsWith('Unicode replacement character')) {

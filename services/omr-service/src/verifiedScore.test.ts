@@ -963,6 +963,16 @@ describe('buildVerifiedScoreData', () => {
             expect(tempos?.at(-1)?.tick).toBe((unmoved?.at(-1)?.tick ?? 0) + TICKS_PER_QUARTER);
         });
 
+        it.each(['\u0085', '\u2028', '\u2029'])(
+            'treats a literal %j as padding everywhere but in an offset',
+            (space) => {
+                const marked = (mark: string): string =>
+                    threeBars({ 1: mark }).replaceAll('<duration>8<', `<duration>${space}8${space}<`);
+                expectTwins(marked(offsetBy(`${space}8`)), threeBars({ 1: placed }));
+                expectTwins(marked(offsetBy('8')), threeBars({ 2: placed }));
+            },
+        );
+
         const direction = (...children: string[]): string => `<direction>${WORDS}${children.join('')}</direction>`;
         const YES = '<offset sound="yes">16</offset>';
         const metronomeMark = `<direction-type>${metronome(60)}</direction-type>`;

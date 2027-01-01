@@ -622,6 +622,12 @@ const childElements = (parent: Elem, name?: string): Elem[] => {
     return out;
 };
 
+/**
+ * By default xmldom also turns U+0085, U+2028 and U+2029 into newlines, which XML 1.0 does not, so a number
+ * padded with one looks valid. U+0085 becomes U+2028 because `trim` and `\s` do not count it as a space.
+ */
+export const normalizeLineEndings = (xml: string): string => xml.replace(/\r\n?/g, '\n').replace(/\u0085/g, '\u2028');
+
 const firstChild = (parent: Elem, name: string): Elem | null => childElements(parent, name)[0] ?? null;
 
 const childText = (parent: Elem, name: string): string | null => {
@@ -742,7 +748,7 @@ interface PartCandidate {
  * do not become the play-along timeline.
  */
 export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore => {
-    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    const doc = new DOMParser({ normalizeLineEndings }).parseFromString(xml, 'text/xml');
     const root = doc.documentElement;
     if (!root || root.nodeName !== 'score-partwise') {
         throw new JobError(ERROR_CODES.musicXmlParseFailed, `Unsupported root <${root?.nodeName ?? 'none'}>`);
