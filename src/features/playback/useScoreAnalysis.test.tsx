@@ -1,8 +1,9 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import type * as ScoreAnalysisService from '@/features/playback/scoreAnalysisService';
+import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
 import { useScoreAnalysis, type ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { useViewerStore } from '@/state/store';
@@ -317,9 +318,218 @@ describe('useScoreAnalysis', () => {
     });
 });
 
-describe('reply ownership', () => {
-    const processing = (progress: number): ScoreAnalysisState => ({ kind: 'processing', progress });
+const processing = (progress: number | null): ScoreAnalysisState => ({ kind: 'processing', progress });
 
+describe('a same-version refresh keeps the page count', () => {
+    const version = '2026-01-01T12:00:00.000123Z';
+    const newer = '2026-01-01T12:00:00.000124Z';
+    const older = '2026-01-01T12:00:00.000122Z';
+    const row = (progress: number | null, updated_at = version) => ({
+        status: 'processing' as const,
+        updated_at,
+        error: null,
+        progress,
+    });
+
+    beforeEach(() => {
+        vi.useFakeTimers({ now: Date.parse(version), toFake: ['Date', 'setInterval', 'clearInterval'] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    const startFullRead = async () => {
+        fake.row = readyRow();
+        const releaseFull = hold<Row>('full');
+        const view = renderAnalysis();
+        await settle();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
+        return { result: view.result, releaseFull };
+    };
+
+    const startProcessing = async () => {
+        fake.row = row(8);
+        const view = renderAnalysis();
+        await settle();
+        expect(view.result.current.state).toEqual(processing(8));
+        return view;
+    };
+
+    const transportText = (state: ScoreAnalysisState, pageCount: number | null = 21) => {
+        const bar = render(
+            <TransportBar
+                state={state}
+                role="owner"
+                pageCount={pageCount}
+                onGenerate={vi.fn()}
+                getEngine={() => null}
+                warning={null}
+                onDismissWarning={vi.fn()}
+            />,
+        );
+        const text = bar.getByRole('status').textContent;
+        bar.unmount();
+        return text;
+    };
+
+    describe.each([version, '2026-01-01T12:00:00.000123+00:00', '2026-01-01T14:00:00.000123+02:00'])(
+        'full row at %s',
+        (timestamp) => {
+            describe.each(['ordered', 'batched'])('%s deliveries', (delivery) => {
+                it.each([
+                    ['broadcast', 'full'],
+                    ['status', 'full'],
+                    ['full', 'broadcast'],
+                    ['full', 'status'],
+                ] as const)('keeps 8 / 21 pages after %s then %s', async (first, second) => {
+                    const { result, releaseFull } = await startFullRead();
+                    const deliver = {
+                        full: () => releaseFull(row(null, timestamp)),
+                        broadcast: () => result.current.applyBroadcast(broadcast(row(8))),
+                        status: async () => {
+                            fake.row = row(8);
+                            result.current.refresh();
+                            await settle();
+                        },
+                    };
+                    if (delivery === 'batched') {
+                        await act(async () => {
+                            await deliver[first]();
+                            await deliver[second]();
+                        });
+                    } else {
+                        await act(deliver[first]);
+                        expect(result.current.state).toEqual(processing(first === 'full' ? null : 8));
+                        await act(deliver[second]);
+                    }
+                    expect(transportText(result.current.state)).toBe('Analyzing score… 8 / 21 pages');
+                    expect(result.current.state).toEqual(processing(8));
+                    act(() => result.current.applyBroadcast(broadcast({ status: 'processing', updated_at: version })));
+                    expect(result.current.state).toEqual(processing(8));
+                    expect(transportText(result.current.state)).toBe('Analyzing score… 8 / 21 pages');
+                });
+            });
+        },
+    );
+
+    it('keeps the count through a null status and omits the total when unknown', async () => {
+        const { result } = await startProcessing();
+        fake.row = row(null);
+        result.current.refresh();
+        await settle();
+        expect(result.current.state).toEqual(processing(8));
+        expect(transportText(result.current.state, null)).toBe('Analyzing score… 8 pages');
+    });
+
+    it.each([0, 12])('replaces 8 with an explicit %i at the same version', async (count) => {
+        const { result } = await startProcessing();
+        act(() => result.current.applyBroadcast(broadcast(row(count))));
+        expect(result.current.state).toEqual(processing(count));
+        act(() => result.current.applyBroadcast(broadcast(row(null))));
+        expect(result.current.state).toEqual(processing(count));
+        expect(transportText(result.current.state)).toBe(count ? 'Analyzing score… 12 / 21 pages' : 'Analyzing score…');
+    });
+
+    it('starts unknown when the full row is one microsecond newer', async () => {
+        const { result, releaseFull } = await startFullRead();
+        act(() => result.current.applyBroadcast(broadcast(row(8))));
+        await releaseFull(row(null, newer));
+        expect(result.current.state).toEqual(processing(null));
+        act(() => result.current.applyBroadcast(broadcast(row(8))));
+        expect(result.current.state).toEqual(processing(null));
+        fake.row = row(8);
+        result.current.refresh();
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
+    });
+
+    it('ignores older and foreign broadcasts and an overtaken status read', async () => {
+        const releaseStatus = hold<Row>('status');
+        const { result } = renderAnalysis();
+        act(() => result.current.applyBroadcast(broadcast(row(8))));
+        await releaseStatus(row(3, older));
+        expect(result.current.state).toEqual(processing(8));
+        for (const event of [row(3, older), row(null, older), { ...row(5, newer), document_id: OTHER }, row(null)]) {
+            act(() => result.current.applyBroadcast(broadcast(event)));
+            expect(result.current.state).toEqual(processing(8));
+        }
+    });
+
+    it('does not let an older poll clear or replace live progress', async () => {
+        const { result } = await startProcessing();
+        for (const count of [null, 3]) {
+            fake.row = row(count, older);
+            result.current.refresh();
+            await settle();
+            expect(result.current.state).toEqual(processing(8));
+        }
+    });
+
+    it('isolates the count across documents and on return', async () => {
+        const { result, rerender } = await startProcessing();
+        fake.row = row(null);
+        rerender({ docId: OTHER, enabled: true });
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
+
+        act(() => result.current.applyBroadcast(broadcast({ ...row(5), document_id: OTHER })));
+        expect(result.current.state).toEqual(processing(5));
+        rerender({ docId: DOC, enabled: true });
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
+    });
+
+    it('starts with no count on reopening the same document', async () => {
+        const view = await startProcessing();
+        view.unmount();
+        fake.row = row(null);
+        const { result } = renderAnalysis();
+        await settle();
+        expect(result.current.state).toEqual(processing(null));
+    });
+
+    it.each(['pending', 'failed', 'ready', 'generate'])('forgets progress after %s', async (transition) => {
+        const { result } = await startProcessing();
+        if (transition === 'generate') {
+            await act(() => result.current.generate());
+            expect(result.current.state.kind).toBe('pending');
+        } else {
+            fake.row = { ...readyRow(), status: transition, updated_at: version };
+            result.current.refresh();
+            await settle();
+            expect(result.current.state.kind).toBe(transition);
+        }
+        act(() => result.current.applyBroadcast(broadcast(row(null))));
+        expect(result.current.state).toEqual(processing(null));
+    });
+
+    it('still expires a stale processing row with a known count', async () => {
+        const { result } = await startProcessing();
+        vi.setSystemTime(Date.parse(version) + 30 * 60_000);
+        fake.row = row(null);
+        result.current.refresh();
+        await settle();
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
+    });
+
+    it('submits once, keeps the count through a late refusal and advances on the next poll', async () => {
+        const { result, releaseFull } = await startFullRead();
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        act(() => result.current.applyBroadcast(broadcast(row(8))));
+        await releaseFull(row(null));
+        expect(result.current.state).toEqual(processing(8));
+        await act(() => result.current.generate());
+        expect(calls.invoke).toBe(1);
+        await releaseInvoke(refused('backlog_full'));
+        expect(result.current.state).toEqual(processing(8));
+        fake.row = row(12, newer);
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(result.current.state).toEqual(processing(12));
+    });
+});
+
+describe('reply ownership', () => {
     it('drops a status reply from before the document was switched away and back', async () => {
         const releaseStatus = hold<Row>('status');
         const view = renderAnalysis();
