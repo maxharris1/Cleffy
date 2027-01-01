@@ -2609,6 +2609,72 @@ describe('a delayed scheduler callback', () => {
             });
         });
 
+        describe.each([
+            { at: 1.68, last: 1.67 },
+            { at: 1.68, last: 0.2 },
+            { at: 3.28, last: 0.2 },
+        ])('editing the loop at the $at s return after a callback at $last s', ({ at, last }) => {
+            it.each([
+                { name: 'clearing it', loop: null },
+                { name: 'starting it earlier', loop: { startTick: 1920, endTick: 6240 } },
+            ])('leaves the pre-loop tie silent when $name', async ({ loop }) => {
+                const { ctx, engine } = makeEngine({ bpm: 150 });
+                engine.setLoop({ startTick: 4320, endTick: 6240 });
+                engine.seek(4320);
+                await engine.play();
+                await advance(ctx, last);
+                ctx.currentTime = at;
+                engine.setLoop(loop);
+                await vi.advanceTimersByTimeAsync(25);
+                expect(engine.getPositionTicks()).toBeCloseTo(4320, 6);
+                expect(guided(engine, tinyScore)).toEqual([48]);
+                const sounding = struck(ctx).filter(({ start, stop }) => stop > start && start > at - 0.1);
+                expect(sounding.map(({ pitch }) => pitch)).toEqual([48]);
+            });
+        });
+
+        it('still revives a held note when the loop is cleared before play enters it', async () => {
+            const { ctx, engine } = makeEngine({ bpm: 150 });
+            engine.setLoop({ startTick: 4320, endTick: 6240 });
+            engine.seek(4320);
+            await engine.play();
+            engine.setLoop(null);
+            expect(guided(engine, tinyScore)).toEqual([81, 48]);
+            const sounding = struck(ctx).filter(({ start, stop }) => stop > start);
+            expect(sounding.map(({ pitch }) => pitch).sort()).toEqual([48, 81]);
+        });
+
+        describe('shortening the loop before the first callback', () => {
+            const shortenTo = async (endTick: number) => {
+                const { ctx, engine } = await playBacklog({ startTick: 0, endTick: 3840 });
+                await advance(ctx, 1.4);
+                const before = ctx.sources.length;
+                ctx.currentTime = 1.65;
+                engine.setLoop({ startTick: 0, endTick });
+                await vi.advanceTimersByTimeAsync(25);
+                return { tick: engine.getPositionTicks(), guide: guided(engine), struck: struck(ctx).slice(before) };
+            };
+
+            it('starts nothing from the removed bar when playback moves back', async () => {
+                expect(await shortenTo(1920)).toEqual({ tick: expect.closeTo(67.2, 6), guide: [], struck: [] });
+            });
+
+            it('recovers the chord up to the new end when playback stays put', async () => {
+                expect(await shortenTo(2160)).toEqual({
+                    tick: expect.closeTo(1987.2, 6),
+                    guide: [44, 66, 46],
+                    struck: [note(66, 1.65, 1.705), note(46, 1.65, 1.83)],
+                });
+            });
+        });
+
+        it('reports playing as soon as a count-in reaches the exact return', async () => {
+            const { ctx, engine } = await playBacklog(LOOP, { bpm: 150, countIn: true });
+            await delayUntil(ctx, 6.88);
+            expect(engine.getPositionTicks()).toBeCloseTo(480, 6);
+            expect(engine.getStatus()).toBe('playing');
+        });
+
         it('fades only live notes when the missed sources report their end late', async () => {
             const { ctx, engine, missed, missedClicks } = await recover();
             const ended = [...missed, ...missedClicks];
