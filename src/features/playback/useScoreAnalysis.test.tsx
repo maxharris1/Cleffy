@@ -28,7 +28,10 @@ let rows: Record<string, Row> = {};
 let reads: { kind: ReadKind; id: string }[] = [];
 let cacheLookups = 0;
 let holds: { kind: HeldCall; reply: Promise<unknown> }[] = [];
-let unheldCallsRunning = 0;
+/** Service calls still running, not counting those parked on a held reply. */
+let running = 0;
+/** Extra time a full read takes after its reply, standing in for a slow cache write. */
+let slowFullMs = 0;
 
 const nextTask = () => new Promise((done) => setTimeout(done));
 
@@ -36,7 +39,7 @@ const settle = () =>
     act(async () => {
         do {
             await nextTask();
-        } while (unheldCallsRunning > 0);
+        } while (running > 0);
     });
 
 const hold = <T,>(kind: HeldCall) => {
@@ -57,8 +60,8 @@ const takeHold = (kind: HeldCall): Promise<unknown> | null => {
     if (!reply) {
         return null;
     }
-    unheldCallsRunning--;
-    return reply.finally(() => unheldCallsRunning++);
+    running--;
+    return reply.finally(() => running++);
 };
 
 vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
@@ -66,13 +69,17 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => {
     const tracked =
         <T,>(call: (docId: string) => Promise<T>) =>
         (docId: string) => {
-            unheldCallsRunning++;
-            return call(docId).finally(() => unheldCallsRunning--);
+            running++;
+            return call(docId).finally(() => running--);
         };
     return {
         ...actual,
         fetchScoreAnalysisStatus: tracked(actual.fetchScoreAnalysisStatus),
-        fetchScoreAnalysisFull: tracked(actual.fetchScoreAnalysisFull),
+        fetchScoreAnalysisFull: tracked(async (docId) => {
+            const full = await actual.fetchScoreAnalysisFull(docId);
+            await new Promise((done) => setTimeout(done, slowFullMs));
+            return full;
+        }),
         loadCachedScoreAnalysis: tracked(async (docId) => {
             cacheLookups++;
             await takeHold('cache');
@@ -138,6 +145,9 @@ const refused = (code: string): FakeState['invoke'] => ({
     error: { message: '400', context: new Response(JSON.stringify({ ok: false, code }), { status: 400 }) },
 });
 
+const broadcast = (fields: Partial<ScoreAnalysisBroadcast>) =>
+    ({ document_id: DOC, updated_at: now(), ...fields }) as ScoreAnalysisBroadcast;
+
 const renderAnalysis = () =>
     renderHook(({ docId, enabled }) => useScoreAnalysis(docId, enabled), {
         initialProps: { docId: DOC, enabled: true },
@@ -162,7 +172,8 @@ beforeEach(async () => {
     rows = {};
     reads = [];
     holds = [];
-    unheldCallsRunning = 0;
+    running = 0;
+    slowFullMs = 0;
     cacheLookups = 0;
     await getDb().scoreCache.clear();
 });
@@ -426,4 +437,33 @@ describe('reply ownership', () => {
         await act(() => result.current.generate());
         expect(result.current.state).toEqual(expected);
     });
+
+    it.each(['backlog_full', 'service_unreachable'])(
+        'keeps a score stamped after the click over a late %s refusal',
+        async (code) => {
+            fake.row = readyRow();
+            const releaseCache = hold<void>('cache');
+            const releaseFull = hold<Row>('full');
+            const { result } = renderAnalysis();
+            await settle();
+            expect(result.current.state).toEqual({ kind: 'none' });
+            expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+            expect(cacheLookups).toBe(1);
+
+            const releaseInvoke = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            await releaseCache();
+            expect(reads).toContainEqual({ kind: 'full', id: DOC });
+
+            const updated_at = new Date(Date.now() + 1000).toISOString();
+            fake.row = { ...readyRow(), bpm_default: 112, updated_at };
+            await releaseFull(fake.row);
+            act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at })));
+            await settle();
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+
+            await releaseInvoke(refused(code));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+        },
+    );
 });

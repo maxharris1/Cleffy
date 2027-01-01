@@ -7,7 +7,9 @@ import {
     loadCachedScoreAnalysis,
     requestScoreAnalysis,
 } from '@/features/playback/scoreAnalysisService';
+import type { CachedScoreAnalysis } from '@/sync/db';
 import type { ScoreAnalysisBroadcast } from '@/sync/wire';
+import type { ScoreAnalysisStatus } from '@/types/database';
 import type { ScoreData } from '@/types/scoreData';
 
 export type ScoreAnalysisState =
@@ -25,10 +27,38 @@ export type ScoreAnalysisState =
       }
     | { kind: 'failed'; code: string };
 
+interface Submission {
+    clickedAt: string;
+    superseded: boolean;
+}
+
 interface Visit {
     docId: string;
-    submitting: boolean;
+    submission: Submission | null;
+    /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
+    latestRowAt: number | null;
 }
+
+/** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
+const toMicros = (timestamp: string): number => {
+    const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? '';
+    return Math.floor(Date.parse(timestamp) / 1000) * 1e6 + Number(fraction.slice(0, 6).padEnd(6, '0'));
+};
+
+const isLive = (status: ScoreAnalysisStatus, updatedAt: string): boolean =>
+    (status === 'pending' || status === 'processing') && !isProcessingStale(updatedAt);
+
+/**
+ * Record a row's version and say whether it outranks a Generate reply still to come.
+ * A later version does. So does the latest version while its job is live, even if it
+ * was seen before, because a refusal would hide that job and stop the poll.
+ */
+const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: string): boolean => {
+    const at = toMicros(updatedAt);
+    const latest = visit.latestRowAt ?? 0;
+    visit.latestRowAt = Math.max(latest, at);
+    return at > latest || (at === latest && isLive(status, updatedAt));
+};
 
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
@@ -57,6 +87,8 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (visit?.docId !== docIdNow) {
                 return;
             }
+            // Only a read that started after the click can supersede, so each read takes its own snapshot.
+            const submissionAtRead = visit.submission;
             const set = (next: ScoreAnalysisState) => {
                 if (visitRef.current === visit) {
                     setState(next);
@@ -88,8 +120,14 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
 
             if (!status) {
+                visit.latestRowAt ??= 0;
                 set({ kind: 'none' });
                 return;
+            }
+            // A finished job in the first row a visit reads may predate the click, so it only sets the baseline.
+            const canOutrank = visit.latestRowAt !== null || isLive(status.status, status.updatedAt);
+            if (outranksGenerate(visit, status.status, status.updatedAt) && canOutrank && submissionAtRead) {
+                submissionAtRead.superseded = true;
             }
             if (status.status === 'failed') {
                 set({ kind: 'failed', code: status.error ?? 'internal' });
@@ -106,8 +144,16 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                 return;
             }
 
+            // The score row can be later than the status read before it, so its own version counts too.
+            const recordVersion = (row: CachedScoreAnalysis, submission: Submission | null) => {
+                if (row.serverUpdatedAt && outranksGenerate(visit, row.status, row.serverUpdatedAt) && submission) {
+                    submission.superseded = true;
+                }
+            };
+            const submissionAtCacheRead = visit.submission;
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
             if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
+                recordVersion(cached, submissionAtCacheRead);
                 set({
                     kind: 'ready',
                     score: cached.score,
@@ -120,7 +166,11 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             if (visitRef.current !== visit) {
                 return;
             }
+            const submissionAtFullRead = visit.submission;
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
+            if (full) {
+                recordVersion(full, submissionAtFullRead);
+            }
             if (full?.status === 'ready' && full.score) {
                 set({
                     kind: 'ready',
@@ -142,7 +192,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submitting: false };
+        visitRef.current = { docId, submission: null, latestRowAt: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
@@ -166,18 +216,19 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         const visit = visitRef.current;
         // A disabled analysis (local doc, or play-along switched off for the
         // release) never asks for an OMR run, whoever calls this.
-        if (!enabled || visit?.docId !== docId || visit.submitting) {
+        if (!enabled || visit?.docId !== docId || visit.submission) {
             return;
         }
-        visit.submitting = true;
+        const submission: Submission = { clickedAt: new Date().toISOString(), superseded: false };
+        visit.submission = submission;
         setState({ kind: 'pending' });
         let result;
         try {
             result = await requestScoreAnalysis(docId);
         } finally {
-            visit.submitting = false;
+            visit.submission = null;
         }
-        if (visitRef.current !== visit) {
+        if (visitRef.current !== visit || submission.superseded) {
             return;
         }
         if (!result.ok && result.code === 'already_running') {
@@ -202,8 +253,12 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
     /** Apply trimmed realtime payload; only fetch full ScoreData on ready. */
     const applyBroadcast = useCallback(
         (msg: ScoreAnalysisBroadcast) => {
-            if (!enabled || msg.document_id !== docId || visitRef.current?.docId !== docId) {
+            const visit = visitRef.current;
+            if (!enabled || msg.document_id !== docId || visit?.docId !== docId) {
                 return;
+            }
+            if (outranksGenerate(visit, msg.status, msg.updated_at) && visit.submission) {
+                visit.submission.superseded = true;
             }
             switch (msg.status) {
                 case 'pending':
