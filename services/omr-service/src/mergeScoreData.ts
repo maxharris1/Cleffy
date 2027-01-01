@@ -189,6 +189,18 @@ export const splitSheetRanges = (pageCount: number, n: number): Array<{ from: nu
     return ranges;
 };
 
+/**
+ * True when a repeat brings the part back to its first sheet after playing
+ * music from another one. The earlier part holds only the first visit, so
+ * dropping the shared sheet would lose the return as well.
+ */
+const returnsToSharedSheet = (part: ScoreDataPart): boolean => {
+    const shared = part.sheets.from - 1;
+    const pages = withPdfPages(part).measures.map((m) => m.page);
+    const left = pages.findIndex((page, i) => page !== shared && pages[i - 1] === shared);
+    return left >= 0 && pages.includes(shared, left);
+};
+
 /** Whether parallel merge should fall back to a full serial Audiveris run. */
 export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons: string[] } => {
     const reasons: string[] = [];
@@ -206,6 +218,9 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
             if (later.score.timeSignatures.some((s) => s.tick === 0)) {
                 reasons.push(`meter_seam ${earlierSig.num}/${earlierSig.den} vs ${laterSig.num}/${laterSig.den}`);
             }
+        }
+        if (earlier.sheets.to >= later.sheets.from && returnsToSharedSheet(later)) {
+            reasons.push(`overlap_revisited sheet=${later.sheets.from}`);
         }
     }
     return { unsafe: reasons.length > 0, reasons };

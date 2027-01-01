@@ -420,7 +420,10 @@ describe('opening pickup after picture-only covers', () => {
     const controlFor = (sheets: string[]): string[] =>
         sheets.map((sheet) => (sheet === suspect ? suspectControl : sheet === inStaff ? inStaffControl : sheet));
 
-    const xmlFor = (sheets: string[], firstSheet = 1): string => {
+    type EditBar = (xml: string, sheet: number, barOfSheet: 1 | 2) => string;
+    const asPrinted: EditBar = (xml) => xml;
+
+    const xmlFor = (sheets: string[], firstSheet = 1, edit = asPrinted): string => {
         const bars: string[] = [];
         sheets.forEach((sheet, i) => {
             if (COVERS.includes(sheet)) {
@@ -429,19 +432,22 @@ describe('opening pickup after picture-only covers', () => {
             const step = 'CDEFGAB'[firstSheet - 1 + i];
             const meter = bars.length === 0 ? time('4', '4') : '';
             const tempo = bars.length === 0 && firstSheet === 1 ? NUMERIC_TEMPO : '';
-            bars.push(bar(bars.length + 1, 8, meter, tempo, step), bar(bars.length + 2, 8, '', '', step));
+            bars.push(
+                edit(bar(bars.length + 1, 8, meter, tempo, step), firstSheet + i, 1),
+                edit(bar(bars.length + 2, 8, '', '', step), firstSheet + i, 2),
+            );
         });
         return doc(bars);
     };
 
-    const analyzeBook = (sheets: string[]) => {
-        engine.mxlForSheets = (from, to) => mxlOf(xmlFor(sheets.slice(from - 1, to), from));
+    const analyzeBook = (sheets: string[], edit = asPrinted) => {
+        engine.mxlForSheets = (from, to) => mxlOf(xmlFor(sheets.slice(from - 1, to), from, edit));
         engine.omrForSheets = (from, to) => omrOfSheets(sheets.slice(from - 1, to), from);
         return analyze(sheets.length);
     };
 
-    const serialBook = (sheets: string[]) =>
-        buildScoreData(parseMxlFiles([mxlOf(xmlFor(sheets))]), parseOmrGeometry(omrOfSheets(sheets)));
+    const serialBook = (sheets: string[], edit = asPrinted) =>
+        buildScoreData(parseMxlFiles([mxlOf(xmlFor(sheets, 1, edit))]), parseOmrGeometry(omrOfSheets(sheets)));
 
     const expectAnchors = (score: ScoreData, serial: ScoreData, pages: number[]) => {
         expect(score.systems.map((s) => s.page)).toEqual(pages);
@@ -520,6 +526,53 @@ describe('opening pickup after picture-only covers', () => {
         ['a shared sheet followed only by blanks', [inStaff, inStaff, BARE_COVER, BARE_COVER], 32],
     ])('matches serial bar starts, notes and length for %s', async (_name, sheets, attacks) => {
         await expectSerialTiming(sheets, attacks);
+    });
+
+    const repeatSheets =
+        (from: number, to: number): EditBar =>
+        (xml, sheet, barOfSheet) => {
+            const opens = sheet === from && barOfSheet === 1;
+            const closes = sheet === to && barOfSheet === 2;
+            return xml
+                .replace('</attributes>', (end) =>
+                    opens ? `${end}<barline location="left"><repeat direction="forward"/></barline>` : end,
+                )
+                .replace('</measure>', (end) =>
+                    closes ? `<barline location="right"><repeat direction="backward"/></barline>${end}` : end,
+                );
+        };
+    const restOnSheet =
+        (silent: number, edit: EditBar): EditBar =>
+        (xml, sheet, barOfSheet) =>
+            edit(sheet === silent ? xml.replace(/<pitch>.*?<\/pitch>/g, '<rest/>') : xml, sheet, barOfSheet);
+
+    const FOUR_SHEETS = [inStaff, inStaff, inStaff, inStaff];
+
+    it.each([
+        ['opening on the shared sheet', repeatSheets(2, 3), 7680],
+        ['opening on a shared sheet of rests', restOnSheet(2, repeatSheets(2, 3)), 7680],
+        ['opening before the shared sheet', repeatSheets(1, 3), 11520],
+    ])('keeps every visit of a repeat that crosses the join: %s', async (_name, edit, interval) => {
+        const { score, timings } = await analyzeBook(FOUR_SHEETS, edit);
+        const sheetThree = score.measures.filter((m) => m.page === 2);
+        expect(sheetThree[2]!.tick - sheetThree[0]!.tick).toBe(interval);
+        expect(score).toEqual(serialBook(FOUR_SHEETS, edit));
+        expect(timings?.parallelPath).toBe('serial_fallback');
+    });
+
+    it.each([
+        ['on the shared sheet', repeatSheets(2, 2)],
+        ['ending on the shared sheet', repeatSheets(1, 2)],
+        ['after the shared sheet', repeatSheets(3, 4)],
+    ])('still merges on time for a repeat %s', async (_name, edit) => {
+        const { score, timings } = await analyzeBook(FOUR_SHEETS, edit);
+        const serial = serialBook(FOUR_SHEETS, edit);
+        expect(timings?.parallelPath).toBe('merged');
+        expect(score.measures.map(({ tick, page, sys }) => [tick, page, sys])).toEqual(
+            serial.measures.map(({ tick, page, sys }) => [tick, page, sys]),
+        );
+        expect(score.notes).toEqual(serial.notes);
+        expect(score.totalTicks).toBe(serial.totalTicks);
     });
 
     it.each([

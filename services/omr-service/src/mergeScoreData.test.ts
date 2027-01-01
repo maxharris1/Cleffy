@@ -267,4 +267,40 @@ describe('seamIsUnsafe', () => {
         expect(result.unsafe).toBe(true);
         expect(result.reasons.some((r) => r.startsWith('meter_seam'))).toBe(true);
     });
+
+    const onPages = (...pages: number[]): ScoreData =>
+        basePart({
+            totalTicks: pages.length * 1920,
+            measures: pages.map((page, i) => ({
+                n: i + 1,
+                tick: i * 1920,
+                dTicks: 1920,
+                page,
+                sys: page,
+                x0: 0,
+                x1: 1,
+            })),
+            systems: [0, 1].map((page) => ({ page, y0: 0.1, y1: 0.3 })),
+        });
+    const sharedSheetReasons = (later: ScoreData, from: number): string[] =>
+        seamIsUnsafe([
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: later, sheets: { from, to: from + 1 } },
+        ]).reasons;
+
+    it.each([
+        ['after another sheet', onPages(0, 1, 0, 1)],
+        ['after a bar with no page position', onPages(0, -1, 0, -1)],
+    ])('flags a shared sheet that returns %s', (_name, later) => {
+        expect(sharedSheetReasons(later, 2)).toEqual(['overlap_revisited sheet=2']);
+    });
+
+    it.each([
+        ['a linear range', onPages(0, 0, 1, 1), 2],
+        ['a repeat inside the shared sheet', onPages(0, 0, 0, 0, 1), 2],
+        ['a repeat after the shared sheet', onPages(0, 1, 1), 2],
+        ['a repeat in a range that shares no sheet', onPages(0, 1, 0, 1), 3],
+    ])('accepts %s', (_name, later, from) => {
+        expect(sharedSheetReasons(later, from)).toEqual([]);
+    });
 });
