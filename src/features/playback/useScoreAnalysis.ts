@@ -27,14 +27,20 @@ export type ScoreAnalysisState =
       }
     | { kind: 'failed'; code: string };
 
+/** One Generate request whose reply is still to come. */
+interface Submission {
+    clickedAt: string;
+    superseded: boolean;
+}
+
 /** One enabled visit to a document. Replies belong to the visit that asked for them. */
 interface Visit {
     docId: string;
-    submission: { superseded: boolean } | null;
+    submission: Submission | null;
     /** Latest row `updated_at` seen, in epoch µs. 0 means no row, null means nothing heard yet. */
     latestRowAt: number | null;
-    /** The cached copy put on screen while the server could not be reached. */
-    offlineCopy: CachedScoreAnalysis | null;
+    /** The last score this visit put on screen. */
+    shownCopy: CachedScoreAnalysis | null;
 }
 
 /** Postgres stamps rows to the microsecond, which `Date.parse` cuts to the millisecond. */
@@ -59,10 +65,14 @@ const outranksGenerate = (visit: Visit, status: ScoreAnalysisStatus, updatedAt: 
 };
 
 /** Compares what an analysis plays, not when it was fetched or the user's own tempo. */
-const isSameAnalysis = (a: CachedScoreAnalysis | null, b: CachedScoreAnalysis): boolean => {
+const isSameAnalysis = (a: CachedScoreAnalysis, b: CachedScoreAnalysis): boolean => {
     const content = (row: CachedScoreAnalysis) => JSON.stringify([row.engineVersion, row.bpmDefault, row.score]);
-    return a !== null && content(a) === content(b);
+    return content(a) === content(b);
 };
+
+/** For a score with no row version to go by: it differs from the known copy or, with none, was fetched after the click. */
+const isNewScore = (known: CachedScoreAnalysis | null, score: CachedScoreAnalysis, submission: Submission): boolean =>
+    known ? !isSameAnalysis(known, score) : score.fetchedAt >= submission.clickedAt;
 
 /** Fallback poll while pending/processing — Realtime is primary. */
 const POLL_MS = 30_000;
@@ -97,23 +107,35 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
                     setState(next);
                 }
             };
+            const show = (copy: CachedScoreAnalysis, score: ScoreData) => {
+                visit.shownCopy = copy;
+                set({
+                    kind: 'ready',
+                    score,
+                    bpmDefault: copy.bpmDefault,
+                    bpmOverride: copy.bpmOverride ?? null,
+                    engineVersion: copy.engineVersion,
+                });
+            };
             let status;
             try {
                 status = await fetchScoreAnalysisStatus(docIdNow);
             } catch {
                 const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
                 if (cached?.status === 'ready' && cached.score) {
-                    visit.offlineCopy = cached;
-                    if (cached.serverUpdatedAt) {
-                        visit.latestRowAt ??= toMicros(cached.serverUpdatedAt);
+                    const { submission, latestRowAt } = visit;
+                    const cachedRowAt = cached.serverUpdatedAt ? toMicros(cached.serverUpdatedAt) : null;
+                    if (submission) {
+                        const isNewer =
+                            cachedRowAt && latestRowAt
+                                ? cachedRowAt > latestRowAt
+                                : isNewScore(visit.shownCopy, cached, submission);
+                        submission.superseded ||= isNewer;
                     }
-                    set({
-                        kind: 'ready',
-                        score: cached.score,
-                        bpmDefault: cached.bpmDefault,
-                        bpmOverride: cached.bpmOverride ?? null,
-                        engineVersion: cached.engineVersion,
-                    });
+                    if (cachedRowAt) {
+                        visit.latestRowAt = Math.max(latestRowAt ?? 0, cachedRowAt);
+                    }
+                    show(cached, cached.score);
                 } else {
                     set({ kind: 'unavailable' });
                 }
@@ -151,32 +173,20 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
             }
 
             const cached = await loadCachedScoreAnalysis(docIdNow).catch(() => null);
-            const supersedeIfChanged = (delivered: CachedScoreAnalysis) => {
-                if (isFirstRow && submissionAtRead && !isSameAnalysis(visit.offlineCopy ?? cached, delivered)) {
+            const supersedeIfNew = (known: CachedScoreAnalysis | null, delivered: CachedScoreAnalysis) => {
+                if (isFirstRow && submissionAtRead && isNewScore(known, delivered, submissionAtRead)) {
                     submissionAtRead.superseded = true;
                 }
             };
             if (cached?.status === 'ready' && cached.score && cached.fetchedAt >= status.updatedAt) {
-                supersedeIfChanged(cached);
-                set({
-                    kind: 'ready',
-                    score: cached.score,
-                    bpmDefault: cached.bpmDefault,
-                    bpmOverride: cached.bpmOverride ?? null,
-                    engineVersion: cached.engineVersion,
-                });
+                supersedeIfNew(visit.shownCopy, cached);
+                show(cached, cached.score);
                 return;
             }
             const full = await fetchScoreAnalysisFull(docIdNow).catch(() => null);
             if (full?.status === 'ready' && full.score) {
-                supersedeIfChanged(full);
-                set({
-                    kind: 'ready',
-                    score: full.score,
-                    bpmDefault: full.bpmDefault,
-                    bpmOverride: full.bpmOverride ?? null,
-                    engineVersion: full.engineVersion,
-                });
+                supersedeIfNew(visit.shownCopy ?? cached, full);
+                show(full, full.score);
             } else {
                 set({ kind: 'failed', code: 'internal' });
             }
@@ -190,7 +200,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled) {
             return;
         }
-        visitRef.current = { docId, submission: null, latestRowAt: null, offlineCopy: null };
+        visitRef.current = { docId, submission: null, latestRowAt: null, shownCopy: null };
         void applyStatus(docId);
         return () => {
             visitRef.current = null;
@@ -217,7 +227,7 @@ export const useScoreAnalysis = (docId: string, enabled: boolean) => {
         if (!enabled || visit?.docId !== docId || visit.submission) {
             return;
         }
-        const submission = { superseded: false };
+        const submission: Submission = { clickedAt: new Date().toISOString(), superseded: false };
         visit.submission = submission;
         setState({ kind: 'pending' });
         let result;
