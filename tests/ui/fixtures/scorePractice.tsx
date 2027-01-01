@@ -1,11 +1,11 @@
 import '@/index.css';
 
 import { PDFDocument } from 'pdf-lib';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { CURRENT_ENGINE_GENERATION } from '@/features/playback/scoreAnalysisService';
-import { Studio } from '@/features/playback/studio/Studio';
+import { Studio, type StudioGuideRenderer } from '@/features/playback/studio/Studio';
 import { TransportBar } from '@/features/playback/TransportBar';
 import { usePlayback } from '@/features/playback/usePlayback';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
@@ -182,13 +182,16 @@ const engraveFiveLines = async () => {
 
 const fetchTinyPdf = async () => (await fetch(pdfUrl)).arrayBuffer();
 
-const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => ({
-    kind: 'ready',
-    score: { ...SCORE, ...changes },
-    bpmDefault: SCORE.defaultBpm,
-    bpmOverride: null,
-    engineVersion: `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`,
-});
+const readyWith = (changes: Partial<ScoreData>): ScoreAnalysisState => {
+    const score = { ...SCORE, ...changes };
+    return {
+        kind: 'ready',
+        score,
+        bpmDefault: score.defaultBpm,
+        bpmOverride: null,
+        engineVersion: `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`,
+    };
+};
 
 const LONG_BAR_EXTRA_TICKS = 480;
 const LONG_BAR_INDEX = 2;
@@ -218,6 +221,12 @@ const STATES = new Map([
     ['long_bar', readyWith(LONG_BAR_SCORE)],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
     ['five_lines', readyWith(FIVE_LINES_SCORE)],
+    ['missing_tempo', readyWith({ defaultBpm: null, tempos: undefined })],
+]);
+
+const GUIDES = new Map<string, StudioGuideRenderer>([
+    ['guide_pending', lazy(() => new Promise<never>(() => undefined))],
+    ['guide_error', lazy(() => Promise.reject(new Error('Synthetic guide failed to load')))],
 ]);
 
 const stateName = new URLSearchParams(location.search).get('state') ?? '';
@@ -256,6 +265,7 @@ export const Fixture = () => {
                                 score={playbackFeature.score}
                                 title="Practice study"
                                 getEngine={getEngine}
+                                guide={GUIDES.get(stateName)}
                                 warning={warning}
                                 onDismissWarning={dismissWarning}
                                 reviewApproved={reviewApproved}

@@ -1,12 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist';
-import { createRef, StrictMode } from 'react';
+import { Component, createRef, lazy, StrictMode, Suspense, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlaybackEngine, type LoopRegion } from '@/features/playback/PlaybackEngine';
-import { PitchHandReadout, Studio, type StudioGuideProps, type StudioProps } from '@/features/playback/studio/Studio';
-import { studioSnapshotAt, type StudioKeyEvent } from '@/features/playback/studio/timeline';
+import {
+    PitchHandReadout,
+    Studio,
+    type StudioGuideProps,
+    type StudioGuideRenderer,
+    type StudioProps,
+} from '@/features/playback/studio/Studio';
+import { studioPitchRange, studioSnapshotAt, type StudioKeyEvent } from '@/features/playback/studio/timeline';
 import { LOADING_VALUE, PdfContext } from '@/features/viewer/pdf/pdfContext';
 import { useViewerStore } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData, type ScoreNote } from '@/types/scoreData';
@@ -36,6 +42,44 @@ const pitches = (name: 'Left' | 'Right') =>
         .map((row) => row.textContent);
 
 const back = () => screen.getByRole('button', { name: 'Back to score' });
+
+const seekRail = () => screen.getByRole('slider', { name: 'Seek position' });
+
+const guideArea = () => document.querySelector('[data-studio-guide]');
+
+const shownStripPage = () => document.querySelector('canvas[data-strip-page]')?.getAttribute('data-strip-page');
+
+const PAGE = { width: 600, height: 800 };
+
+const TWO_PAGES = {
+    doc: {
+        getPage: async () => ({
+            getViewport: () => PAGE,
+            render: () => ({ promise: Promise.resolve(), cancel: () => undefined }),
+        }),
+    } as unknown as PDFDocumentProxy,
+    pageSizes: [PAGE, PAGE],
+    status: 'ready' as const,
+    error: null,
+};
+
+class HostBoundary extends Component<{ children: ReactNode }> {
+    state = { crashed: false };
+    static getDerivedStateFromError() {
+        return { crashed: true };
+    }
+    render() {
+        return this.state.crashed ? <p>Host crashed</p> : this.props.children;
+    }
+}
+
+const inHost = (props: Partial<StudioProps>) => (
+    <HostBoundary>
+        <Suspense fallback={null}>
+            <PdfContext.Provider value={TWO_PAGES}>{studio(props)}</PdfContext.Provider>
+        </Suspense>
+    </HostBoundary>
+);
 
 beforeEach(() => {
     useViewerStore.getState().resetPlayback();
@@ -477,5 +521,144 @@ describe('Studio', () => {
             expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
         }
         expect(totalFrameReads).toBeLessThan(count / 10);
+    });
+
+    describe('with an optional guide that is not ready', () => {
+        beforeEach(() => {
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        });
+
+        const moveTo = async (position: ReturnType<typeof engineAt>['getPositionTicks'], tick: number) => {
+            position.mockReturnValue(tick);
+            await act(async () => vi.advanceTimersToNextFrame());
+        };
+
+        it('stays usable while a lazy guide is pending, then hands the guide the latest props', async () => {
+            const { engine, getPositionTicks } = engineAt(480);
+            const transport = { play: vi.fn(), pause: vi.fn(), seek: vi.fn() };
+            const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+            const guide = vi.fn((_props: StudioGuideProps) => <p>Loaded guide</p>);
+            vi.stubGlobal('matchMedia', () => ({ matches: true }));
+            act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+            render(inHost({ getEngine: () => Object.assign(engine, transport), guide: lazy(() => pending.promise) }));
+            await act(async () => undefined);
+
+            expect(back()).toHaveFocus();
+            expect(guideArea()).toContainElement(screen.getByRole('region', { name: 'Pitch and hand guide' }));
+            expect(pitches('Right')).toEqual(['E5 G5', 'F5']);
+            expect(shownStripPage()).toBe('0');
+            expect(seekRail()).toHaveValue('480');
+
+            fireEvent.change(seekRail(), { target: { value: '8160' } });
+            expect(transport.seek.mock.calls).toEqual([[8160]]);
+            await moveTo(getPositionTicks, 8160);
+            fireEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
+            expect(pitches('Right')).toEqual(['C6', 'B5 A5 G5']);
+            expect(within(hand('Left')).getByText('Muted')).toBeVisible();
+            expect(shownStripPage()).toBe('1');
+            expect(back()).toHaveFocus();
+
+            const rail = seekRail();
+            const pause = screen.getByRole('button', { name: 'Pause' });
+            await act(async () => pending.resolve({ default: guide }));
+            expect(guideArea()).toHaveTextContent(/^Loaded guide$/);
+            expect(guide.mock.lastCall?.[0]).toEqual({
+                snapshot: studioSnapshotAt(tinyScore, 8160, 1920, null),
+                pitchRange: studioPitchRange(tinyScore),
+                muteLH: true,
+                muteRH: false,
+                reducedMotion: true,
+            });
+            expect(seekRail()).toBe(rail);
+            expect(screen.getByRole('button', { name: 'Pause' })).toBe(pause);
+            expect(back()).toHaveFocus();
+            expect(transport.play).not.toHaveBeenCalled();
+            expect(transport.pause).not.toHaveBeenCalled();
+            expect(transport.seek).toHaveBeenCalledTimes(1);
+            expect(PlaybackEngine).not.toHaveBeenCalled();
+        });
+
+        const failure = () => {
+            throw new Error('Synthetic guide failure');
+        };
+
+        it.each<[string, () => StudioGuideRenderer]>([
+            ['its import rejects', () => lazy(async () => failure())],
+            ['it throws on mount', () => failure],
+            [
+                'it throws on a later frame',
+                () =>
+                    ({ snapshot }) =>
+                        snapshot.tick > 480 ? failure() : <p>Healthy</p>,
+            ],
+        ])('follows the same engine in the readout when %s', async (_case, makeGuide) => {
+            const { engine, getPositionTicks } = engineAt(480);
+            const pause = vi.fn();
+            const onClose = vi.fn();
+            const returnFocusTo = createRef<HTMLButtonElement>();
+            act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+            const view = render(
+                inHost({
+                    getEngine: () => Object.assign(engine, { pause }),
+                    guide: makeGuide(),
+                    onClose,
+                    returnFocusTo,
+                }),
+            );
+            await act(async () => undefined);
+
+            await moveTo(getPositionTicks, 6240);
+            expect(screen.queryByText('Host crashed')).toBeNull();
+            expect(back()).toHaveFocus();
+            expect(pitches('Right')).toEqual(['D5', '—']);
+            expect(shownStripPage()).toBe('0');
+
+            await moveTo(getPositionTicks, 8160);
+            expect(pitches('Right')).toEqual(['C6', 'B5 A5 G5']);
+            expect(shownStripPage()).toBe('1');
+            expect(seekRail()).toHaveValue('8160');
+
+            fireEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
+            expect(within(hand('Left')).getByText('Muted')).toBeVisible();
+            fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+            expect(pause).toHaveBeenCalledTimes(1);
+
+            fireEvent.keyDown(back(), { key: 'Escape' });
+            expect(onClose).toHaveBeenCalledTimes(1);
+            view.rerender(<button ref={returnFocusTo}>Studio</button>);
+            expect(returnFocusTo.current).toHaveFocus();
+        });
+
+        it('leaves a failed guide alone until it gets a new renderer or a new Studio', async () => {
+            const { engine, getPositionTicks } = engineAt(480);
+            const getEngine = () => engine;
+            let broken = true;
+            const flaky = vi.fn((_props: StudioGuideProps) => (broken ? failure() : <p>Recovered guide</p>));
+            act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+            const view = render(inHost({ getEngine, guide: flaky }));
+            expect(pitches('Right')).toEqual(['E5 G5', 'F5']);
+
+            broken = false;
+            flaky.mockClear();
+            for (const tick of [1440, 2400, 4800]) {
+                await moveTo(getPositionTicks, tick);
+            }
+            expect(pitches('Left')).toEqual(['C3', 'F2']);
+            expect(flaky).not.toHaveBeenCalled();
+
+            view.rerender(inHost({ getEngine, guide: () => <p>Fresh guide</p> }));
+            expect(guideArea()).toHaveTextContent(/^Fresh guide$/);
+            view.rerender(inHost({ getEngine, guide: () => failure() }));
+            expect(guideArea()).toContainElement(screen.getByRole('region', { name: 'Pitch and hand guide' }));
+
+            broken = true;
+            view.rerender(inHost({ getEngine, guide: flaky }));
+            expect(hand('Left')).toBeVisible();
+            view.unmount();
+            broken = false;
+            render(inHost({ getEngine, guide: flaky }));
+            expect(guideArea()).toHaveTextContent(/^Recovered guide$/);
+        });
     });
 });
