@@ -697,6 +697,156 @@ describe('buildVerifiedScoreData', () => {
         expect(buildVerifiedScoreData({ format: 'musicxml', xml }).defaultBpm).toBe(144);
     });
 
+    it('reads standalone measure sound tempos in plain MusicXML and MXL', () => {
+        const q = (step: string, octave = 4): string =>
+            `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>4</duration><voice>1</voice></note>`;
+        const xml = `<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>4</divisions>${timeSignature('4')}</attributes>
+      <sound tempo="72"/>
+      ${q('C')}${q('D')}
+      <sound tempo="105"/>
+      ${q('E')}${q('F')}
+    </measure>
+    <measure number="2">
+      <sound tempo="84.6"/>
+      ${q('G')}${q('A')}${q('B')}${q('C', 5)}
+    </measure>
+  </part>
+</score-partwise>`;
+
+        const fromXml = buildVerifiedScoreData({ format: 'musicxml', xml });
+        const fromMxl = buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) });
+
+        expect(scoreDataSchema.safeParse(fromXml).success).toBe(true);
+        expect(fromXml.defaultBpm).toBe(72);
+        expect(fromXml.tempos).toEqual([
+            { tick: 0, bpm: 72, src: 'sound' },
+            { tick: 960, bpm: 105, src: 'sound' },
+            { tick: 1920, bpm: 85, src: 'sound' },
+        ]);
+        expect(fromMxl).toEqual(fromXml);
+    });
+
+    const soundMark = (tempo: number, mode: 'standalone' | 'direction'): string =>
+        mode === 'standalone' ? `<sound tempo="${tempo}"/>` : `<direction><sound tempo="${tempo}"/></direction>`;
+
+    const quarter = (step: string, octave: number, staff = 1): string =>
+        `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>4</duration><voice>${staff}</voice><staff>${staff}</staff></note>`;
+
+    const singlePart = (measures: string): string =>
+        `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
+
+    it.each<[string, (mode: 'standalone' | 'direction') => string, Array<{ tick: number; bpm: number; src: 'sound' }>]>(
+        [
+            [
+                'after a backup on a two-staff bar',
+                (mode) =>
+                    singlePart(
+                        `<measure number="1"><attributes><divisions>4</divisions>${timeSignature('4')}<staves>2</staves></attributes>` +
+                            `${soundMark(80, mode)}${quarter('C', 5, 1)}${quarter('D', 5, 1)}${quarter('E', 5, 1)}${quarter('F', 5, 1)}` +
+                            `<backup><duration>16</duration></backup>` +
+                            `${quarter('C', 3, 2)}${quarter('D', 3, 2)}${soundMark(112, mode)}${quarter('E', 3, 2)}${quarter('F', 3, 2)}</measure>`,
+                    ),
+                [
+                    { tick: 0, bpm: 80, src: 'sound' },
+                    { tick: 960, bpm: 112, src: 'sound' },
+                ],
+            ],
+            [
+                'inside a repeated bar with a tie across the ending boundary',
+                (mode) =>
+                    REPEAT_XML.replace(
+                        wholeNote('A'),
+                        `${soundMark(80, mode)}${tiedNote('A4', 2, 1)}${tiedNote('B4', 2, 1, 'start')}`,
+                    )
+                        .replace(
+                            wholeNote('B'),
+                            `${soundMark(110, mode)}${tiedNote('B4', 2, 1, 'stop')}${tiedNote('C5', 2, 1)}`,
+                        )
+                        .replace(
+                            wholeNote('C'),
+                            `${soundMark(96, mode)}${tiedNote('B4', 2, 1, 'stop')}${tiedNote('D5', 2, 1)}`,
+                        ),
+                [
+                    { tick: 0, bpm: 80, src: 'sound' },
+                    { tick: 1920, bpm: 110, src: 'sound' },
+                    { tick: 3840, bpm: 80, src: 'sound' },
+                    { tick: 5760, bpm: 96, src: 'sound' },
+                ],
+            ],
+            [
+                'with an opening tempo word',
+                (mode) =>
+                    singlePart(
+                        `<measure number="1"><attributes><divisions>4</divisions>${timeSignature('4')}</attributes>` +
+                            `<direction><direction-type><words>Allegro</words></direction-type></direction>` +
+                            `${soundMark(76, mode)}${quarter('C', 4)}${quarter('D', 4)}${quarter('E', 4)}${quarter('F', 4)}</measure>`,
+                    ),
+                [{ tick: 0, bpm: 76, src: 'sound' }],
+            ],
+            [
+                'with a later speed change in bar 2',
+                (mode) =>
+                    singlePart(
+                        `<measure number="1"><attributes><divisions>4</divisions>${timeSignature('4')}</attributes>` +
+                            `${soundMark(72, mode)}${quarter('C', 4)}${quarter('D', 4)}${quarter('E', 4)}${quarter('F', 4)}</measure>` +
+                            `<measure number="2">${quarter('G', 4)}${quarter('A', 4)}${soundMark(108, mode)}${quarter('B', 4)}${quarter('C', 5)}</measure>`,
+                    ),
+                [
+                    { tick: 0, bpm: 72, src: 'sound' },
+                    { tick: 2880, bpm: 108, src: 'sound' },
+                ],
+            ],
+        ],
+    )('standalone sound tempo plays like the same sound in a direction: %s', (_name, buildXml, expectedTempos) => {
+        const standalone = buildVerifiedScoreData({ format: 'musicxml', xml: buildXml('standalone') });
+        const directed = buildVerifiedScoreData({ format: 'musicxml', xml: buildXml('direction') });
+
+        expect(standalone.tempos).toEqual(expectedTempos);
+        expect(standalone.tempos).toEqual(directed.tempos);
+        expect(standalone.defaultBpm).toBe(directed.defaultBpm);
+        expect(standalone.notes).toEqual(directed.notes);
+        expect(standalone.timeSignatures).toEqual(directed.timeSignatures);
+        expect(standalone.measures).toEqual(directed.measures);
+        expect(standalone.warnings).toEqual(directed.warnings);
+        expect(standalone).toEqual(directed);
+    });
+
+    it.each<[string, string]>([
+        ['an offset child', '<sound tempo="90"><offset>2</offset></sound>'],
+        ['a time-only restriction', '<sound tempo="90" time-only="2"/>'],
+        ['a missing tempo attribute', '<sound dynamics="80"/>'],
+        ['a nonfinite tempo', `<sound tempo="${'9'.repeat(400)}"/>`],
+    ])('ignores a standalone measure sound on the verified path when it has %s', (_label, soundXml) => {
+        const xml = singlePart(
+            `<measure number="1"><attributes><divisions>4</divisions>${timeSignature('4')}</attributes>${soundXml}${quarter('C', 4)}${quarter('D', 4)}${quarter('E', 4)}${quarter('F', 4)}</measure>`,
+        );
+        const score = buildVerifiedScoreData({ format: 'musicxml', xml });
+        expect(score.tempos).toBeUndefined();
+        expect(score.defaultBpm).toBeNull();
+    });
+
+    it.each<[string, string]>([
+        ['trailing non-numeric text', '<sound tempo="72abc"/>'],
+        ['non-numeric text', '<sound tempo="abc"/>'],
+        ['an empty tempo', '<sound tempo=""/>'],
+        ['a zero tempo', '<sound tempo="0"/>'],
+        ['a negative tempo', '<sound tempo="-60"/>'],
+    ])('rejects a malformed standalone measure sound on the verified path: %s', (_label, soundXml) => {
+        const xml = singlePart(
+            `<measure number="1"><attributes><divisions>4</divisions>${timeSignature('4')}</attributes>${soundXml}${quarter('C', 4)}${quarter('D', 4)}${quarter('E', 4)}${quarter('F', 4)}</measure>`,
+        );
+        expect(() => buildVerifiedScoreData({ format: 'musicxml', xml })).toThrow(JobError);
+        try {
+            buildVerifiedScoreData({ format: 'musicxml', xml });
+        } catch (caught) {
+            expect(caught).toMatchObject({ code: ERROR_CODES.musicXmlParseFailed });
+        }
+    });
+
     it('returns to the start of a bar whose durations do not divide evenly', () => {
         const seventeenth = '<note><rest/><duration>1</duration></note>'.repeat(17);
         const xml = REPEAT_XML.replace('<divisions>1<', '<divisions>17<').replace(

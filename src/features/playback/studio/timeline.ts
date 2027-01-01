@@ -10,6 +10,11 @@ export interface StudioKeyEvent {
     readonly endTick: number;
 }
 
+export interface StudioPitchRange {
+    readonly lowest: number;
+    readonly highest: number;
+}
+
 export interface StudioSnapshot {
     readonly tick: number;
     readonly performedIndex: number;
@@ -19,29 +24,54 @@ export interface StudioSnapshot {
     readonly upcoming: readonly StudioKeyEvent[];
 }
 
-const endIndexes = new WeakMap<readonly ScoreNote[], Float64Array>();
+const MIN_PIANO_PITCH = 21;
+const MAX_PIANO_PITCH = 108;
 
-const subtreeEndTicks = (notes: readonly ScoreNote[]): Float64Array => {
-    const cached = endIndexes.get(notes);
+interface NoteIndex {
+    readonly ends: Float64Array;
+    readonly pitchRange: StudioPitchRange | null;
+}
+
+const noteIndexes = new WeakMap<readonly ScoreNote[], NoteIndex>();
+
+const indexNotes = (notes: readonly ScoreNote[]): NoteIndex => {
+    const cached = noteIndexes.get(notes);
     if (cached) {
         return cached;
     }
 
     const ends = new Float64Array(notes.length);
+    let lowest = Infinity;
+    let highest = -Infinity;
     const indexRange = (lo: number, hi: number): number => {
         if (lo >= hi) {
             return 0;
         }
         const mid = (lo + hi) >>> 1;
         const note = notes[mid]!;
+        const pitch = note.p;
+        if (Number.isInteger(pitch) && pitch >= MIN_PIANO_PITCH && pitch <= MAX_PIANO_PITCH) {
+            if (pitch < lowest) {
+                lowest = pitch;
+            }
+            if (pitch > highest) {
+                highest = pitch;
+            }
+        }
         const end = Math.max(note.t + note.d, indexRange(lo, mid), indexRange(mid + 1, hi));
         ends[mid] = end;
         return end;
     };
     indexRange(0, notes.length);
-    endIndexes.set(notes, ends);
-    return ends;
+    const entry: NoteIndex = {
+        ends,
+        pitchRange: lowest <= highest ? { lowest, highest } : null,
+    };
+    noteIndexes.set(notes, entry);
+    return entry;
 };
+
+export const studioPitchRange = (score: ScoreData): StudioPitchRange | null => indexNotes(score.notes).pitchRange;
 
 export const studioSnapshotAt = (
     score: ScoreData,
@@ -51,7 +81,7 @@ export const studioSnapshotAt = (
     audibleFromTick = loop?.startTick ?? 0,
 ): StudioSnapshot => {
     const { notes, measures } = score;
-    const ends = subtreeEndTicks(notes);
+    const { ends } = indexNotes(notes);
     const endTick = Math.min(loop?.endTick ?? score.totalTicks, score.totalTicks);
     const horizon = tick + lookaheadTicks;
     const active: StudioKeyEvent[] = [];
