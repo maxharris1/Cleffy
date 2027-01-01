@@ -30,6 +30,7 @@ import {
 import type { MovementTempoFacts } from './mergeScoreData.js';
 import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
+import type { TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';
 import type { Writeback } from './writeback.js';
 import type { ScoreData } from './scoreData.js';
@@ -299,7 +300,7 @@ const transcribeParallel = async (
     const parts = await Promise.all(
         ranges.map(async (sheets, index) => {
             const outDir = join(workDir, `out-${sheets.from}-${sheets.to}`);
-            const { score, openTiesAtEnd, returnWithoutOpening, movementTempos } = await transcribeRangeDetailed(
+            const part = await transcribeRangeDetailed(
                 pdfPath,
                 outDir,
                 timings,
@@ -313,7 +314,7 @@ const transcribeParallel = async (
                 sheets,
                 /* aggregateTimings */ index === 0,
             );
-            return { score, sheets, pages: 'pdf' as const, openTiesAtEnd, returnWithoutOpening, movementTempos };
+            return { ...part, sheets, pages: 'pdf' as const };
         }),
     );
 
@@ -364,6 +365,7 @@ const transcribeRangeDetailed = async (
     openTiesAtEnd: number;
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
+    tempoBars?: TempoBar[];
 }> => {
     await mkdir(outDir, { recursive: true });
     const result = await runAudiveris(pdfPath, outDir, {
@@ -399,6 +401,7 @@ const transcribeRangeDetailed = async (
         openTiesAtEnd: musical.openTiesAtEnd,
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
         movementTempos: musical.movementTempos,
+        tempoBars: musical.tempoBars,
     };
 };
 

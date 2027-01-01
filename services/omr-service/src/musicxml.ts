@@ -5,6 +5,8 @@ import { DEFAULT_VELOCITY, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
 import type { MovementTempoFacts } from './mergeScoreData.js';
+import { barTicksOf, resolveTempos } from './timeline.js';
+import type { TempoBar } from './timeline.js';
 
 /** Musical content extracted from MusicXML — geometry-free (that comes from the .omr). */
 export interface MusicalScore {
@@ -18,6 +20,8 @@ export interface MusicalScore {
     holds: ScoreHold[];
     /** One entry per movement, in score order. Never enters ScoreData. */
     movementTempos?: MovementTempoFacts[];
+    /** Tempo marks per measure before they become rates, aligned with `measures`. Never enters ScoreData. */
+    tempoBars?: TempoBar[];
     /** Repeat structure per measure, aligned with `measures`. Never enters ScoreData. */
     repeats: MeasureRepeatMarks[];
     /** Notes per measure before ties are merged, aligned with `measures`. Never enters ScoreData. */
@@ -110,11 +114,6 @@ const TEMPO_TERM_RE = new RegExp(`\\b(${TEMPO_TERM_SOURCE})\\b`, 'gi');
 const RITARDANDO_RE = /^\s*(rit\b|rit\.|ritard|rall|allarg|slentando|calando\s+e)/i;
 const ACCELERANDO_RE = /^\s*(accel|stringendo|affrett)/i;
 const A_TEMPO_RE = /^\s*(a\s*tempo|tempo\s+prim|tempo\s+i\b)/i;
-
-/** How far a rit./accel. bends the pulse, and how long it runs unbounded. */
-const RITARDANDO_FACTOR = 0.75;
-const ACCELERANDO_FACTOR = 1.25;
-const GRADUAL_TEMPO_BARS = 4;
 
 /**
  * Quarter-BPM for a tempo heading, or null. A compound heading averages its two
@@ -770,6 +769,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         tempos: leadResult.tempos,
         holds: leadResult.holds,
         movementTempos: [leadResult.tempoFacts],
+        tempoBars: leadResult.tempoBars,
         repeats: leadResult.repeats,
         measureTies: leadResult.measureTies,
         defaultBpm: leadResult.defaultBpm,
@@ -912,6 +912,7 @@ interface PartResult {
     tempos: ScoreTempo[];
     holds: ScoreHold[];
     tempoFacts: MovementTempoFacts;
+    tempoBars: TempoBar[];
     repeats: MeasureRepeatMarks[];
     measureTies: MeasureTieData[];
     defaultBpm: number | null;
@@ -1387,10 +1388,6 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     return raws;
 };
 
-/** Notated bar length of a signature, in ticks. */
-const barTicksOf = (sig: { num: number; den: number }): number =>
-    Math.max(1, Math.round(sig.num * ((TICKS_PER_QUARTER * 4) / sig.den)));
-
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
 /**
@@ -1554,111 +1551,6 @@ const effectiveSigs = (raws: readonly RawMeasure[], verdicts: readonly MeterVerd
         }
     }
     return sigs;
-};
-
-type TempoMark =
-    | { tick: number; kind: 'abs'; bpm: number; src: 'sound' | 'metronome' | 'word' }
-    | { tick: number; kind: 'rit' | 'accel' | 'atempo' };
-
-/**
- * Turn tempo marks into a stepwise map.
- *
- * Gradual changes are pre-discretized here, one point per beat, rather than
- * represented as ramps in the schema. That keeps the reader's tick-to-seconds
- * conversion a plain prefix sum — exactly invertible, with no closed-form
- * integral to get wrong — and puts the only awkward arithmetic somewhere it can
- * be tested in isolation. At one point per beat the steps are inaudible.
- */
-const resolveTempos = (
-    marks: readonly TempoMark[],
-    endTick: number,
-    barTicksAt: (tick: number) => number,
-    beatTicksAt: (tick: number) => number,
-    barStarts: readonly number[],
-    warnings: Set<string>,
-): { tempos: ScoreTempo[]; facts: MovementTempoFacts } => {
-    // A printed number anywhere in the movement beats a word everywhere in it.
-    const hasPrinted = marks.some((m) => m.kind === 'abs' && m.src !== 'word');
-    const usable = marks
-        .filter((m) => !(m.kind === 'abs' && m.src === 'word' && hasPrinted))
-        .slice()
-        .sort((a, b) => a.tick - b.tick);
-    const firstRate = usable.find((m) => m.kind === 'abs')?.tick ?? Number.POSITIVE_INFINITY;
-    const lastRelative = usable.filter((m) => m.kind !== 'abs' && m.tick < firstRate).at(-1);
-    const facts: MovementTempoFacts = {
-        firstMeasure: 0,
-        printed: hasPrinted,
-        worded: marks.some((m) => m.kind === 'abs' && m.src === 'word'),
-        lastRelativeBeforeRate: lastRelative
-            ? [...barStarts, endTick].filter((start) => start <= lastRelative.tick).length - 1
-            : null,
-        markedDownbeats: barStarts.flatMap((start, bar) => (usable.some((m) => m.tick === start) ? [bar] : [])),
-        endsOnWord: usable.some((m) => m.kind === 'abs' && m.src === 'word' && m.tick >= endTick),
-        rampOpenAtEnd: false,
-    };
-    if (usable.some((m) => m.kind === 'abs' && m.src === 'word')) {
-        warnings.add('tempo_inferred');
-    }
-
-    const out: ScoreTempo[] = [];
-    const push = (tick: number, bpm: number, src?: ScoreTempo['src']): void => {
-        const rounded = Math.round(Math.min(400, Math.max(10, bpm)));
-        const last = out[out.length - 1];
-        if (last && last.tick === tick) {
-            last.bpm = rounded;
-            return;
-        }
-        if (last && last.bpm === rounded) {
-            return;
-        }
-        out.push({ tick, bpm: rounded, ...(src ? { src } : {}) });
-    };
-
-    let current: number | null = null;
-    /** The last tempo that was actually printed — what "a tempo" returns to. */
-    let steady: number | null = null;
-
-    for (let i = 0; i < usable.length; i++) {
-        const mark = usable[i];
-        if (!mark) {
-            continue;
-        }
-        if (mark.kind === 'abs') {
-            push(mark.tick, mark.bpm, mark.src);
-            current = mark.bpm;
-            steady = mark.bpm;
-            continue;
-        }
-        if (mark.kind === 'atempo') {
-            if (steady !== null) {
-                push(mark.tick, steady, 'ramp');
-                current = steady;
-            }
-            continue;
-        }
-        if (current === null) {
-            // A rit. before any tempo is known has nothing to bend.
-            continue;
-        }
-        const next = usable[i + 1];
-        const limit = mark.tick + GRADUAL_TEMPO_BARS * barTicksAt(mark.tick);
-        const naturalEnd = Math.min(limit, next ? next.tick : Number.POSITIVE_INFINITY);
-        const spanEnd = Math.min(endTick, naturalEnd);
-        facts.rampOpenAtEnd = endTick < naturalEnd;
-        const step = Math.max(1, beatTicksAt(mark.tick));
-        const from: number = current;
-        const target: number = from * (mark.kind === 'rit' ? RITARDANDO_FACTOR : ACCELERANDO_FACTOR);
-        // Reach the target on the LAST beat inside the span, not at its edge:
-        // a rit. is at its slowest just before the a tempo, and a point sitting
-        // exactly on the next mark would be overwritten by it anyway.
-        const reachBy = Math.max(step, spanEnd - mark.tick - step);
-        for (let tick = mark.tick + step; tick < spanEnd; tick += step) {
-            const progress = Math.min(1, (tick - mark.tick) / reachBy);
-            push(tick, from + (target - from) * progress, 'ramp');
-        }
-        current = target;
-    }
-    return { tempos: out, facts };
 };
 
 /** Where a measure sits once padding is settled. */
@@ -2215,7 +2107,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     const timeSignatures: ScoreTimeSig[] = [];
     const keySignatures: ScoreKeySig[] = [];
     const clefs: ScoreClef[] = [];
-    const tempoMarks: TempoMark[] = [];
+    const tempoBars: TempoBar[] = [];
     const holds: ScoreHold[] = [];
 
     /** Grace notes buffered until their principal note arrives. */
@@ -2265,6 +2157,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         const sig = sigs[pos] ?? raw.sig;
         const measureStart = place.tick;
         const atoms: TieAtom[] = [];
+        const tempoMarks: TempoBar['marks'] = [];
         const written = { tick: measureStart, dTicks: place.dTicks, atoms };
         merger.startBar({
             tick: measureStart,
@@ -2309,11 +2202,11 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     break;
                 }
                 case 'tempo': {
-                    tempoMarks.push({ tick: measureStart + ev.rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
+                    tempoMarks.push({ rel: ev.rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
                     break;
                 }
                 case 'gradual': {
-                    tempoMarks.push({ tick: measureStart + ev.rel, kind: ev.kind });
+                    tempoMarks.push({ rel: ev.rel, kind: ev.kind });
                     break;
                 }
                 case 'dyn':
@@ -2407,6 +2300,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         measureTies.push({ atoms, pads });
 
         measures.push({ n: raw.n, tick: place.tick, dTicks: place.dTicks });
+        tempoBars.push({ opensMovement: tempoBars.length === 0, dTicks: place.dTicks, sig, marks: tempoMarks });
     }
     const openTiesAtEnd = merger.finish();
 
@@ -2431,24 +2325,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         timeSignatures.push({ tick: ctx.tickOffset, num: finalSig.num, den: finalSig.den });
     }
 
-    const lastMeasure = measures[measures.length - 1];
-    const endTick = lastMeasure ? lastMeasure.tick + lastMeasure.dTicks : ctx.tickOffset;
-    const sigAtTick = (tick: number): { num: number; den: number } => {
-        for (let pos = measures.length - 1; pos >= 0; pos--) {
-            if ((measures[pos]?.tick ?? 0) <= tick) {
-                return sigs[pos] ?? { num: 4, den: 4 };
-            }
-        }
-        return sigs[0] ?? { num: 4, den: 4 };
-    };
-    const { tempos, facts: tempoFacts } = resolveTempos(
-        ctx.timeline ? [] : tempoMarks,
-        endTick,
-        (tick) => barTicksOf(sigAtTick(tick)),
-        (tick) => Math.round((TICKS_PER_QUARTER * 4) / sigAtTick(tick).den),
-        measures.map((m) => m.tick),
-        ctx.warnings,
-    );
+    const { tempos, facts: tempoFacts } = resolveTempos(ctx.timeline ? [] : tempoBars, ctx.tickOffset, ctx.warnings);
 
     // Dedupe holds: a fermata over a chord is one pause, not one per note.
     const holdByTick = new Map<number, ScoreHold>();
@@ -2471,6 +2348,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         tempos,
         holds: [...holdByTick.values()].sort((a, b) => a.tick - b.tick),
         tempoFacts,
+        tempoBars,
         repeats: raws.map((raw) => raw.repeat),
         measureTies,
         defaultBpm: tempos[0]?.bpm ?? null,
@@ -2520,6 +2398,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     }
     const measureTies: MeasureTieData[] = [];
     const movementTempos: MovementTempoFacts[] = [];
+    const tempoBars: TempoBar[] = [];
     const combined: MusicalScore = {
         notes: [],
         measures: [],
@@ -2529,6 +2408,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         tempos: [],
         holds: [],
         movementTempos,
+        tempoBars,
         repeats: [],
         measureTies,
         defaultBpm: null,
@@ -2550,6 +2430,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
                 markedDownbeats: facts.markedDownbeats.map((bar) => bar + firstMeasure),
             });
         }
+        tempoBars.push(...(parsed.tempoBars ?? []));
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
         combined.timeSignatures.push(...parsed.timeSignatures);

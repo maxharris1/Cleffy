@@ -10,6 +10,7 @@ import {
 import type { MovementTempoFacts } from './mergeScoreData.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
+import type { TempoBar } from './timeline.js';
 
 const basePart = (overrides: Partial<ScoreData>): ScoreData => ({
     version: SCORE_DATA_VERSION,
@@ -22,6 +23,13 @@ const basePart = (overrides: Partial<ScoreData>): ScoreData => ({
     systems: [{ page: 0, y0: 0.1, y1: 0.4 }],
     warnings: [],
     ...overrides,
+});
+
+const tempoBar = (...marks: TempoBar['marks']): TempoBar => ({
+    opensMovement: false,
+    dTicks: 1920,
+    sig: { num: 4, den: 4 },
+    marks,
 });
 
 describe('splitSheetRanges', () => {
@@ -97,15 +105,18 @@ describe('mergeScoreDataParts', () => {
         expect(merged.measures.map((m) => m.srcIndex)).toEqual([0, 1, 0, 1, 3, 2, 3]);
     });
 
-    it('offsets tempos and holds in disjoint ranges and keeps equal rates', () => {
-        const timed = basePart({ tempos: [{ tick: 0, bpm: 96, src: 'metronome' }], holds: [{ tick: 480, beats: 1 }] });
+    it('offsets tempos and holds in disjoint ranges', () => {
+        const timed = basePart({ holds: [{ tick: 480, beats: 1 }] });
+        timed.measures[0]!.srcIndex = 0;
+        const marked = (bpm: number) => [tempoBar({ rel: 0, kind: 'abs', bpm, src: 'metronome' })];
         const merged = mergeScoreDataParts([
-            { pages: 'shard', score: timed, sheets: { from: 1, to: 1 } },
-            { pages: 'shard', score: timed, sheets: { from: 2, to: 2 } },
+            { pages: 'shard', score: timed, sheets: { from: 1, to: 1 }, tempoBars: marked(96) },
+            { pages: 'shard', score: timed, sheets: { from: 2, to: 2 }, tempoBars: marked(72) },
         ]);
+        expect(merged.defaultBpm).toBe(96);
         expect(merged.tempos).toEqual([
             { tick: 0, bpm: 96, src: 'metronome' },
-            { tick: 1920, bpm: 96, src: 'metronome' },
+            { tick: 1920, bpm: 72, src: 'metronome' },
         ]);
         expect(merged.holds).toEqual([
             { tick: 480, beats: 1 },
@@ -252,8 +263,8 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
                 { t: 1920 + attack, d: 480, p: 62, h: 0 },
             ],
             measures: [
-                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
-                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
+                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1, srcIndex: 0 },
+                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1, srcIndex: 1 },
             ],
             systems: [
                 { page: 0, y0: 0.1, y1: 0.3 },
@@ -261,10 +272,15 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
             ],
             ...overrides,
         });
-    const mergeWith = (later: ScoreData): ScoreData =>
+    const mergeWith = (later: ScoreData, tempoBars = [tempoBar(), tempoBar()]): ScoreData =>
         mergeScoreDataParts([
-            { pages: 'shard', score: twoSheets(0), sheets: { from: 1, to: 2 } },
-            { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
+            {
+                pages: 'shard',
+                score: twoSheets(0),
+                sheets: { from: 1, to: 2 },
+                tempoBars: [tempoBar(), tempoBar()],
+            },
+            { pages: 'shard', score: later, sheets: { from: 2, to: 3 }, tempoBars },
         ]);
 
     it.each([0, 240, 960])('keeps a first attack %i ticks into the first kept bar', (attack) => {
@@ -302,17 +318,17 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
     it('moves tempos and holds with the first kept bar and drops those on the shared sheet', () => {
         const merged = mergeWith(
             twoSheets(0, {
-                defaultBpm: 200,
-                tempos: [
-                    { tick: 0, bpm: 200, src: 'metronome' },
-                    { tick: 2400, bpm: 90, src: 'word' },
-                ],
                 holds: [
                     { tick: 960, beats: 1 },
                     { tick: 1920, beats: 2 },
                 ],
             }),
+            [
+                tempoBar({ rel: 0, kind: 'abs', bpm: 200, src: 'metronome' }),
+                tempoBar({ rel: 480, kind: 'abs', bpm: 90, src: 'word' }),
+            ],
         );
+        expect(merged.defaultBpm).toBe(90);
         expect(merged.tempos).toEqual([{ tick: 4320, bpm: 90, src: 'word' }]);
         expect(merged.holds).toEqual([{ tick: 3840, beats: 2 }]);
     });
@@ -320,25 +336,24 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
     it('leaves out a mark past the last note of a shared sheet followed only by blanks', () => {
         const merged = mergeWith(
             basePart({
+                measures: [{ n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1, srcIndex: 0 }],
                 systems: [{ page: 0, y0: 0.1, y1: 0.3 }],
-                defaultBpm: 90,
-                tempos: [{ tick: 1920, bpm: 90 }],
             }),
+            [tempoBar({ rel: 1920, kind: 'abs', bpm: 90, src: 'metronome' })],
         );
+        expect(merged.defaultBpm).toBeNull();
         expect(merged).not.toHaveProperty('tempos');
         expect(merged).not.toHaveProperty('holds');
     });
 
     it.each([
-        ['a rate only on the shared sheet', [{ tick: 0, bpm: 200 }], null],
-        ['a rate on the kept sheet', [{ tick: 1920, bpm: 200 }], 200],
-        ['a rate that no performed bar reaches', [], 200],
-    ])('takes the opening rate from %s', (_name, tempos, expected) => {
-        const merged = mergeScoreDataParts([
-            { pages: 'shard', score: twoSheets(0, { defaultBpm: null }), sheets: { from: 1, to: 2 } },
-            { pages: 'shard', score: twoSheets(0, { defaultBpm: 200, tempos }), sheets: { from: 2, to: 3 } },
-        ]);
-        expect(merged.defaultBpm).toBe(expected);
+        ['ignores a rate only on the shared sheet', 0, 0, null],
+        ['takes a rate on the kept sheet', 1, 0, 200],
+        ['takes a rate past the last note of the book', 1, 1920, 200],
+    ])('opening rate: %s', (_name, markedBar, rel, expected) => {
+        const bars = [tempoBar(), tempoBar()];
+        bars[markedBar] = tempoBar({ rel, kind: 'abs', bpm: 200, src: 'metronome' });
+        expect(mergeWith(twoSheets(0, { defaultBpm: 200 }), bars).defaultBpm).toBe(expected);
     });
 });
 

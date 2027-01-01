@@ -28,6 +28,7 @@ const WATCHED = [
     'services/omr-service/src/audiveris.ts',
     'services/omr-service/src/mergeScoreData.ts',
     'services/omr-service/src/repeats.ts',
+    'services/omr-service/src/timeline.ts',
     'src/types/scoreData.ts',
 ];
 

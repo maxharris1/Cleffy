@@ -1095,6 +1095,102 @@ describe('opening pickup after picture-only covers', () => {
             expect(score.defaultBpm).toBe(defaultBpm);
             expectSameClock(score, fullRead);
         });
+
+        const HELD_JOIN: BarMarks = {
+            1: { directions: quarter(61) },
+            3: { directions: quarter(121) },
+            4: { fermata: true },
+            5: { fermata: true },
+        };
+        it.each<[string, BarMarks, BarMarks, number[], number[][]]>([
+            [
+                'a closing mark only the discarded copy shows',
+                HELD_JOIN,
+                { 4: { fermata: true, closing: quarter(200) } },
+                [3],
+                [
+                    [0, 61],
+                    [3840, 121],
+                ],
+            ],
+            [
+                'a closing mark only the retained copy shows',
+                { ...HELD_JOIN, 4: { fermata: true, closing: quarter(90) } },
+                { 4: { fermata: true } },
+                [3],
+                [
+                    [0, 61],
+                    [3840, 121],
+                    [7680, 90],
+                ],
+            ],
+            [
+                'a change after the join that the discarded copy shows early',
+                { ...HELD_JOIN, 5: { fermata: true, directions: quarter(91) } },
+                { 4: { fermata: true, directions: quarter(91) } },
+                [3],
+                [
+                    [0, 61],
+                    [3840, 121],
+                    [7680, 91],
+                ],
+            ],
+            [
+                'a slowdown after the join',
+                { 3: { directions: quarter(120) }, 5: { directions: words('rit.') }, 6: { directions: quarter(60) } },
+                { 3: { directions: quarter(200) } },
+                [],
+                [
+                    [3840, 120],
+                    [8160, 110],
+                    [8640, 100],
+                    [9120, 90],
+                    [9600, 60],
+                ],
+            ],
+            [
+                'a heading after the join that a discarded number would overrule',
+                { 5: { directions: words('Allegro') } },
+                { 4: { directions: quarter(200) } },
+                [],
+                [[7680, 132]],
+            ],
+            [
+                'a repeat after the join that returns to the rate of the shared sheet',
+                repeatFiveToSeven({ 4: { directions: quarter(90) }, 6: { directions: quarter(101) } }),
+                { 4: { directions: quarter(200) } },
+                [],
+                [
+                    [5760, 90],
+                    [9600, 101],
+                    [13440, 90],
+                    [15360, 101],
+                ],
+            ],
+        ])(
+            'takes only the retained copy of the shared sheet: %s',
+            async (_name, marks, discarded, starts, expected) => {
+                const { score, timings, fullRead } = await analyzeWaltz(marks, starts, 4, { ...marks, ...discarded });
+                expect(timings?.parallelPath).toBe('merged');
+                expect(clock(score)).toEqual(expected);
+                expectSameClock(score, fullRead);
+            },
+        );
+
+        it.each([
+            ['opens a new movement', [5], 90],
+            ['continues the movement', [], 121],
+        ])('opens at the full read rate when the bar after a repeat %s', async (_name, starts, defaultBpm) => {
+            const { score, timings, fullRead } = await analyzeWaltz(
+                { 3: { opens: true }, 4: { closes: true, closing: quarter(90) }, 5: { directions: quarter(121) } },
+                starts,
+                4,
+            );
+            expect(timings?.parallelPath).toBe('merged');
+            expect(clock(score)).toEqual([[11520, 121]]);
+            expect(score.defaultBpm).toBe(defaultBpm);
+            expectSameClock(score, fullRead);
+        });
     });
 
     it.each([

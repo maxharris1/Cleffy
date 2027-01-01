@@ -2,6 +2,8 @@ import { ERROR_CODES, JobError } from './errors.js';
 import { activeTimeSigAt } from './seamCompare.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER, scoreDataSchema } from './scoreData.js';
 import type { ScoreData, ScoreTempo, ScoreTimeSig } from './scoreData.js';
+import { remapStateEvents, resolveTempos } from './timeline.js';
+import type { TempoBar } from './timeline.js';
 
 /**
  * What one movement's tempo marks say about music outside its page range.
@@ -36,6 +38,8 @@ export interface ScoreDataPart {
     openTiesAtEnd?: number;
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
+    /** One entry per printed bar of this part. A merge has no tempos without it. */
+    tempoBars?: TempoBar[];
 }
 
 const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
@@ -51,23 +55,46 @@ const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
 };
 
 /**
- * Append a later range's tempos. Both ranges read a mark printed past the shared sheet's
- * last note, so it arrives twice. Inside `joined`, the movement that plays through the
- * join, the full read also skips a reprint of the rate in force.
+ * The merged score's tempos, resolved once from the marks of the bars it retains. Each
+ * range's own rates may already carry a mark from the discarded copy of the shared sheet.
+ * `printed` maps a merged `srcIndex` to its bar, in printed order.
  */
-const joinTempos = (tempos: ScoreTempo[], later: ScoreTempo[], joined: { start: number; end: number }): void => {
-    const last = tempos.at(-1);
-    const first = later[0];
-    if (last && first) {
-        const sameTick = last.tick === first.tick;
-        const sameMovement = last.tick >= joined.start && first.tick < joined.end;
-        if (last.bpm === first.bpm && (sameMovement || (sameTick && last.src === first.src))) {
-            later = later.slice(1);
-        } else if (sameTick && sameMovement) {
-            tempos.pop();
+const resolveMergedTempos = (
+    printed: ReadonlyMap<number, TempoBar>,
+    measures: ScoreData['measures'],
+    warnings: Set<string>,
+): Pick<ScoreData, 'defaultBpm' | 'tempos'> => {
+    const movements: TempoBar[][] = [];
+    const srcTicks = new Map<number, number>();
+    let tick = 0;
+    for (const [srcIndex, bar] of printed) {
+        if (bar.opensMovement || movements.length === 0) {
+            movements.push([]);
         }
+        movements.at(-1)!.push(bar);
+        srcTicks.set(srcIndex, tick);
+        tick += bar.dTicks;
     }
-    tempos.push(...later);
+    const inPrintedOrder: ScoreTempo[] = [];
+    let movementTick = 0;
+    for (const bars of movements) {
+        const { tempos, endTick } = resolveTempos(bars, movementTick, warnings);
+        inPrintedOrder.push(...tempos);
+        movementTick = endTick;
+    }
+    if (inPrintedOrder.length === 0) {
+        return { defaultBpm: null };
+    }
+    const performsRepeats = measures.length > printed.size;
+    return {
+        defaultBpm: inPrintedOrder[0]!.bpm,
+        tempos: performsRepeats
+            ? remapStateEvents(
+                  inPrintedOrder,
+                  measures.map((m) => ({ srcTick: srcTicks.get(m.srcIndex!)!, dTicks: m.dTicks, destTick: m.tick })),
+              )
+            : inPrintedOrder,
+    };
 };
 
 /**
@@ -93,11 +120,9 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     const timeSignatures: ScoreData['timeSignatures'] = [];
     const keySignatures: NonNullable<ScoreData['keySignatures']> = [];
     const clefs: NonNullable<ScoreData['clefs']> = [];
-    const tempos: ScoreTempo[] = [];
+    const printedBars = new Map<number, TempoBar>();
     const holds: NonNullable<ScoreData['holds']> = [];
     const warnings = new Set<string>();
-    let defaultBpm: number | null = null;
-    let movementStart = 0;
     let prev: ScoreDataPart | null = null;
 
     for (const part of sorted) {
@@ -111,7 +136,6 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
             working = dropPageFromScore(score, sheets.from - 1);
             warnings.add('merged_dropped_overlap_page');
         }
-        defaultBpm ??= working.defaultBpm;
 
         const inherited = maybeInheritAttributes(working, timeSignatures, keySignatures, clefs, tickOffset);
         working = inherited.score;
@@ -132,6 +156,14 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
         const srcIndexMap = new Map(
             [...localIndices].sort((a, b) => a - b).map((local, i) => [local, mergedIndices[i]!]),
         );
+
+        for (const [local, merged] of srcIndexMap) {
+            const bar = part.tempoBars?.[local];
+            if (bar) {
+                // A later range that opens with music may be in the middle of a movement.
+                printedBars.set(merged, { ...bar, opensMovement: bar.opensMovement && local > 0 });
+            }
+        }
 
         const sysOffset = systems.length;
         systems.push(...working.systems);
@@ -157,16 +189,6 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
         for (const clef of working.clefs ?? []) {
             clefs.push({ ...clef, tick: clef.tick + tickOffset });
         }
-        const movementTicks = (part.movementTempos ?? []).flatMap(({ firstMeasure }) => {
-            const opening = working.measures.find((m) => m.srcIndex === firstMeasure);
-            return opening ? [opening.tick + tickOffset] : [];
-        });
-        joinTempos(
-            tempos,
-            (working.tempos ?? []).map((tempo) => ({ ...tempo, tick: tempo.tick + tickOffset })),
-            { start: movementStart, end: part.movementTempos ? (movementTicks[0] ?? Infinity) : tickOffset },
-        );
-        movementStart = movementTicks.at(-1) ?? movementStart;
         for (const hold of working.holds ?? []) {
             holds.push({ ...hold, tick: hold.tick + tickOffset });
         }
@@ -186,11 +208,10 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     const candidate: ScoreData = {
         version: SCORE_DATA_VERSION,
         ticksPerQuarter: TICKS_PER_QUARTER,
-        defaultBpm: tempos[0]?.bpm ?? defaultBpm,
+        ...resolveMergedTempos(printedBars, measures, warnings),
         timeSignatures,
         ...(keySignatures.length > 0 ? { keySignatures } : {}),
         ...(clefs.length > 0 ? { clefs } : {}),
-        ...(tempos.length > 0 ? { tempos } : {}),
         ...(holds.length > 0 ? { holds } : {}),
         totalTicks: Math.max(1, tickOffset),
         notes,
@@ -431,10 +452,7 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
     const timeSignatures = score.timeSignatures.filter((s) => !inDropped(s.tick));
     const keySignatures = (score.keySignatures ?? []).filter((s) => !inDropped(s.tick));
     const clefs = (score.clefs ?? []).filter((s) => !inDropped(s.tick));
-    const hasBarsLeft = measures.length > 0;
-    const isKept = ({ tick }: { tick: number }) => hasBarsLeft && !inDropped(tick);
-    const tempos = score.tempos?.filter(isKept) ?? [];
-    const holds = score.holds?.filter(isKept) ?? [];
+    const holds = (score.holds ?? []).filter((s) => !inDropped(s.tick));
     const withoutDroppedTime = (t: number) =>
         droppedRanges.reduce((tick, r) => (r.end <= t ? tick - (r.end - r.start) : tick), t);
 
@@ -460,8 +478,6 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
         ...(clefs.length > 0
             ? { clefs: clefs.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
             : { clefs: undefined }),
-        defaultBpm: score.tempos?.length ? (tempos[0]?.bpm ?? null) : score.defaultBpm,
-        tempos: tempos.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
         holds: holds.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
         totalTicks,
     };
