@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
 import { PlaybackEngine } from '@/features/playback/PlaybackEngine';
-import type { AudioContextLike, AudioParamLike } from '@/features/playback/PlaybackEngine';
+import type { AudioContextLike, AudioParamLike, LoopRegion } from '@/features/playback/PlaybackEngine';
 import { PIANO_ANCHORS } from '@/features/playback/pianoSampler';
 import type { PianoBuffers } from '@/features/playback/pianoSampler';
-import { secondsAtTick } from '@/features/playback/scoreTime';
+import { buildTempoMap, secondsAtTick, tickAtSeconds } from '@/features/playback/scoreTime';
 import type * as ScoreTime from '@/features/playback/scoreTime';
 import { studioSnapshotAt } from '@/features/playback/studio/timeline';
 import type { PlaybackStatus } from '@/state/store';
@@ -2691,6 +2691,197 @@ describe('a delayed scheduler callback', () => {
             expect(ctx.sources.slice(missed.length).map((source) => source.stoppedAt)).toEqual(
                 Array.from({ length: 3 }, () => expect.closeTo(6.63, 6)),
             );
+        });
+    });
+});
+
+const fermataScore = { ...silentScore(2), holds: [{ tick: 960, beats: 3 }] };
+
+const closeTo = (tick: number, seconds: number, bpm = 120) => ({
+    tick: expect.closeTo(tick, 6),
+    seconds: expect.closeTo(seconds, 6),
+    bpm,
+});
+
+const playFrames = async ({
+    exercise = fermataScore as typeof tinyScore,
+    bpm = 120,
+    countIn = false,
+    loop = null as LoopRegion | null,
+} = {}) => {
+    const { ctx, engine } = makeEngine({ score: exercise, bpm });
+    engine.setMetronome(true);
+    engine.setLoop(loop);
+    await engine.play({ countIn });
+    const frameAt = async (time: number) => {
+        ctx.currentTime = time;
+        const frame = { at: time, status: engine.getStatus(), position: engine.getPosition() };
+        await vi.advanceTimersByTimeAsync(25);
+        return frame;
+    };
+    const framesTo = async (end: number) => {
+        const frames = [];
+        for (let time = ctx.currentTime + 1 / 60; time < end; time += 1 / 60) {
+            frames.push(await frameAt(time));
+        }
+        return [...frames, await frameAt(end)];
+    };
+    const positionAt = async (time: number) => {
+        await framesTo(time);
+        return engine.getPosition();
+    };
+    return { ctx, engine, frameAt, framesTo, positionAt };
+};
+
+describe('getPosition', () => {
+    it.each([
+        { bpm: 120, early: 1.125, late: 2.375 },
+        { bpm: 60, early: 2.25, late: 4.75 },
+        { bpm: 240, early: 0.5625, late: 1.1875 },
+    ])('tells two times apart inside one hold at $bpm BPM', async ({ bpm, early, late }) => {
+        const { engine, positionAt } = await playFrames({ bpm });
+        for (const seconds of [early, late]) {
+            expect(await positionAt(0.08 + seconds)).toEqual(closeTo(960, seconds, bpm));
+            expect(engine.getPositionTicks()).toBe(960);
+        }
+    });
+
+    it('reads a moving audio clock once, so the tick and seconds agree', async () => {
+        const { ctx, engine, positionAt } = await playFrames();
+        await positionAt(0.5);
+        let reads = 0;
+        Object.defineProperty(ctx, 'currentTime', { get: () => 0.5 + 0.001 * ++reads });
+        const map = buildTempoMap(fermataScore, 1, 120);
+        for (let frame = 1; frame <= 3000; frame++) {
+            const { tick, seconds } = engine.getPosition();
+            expect(reads).toBe(frame);
+            expect(seconds).toBeCloseTo(0.42 + 0.001 * frame, 6);
+            expect(tick).toBeCloseTo(tickAtSeconds(map, seconds), 6);
+        }
+    });
+
+    it('keeps the practice BPM while a local tempo change stretches the hold', async () => {
+        const exercise = {
+            ...fermataScore,
+            tempos: [
+                { tick: 0, bpm: 120 },
+                { tick: 960, bpm: 60 },
+            ],
+        };
+        const { engine, positionAt } = await playFrames({ exercise });
+        expect(await positionAt(1.205)).toEqual(closeTo(960, 1.125));
+        expect(await positionAt(3.955)).toEqual(closeTo(960, 3.875));
+        expect(engine.getBpmAt(960)).toBe(60);
+        expect(await positionAt(4.58)).toEqual(closeTo(1200, 4.5));
+    });
+
+    it('runs on through repeated holds and rests at the final barline', async () => {
+        const exercise = { ...fermataScore, holds: [...fermataScore.holds, { tick: 1920, beats: 1 }] };
+        const { engine, framesTo } = await playFrames({ exercise });
+        const frames = await framesTo(6.2);
+        for (const { at, position } of frames) {
+            expect(position.seconds).toBeCloseTo(Math.min(6, Math.max(0, at - 0.08)), 6);
+        }
+        const heldAt = (tick: number) =>
+            new Set(frames.filter(({ position }) => position.tick === tick).map(({ position }) => position.seconds));
+        expect(heldAt(960).size).toBe(90);
+        expect(heldAt(1920).size).toBe(30);
+        expect(engine.getStatus()).toBe('ended');
+        expect(engine.getPosition()).toEqual(closeTo(3840, 6));
+    });
+
+    it('waits at the target through the seek lead-in, then counts the hold', async () => {
+        const { engine, framesTo, positionAt } = await playFrames();
+        await framesTo(0.5);
+        engine.seek(960);
+        for (const { position } of await framesTo(0.55)) {
+            expect(position).toEqual(closeTo(960, 1));
+        }
+        expect(await positionAt(1.05)).toEqual(closeTo(960, 1.5));
+    });
+
+    it('waits at the entry through a count-in', async () => {
+        const { engine, framesTo, positionAt } = await playFrames({ countIn: true });
+        const frames = await framesTo(2.07);
+        expect(new Set(frames.map(({ status }) => status))).toEqual(new Set(['counting']));
+        for (const { position } of frames) {
+            expect(position).toEqual(closeTo(0, 0));
+        }
+        expect(await positionAt(2.33)).toEqual(closeTo(240, 0.25));
+        expect(engine.getStatus()).toBe('playing');
+    });
+
+    describe('in a loop from 0.5 s to 3.5 s', () => {
+        const loop = { startTick: 480, endTick: 1920 };
+
+        it('restarts the seconds on both wraps with each beat in its own pass', async () => {
+            const { ctx, framesTo } = await playFrames({ loop });
+            const frames = await framesTo(6.5);
+            for (const { at, position } of frames) {
+                expect(position.seconds).toBeCloseTo(0.5 + (Math.max(0, at - 0.08) % 3), 6);
+            }
+            const wraps = frames.filter(({ position }, i) => position.tick < (frames[i - 1]?.position.tick ?? 0));
+            expect(wraps.map(({ at }) => Math.floor((at - 0.08) / 3))).toEqual([1, 2]);
+            expectStarts(ctx.oscillators, [0.08, 0.58, 2.58, 3.08, 3.58, 5.58, 6.08, 6.58]);
+        });
+
+        it('reports the live pass after missing two returns and clicks its next beat', async () => {
+            const { ctx, framesTo, frameAt } = await playFrames({ loop });
+            await framesTo(1);
+            expect((await frameAt(6.28)).position).toEqual(closeTo(672, 0.7));
+            await framesTo(6.6);
+            expectStarts(ctx.oscillators, [0.08, 0.58, 6.58]);
+        });
+    });
+
+    describe('paused halfway through a hold', () => {
+        const pauseMidHold = async () => {
+            const playback = await playFrames();
+            await playback.framesTo(1.83);
+            playback.engine.pause();
+            return playback;
+        };
+
+        it('keeps the elapsed half while paused and across a tempo change at rest', async () => {
+            const { engine, framesTo } = await pauseMidHold();
+            for (const { position } of await framesTo(3)) {
+                expect(position).toEqual(closeTo(960, 1.75));
+            }
+            engine.setBpm(60);
+            expect(engine.getPosition()).toEqual(closeTo(960, 3.5, 60));
+        });
+
+        it('resumes with only the remaining half', async () => {
+            const { engine, framesTo } = await pauseMidHold();
+            await framesTo(5);
+            engine.setBpm(60);
+            await engine.play();
+            for (const { at, position } of await framesTo(7)) {
+                expect(position.seconds).toBeCloseTo(3.5 + Math.max(0, at - 5.08), 6);
+                expect(position.tick).toBeCloseTo(960 + 480 * Math.max(0, at - 6.58), 6);
+            }
+        });
+
+        it('carries progress through a live tempo change and a second pause', async () => {
+            const { engine, framesTo, positionAt } = await pauseMidHold();
+            engine.setBpm(60);
+            await engine.play();
+            expect(await positionAt(2.66)).toEqual(closeTo(960, 4.25, 60));
+            engine.setBpm(120);
+            expect(engine.getPosition()).toEqual(closeTo(960, 2.125));
+            await framesTo(2.8475);
+            engine.pause();
+            expect(engine.getPosition()).toEqual(closeTo(960, 2.3125));
+            await framesTo(4);
+            await engine.play();
+            expect(await positionAt(4.2675)).toEqual(closeTo(960, 2.5));
+            expect(await positionAt(4.5175)).toEqual(closeTo(1200, 2.75));
+        });
+
+        it('starts the hold over after a seek back to it', async () => {
+            const { engine } = await pauseMidHold();
+            engine.seek(960);
+            expect(engine.getPosition()).toEqual(closeTo(960, 1));
         });
     });
 });
