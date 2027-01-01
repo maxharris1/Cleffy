@@ -3,7 +3,7 @@ import { measureIndexAtTick, xAtTickInMeasure } from '@/features/playback/scoreT
 import { NO_OBSCURED, clampScroll, scrollForPagePoint, type ObscuredEdges } from '@/features/viewer/geometry';
 import type { DocumentLayout, PageLayout } from '@/features/viewer/geometry';
 import { prefersReducedMotion } from '@/lib/motion';
-import { useViewerStore } from '@/state/store';
+import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import type { ViewState } from '@/types/models';
 import type { ScoreData } from '@/types/scoreData';
 
@@ -66,6 +66,8 @@ const lineOnScreen = (view: ViewState, page: PageLayout, rect: PlayheadRect) => 
     x: (page.left + rect.x * page.width) * view.scale - view.scrollX,
 });
 
+const isActivePlayback = (status: PlaybackStatus): boolean => status === 'playing' || status === 'counting';
+
 const pagesResized = (prev: DocumentLayout | null, next: DocumentLayout): boolean =>
     prev !== null &&
     prev !== next &&
@@ -116,6 +118,7 @@ export class PlayheadController {
     private lastScore: ScoreData | null = null;
     private lastLayout: DocumentLayout | null = null;
     private forceFollow = false;
+    private checkStartFollow = false;
     private userFramed = false;
 
     private anim: {
@@ -140,6 +143,13 @@ export class PlayheadController {
             if (state.followMode !== prev.followMode) {
                 this.forceFollow = state.followMode === 'on';
                 this.anim = null;
+            }
+            if (state.playbackStatus !== prev.playbackStatus) {
+                if (!isActivePlayback(prev.playbackStatus) && isActivePlayback(state.playbackStatus)) {
+                    this.checkStartFollow = true;
+                } else if (!isActivePlayback(state.playbackStatus)) {
+                    this.checkStartFollow = false;
+                }
             }
             if (
                 state.followMode !== prev.followMode ||
@@ -177,8 +187,9 @@ export class PlayheadController {
     notifyUserGesture(): void {
         this.anim = null;
         this.userFramed = true;
+        this.checkStartFollow = false;
         const { followMode, playbackStatus, setFollowMode } = useViewerStore.getState();
-        if (followMode === 'on' && (playbackStatus === 'playing' || playbackStatus === 'counting')) {
+        if (followMode === 'on' && isActivePlayback(playbackStatus)) {
             setFollowMode('suspended');
         }
     }
@@ -220,12 +231,14 @@ export class PlayheadController {
             renderScale === this.lastRenderScale &&
             score === this.lastScore &&
             layoutNow === this.lastLayout &&
-            !this.forceFollow
+            !this.forceFollow &&
+            !this.checkStartFollow
         ) {
             return;
         }
         const previousLayout = this.lastLayout;
-        if (tickMoved || this.forceFollow) {
+        const checkStart = this.checkStartFollow;
+        if (tickMoved || this.forceFollow || checkStart) {
             this.userFramed = false;
         }
         this.lastTick = tick;
@@ -242,13 +255,23 @@ export class PlayheadController {
             this.lastMeasureIndex = measureIndex;
         }
         if (rect && useViewerStore.getState().followMode === 'on') {
-            if (followSystem || tickMoved) {
+            if (followSystem) {
                 this.followTo(rect, measureChanged ? 'measure' : 'tick', renderScale);
-            } else if (!this.userFramed && pagesResized(previousLayout, layoutNow)) {
-                this.followTo(rect, 'resize', renderScale);
+            } else {
+                if (checkStart) {
+                    this.followTo(rect, 'start', renderScale);
+                }
+                if (tickMoved) {
+                    this.followTo(rect, 'tick', renderScale);
+                } else if (!checkStart && !this.userFramed && pagesResized(previousLayout, layoutNow)) {
+                    this.followTo(rect, 'resize', renderScale);
+                }
             }
         }
         this.forceFollow = false;
+        if (!rect || layoutNow.layouts[rect.pageIndex]) {
+            this.checkStartFollow = false;
+        }
 
         if (!rect) {
             lineEl.style.display = 'none';
@@ -280,7 +303,7 @@ export class PlayheadController {
         highlightEl.style.height = `${height}px`;
     }
 
-    private followTo(rect: PlayheadRect, reason: 'measure' | 'tick' | 'resize', renderScale: number): void {
+    private followTo(rect: PlayheadRect, reason: 'measure' | 'tick' | 'resize' | 'start', renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
             return;
@@ -320,6 +343,12 @@ export class PlayheadController {
             );
         };
 
+        const showsLineY = (at: ViewState): boolean => {
+            const { top, bottom } = lineOnScreen(at, pageLayout, rect);
+            return top >= bandTop - FLOAT_NOISE_PX && bottom <= bandBottom + FLOAT_NOISE_PX;
+        };
+        const showsLine = (at: ViewState): boolean => showsLineY(at) && inViewX(lineOnScreen(at, pageLayout, rect).x);
+
         if (reason === 'tick' && !this.forceFollow) {
             const visible = inViewX(line.x);
             const afterX = this.anim ? line.x + view.scrollX - this.anim.to.x : line.x;
@@ -333,14 +362,22 @@ export class PlayheadController {
             return;
         }
 
+        if (reason === 'start' && !this.forceFollow) {
+            const verticallyVisible = fitsBand
+                ? showsLineY(view)
+                : line.bottom > bandTop + FLOAT_NOISE_PX && line.top < bandBottom - FLOAT_NOISE_PX;
+            if (verticallyVisible) {
+                if (!inViewX(line.x)) {
+                    this.keepLineInViewX(view, targetAt(rect.x).scrollX, false);
+                }
+                return;
+            }
+        }
+
         const comfortable =
             line.top >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
             line.bottom <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
             inViewX(line.x, comfort);
-        const showsLine = (at: ViewState): boolean => {
-            const { top, bottom, x } = lineOnScreen(at, pageLayout, rect);
-            return top >= bandTop - FLOAT_NOISE_PX && bottom <= bandBottom + FLOAT_NOISE_PX && inViewX(x);
-        };
         // A glide still heading for the last measure can carry this one out of sight.
         const viewAfterGlide = this.anim
             ? { scale: view.scale, scrollX: this.anim.to.x, scrollY: this.anim.to.y }

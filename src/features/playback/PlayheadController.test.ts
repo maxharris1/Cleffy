@@ -8,6 +8,7 @@ import { clampScroll, computeDocumentLayout, reanchorView } from '@/features/vie
 import type { DocumentLayout, ObscuredEdges } from '@/features/viewer/geometry';
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { useViewerStore } from '@/state/store';
+import type { ScoreData } from '@/types/scoreData';
 
 describe('playheadRect', () => {
     it('sweeps linearly through a measure on the right system band', () => {
@@ -432,6 +433,277 @@ describe('PlayheadController following', () => {
             player.advance(400);
             expect(player.lineShows()).toBe(false);
             expect(writes).not.toHaveBeenCalled();
+            player.controller.destroy();
+        });
+    });
+
+    describe('starting playback after zooming or panning', () => {
+        const viewport = { width: 390, height: 740 };
+        const obscured = { top: 60, bottom: 80 };
+        const scale = 4;
+        const page = { width: 600, height: 500 };
+        const layout = computeDocumentLayout([page, page]);
+        const score: ScoreData = {
+            ...tinyScore,
+            totalTicks: 4000,
+            measures: [
+                { n: 0, tick: 0, dTicks: 2000, page: 0, sys: 0, x0: 0.1, x1: 0.9 },
+                { n: 1, tick: 2000, dTicks: 2000, page: 1, sys: 1, x0: 0.1, x1: 0.9 },
+            ],
+            systems: [
+                { page: 0, y0: 0.5, y1: 0.6 },
+                { page: 1, y0: 0.2, y1: 0.3 },
+            ],
+        };
+        const page0 = layout.layouts[0]!;
+        const systemTop = (page0.top + 0.5 * page0.height) * scale;
+        const systemBottom = (page0.top + 0.6 * page0.height) * scale;
+
+        const scrollXFor = (tick: number, xPos: 'inside' | 'outside') => {
+            const rect = playheadRect(score, tick)!;
+            const contentX = (page0.left + rect.x * page0.width) * scale;
+            if (xPos === 'inside') {
+                return Math.max(0, contentX - 180);
+            }
+            return contentX > viewport.width ? 0 : contentX + 500;
+        };
+
+        const prepare = ({
+            reduce = false,
+            status,
+            tick,
+            yPos,
+            xPos,
+            held = false,
+            gesture = false,
+        }: {
+            reduce?: boolean;
+            status: 'idle' | 'paused';
+            tick: number;
+            yPos: 'above' | 'below' | 'visible-top' | 'visible-bottom';
+            xPos: 'inside' | 'outside';
+            held?: boolean;
+            gesture?: boolean;
+        }) => {
+            vi.stubGlobal('matchMedia', () => ({ matches: reduce }));
+            const player = open({ measure: 0, viewport, obscured, scale: 1, score, layout, held });
+            if (tick > 0) {
+                player.seek(tick);
+                player.settle();
+            }
+            store().setPlaybackStatus(status);
+            player.advance(0);
+            if (gesture) {
+                player.controller.notifyUserGesture();
+            }
+            const scrollY =
+                yPos === 'above'
+                    ? systemBottom + 60
+                    : yPos === 'below'
+                      ? systemTop - viewport.height - 60
+                      : yPos === 'visible-top'
+                        ? systemTop - (obscured.top + 5)
+                        : systemBottom - (viewport.height - obscured.bottom - 5);
+            const framed = clampScroll(
+                { scale, scrollX: scrollXFor(tick, xPos), scrollY },
+                layout,
+                viewport.width,
+                viewport.height,
+                obscured,
+            );
+            store().setView(framed);
+            return { player, framed };
+        };
+
+        const expectVisible = (player: ReturnType<typeof open>, label: string) => {
+            const { x: left, top, bottom } = player.onScreen(player.lineEl);
+            const right = left + (LINE_WIDTH * store().view.scale) / RENDER_SCALE;
+            expect(bottom - top, label).toBeCloseTo(200, 5);
+            expect(top, label).toBeGreaterThanOrEqual(obscured.top);
+            expect(bottom, label).toBeLessThanOrEqual(viewport.height - obscured.bottom);
+            expect(left, label).toBeGreaterThanOrEqual(0);
+            expect(right, label).toBeLessThanOrEqual(viewport.width);
+            expect(store().view.scale, label).toBe(scale);
+        };
+
+        const startCases = (
+            [
+                { status: 'idle', tick: 0 },
+                { status: 'paused', tick: 500 },
+            ] as const
+        ).flatMap(({ status, tick }) =>
+            (['above', 'below'] as const).flatMap((yPos) =>
+                (['inside', 'outside'] as const).flatMap((xPos) =>
+                    (['direct', 'loading', 'count-in'] as const).map((path) => ({
+                        status,
+                        tick,
+                        yPos,
+                        xPos,
+                        path,
+                    })),
+                ),
+            ),
+        );
+
+        describe.each([false, true])('reduced motion %s', (reduce) => {
+            it.each(startCases)(
+                'restores $status at tick $tick ($yPos, X $xPos) via $path on frame 0 and 19 advancing frames',
+                ({ status, tick, yPos, xPos, path }) => {
+                    const { player, framed } = prepare({
+                        reduce,
+                        status,
+                        tick,
+                        yPos,
+                        xPos,
+                        gesture: status === 'paused',
+                    });
+                    expect(player.lineShows(framed)).toBe(false);
+                    const beforeStart = player.onScreen(player.lineEl, framed);
+                    if (yPos === 'above') {
+                        expect(beforeStart.bottom).toBeLessThan(obscured.top);
+                    } else {
+                        expect(beforeStart.top).toBeGreaterThan(viewport.height - obscured.bottom);
+                    }
+
+                    if (path === 'loading') {
+                        const writes = watchScroll();
+                        store().setPlaybackStatus('loading');
+                        player.advance(16);
+                        expect(writes).not.toHaveBeenCalled();
+                        expect(store().view).toEqual(framed);
+                        store().setPlaybackStatus('playing');
+                        player.advance(16);
+                        expectVisible(player, 'first playing frame after loading');
+                    } else if (path === 'count-in') {
+                        store().setPlaybackStatus('counting');
+                        player.advance(16);
+                        expectVisible(player, 'first counting frame');
+                        player.advance(16);
+                        expectVisible(player, 'second counting frame');
+                        store().setPlaybackStatus('playing');
+                        player.advance(16);
+                        expectVisible(player, 'first playing frame after count-in');
+                    } else {
+                        store().setPlaybackStatus('playing');
+                        player.advance(16);
+                        expectVisible(player, 'first playing frame');
+                    }
+
+                    const restoredY = store().view.scrollY;
+                    for (let frame = 1; frame <= 19; frame++) {
+                        player.advance(16, tick + frame * 70);
+                        expectVisible(player, `advancing frame ${frame}`);
+                        expect(store().view.scrollY).toBe(restoredY);
+                    }
+                    player.controller.destroy();
+                },
+            );
+        });
+
+        it('keeps idle and paused framing across zoom, raster refresh, loading, and cancelled start', () => {
+            const { player, framed } = prepare({ status: 'idle', tick: 0, yPos: 'above', xPos: 'outside' });
+            const writes = watchScroll();
+
+            player.zoom(scale);
+            player.advance(100);
+            store().setPlaybackStatus('loading');
+            player.advance(16);
+            store().setPlaybackStatus('paused');
+            player.advance(16);
+            store().setPlaybackStatus('playing');
+            store().setPlaybackStatus('paused');
+            player.advance(16);
+
+            expect(writes).not.toHaveBeenCalled();
+            expect(store().view).toEqual(framed);
+            expect(frames).toHaveLength(0);
+            player.controller.destroy();
+        });
+
+        it('cancels a pending start check when a user gesture arrives before the draw', () => {
+            const { player, framed } = prepare({ status: 'paused', tick: 500, yPos: 'above', xPos: 'outside' });
+            const writes = watchScroll();
+            store().setPlaybackStatus('playing');
+            player.controller.notifyUserGesture();
+            player.advance(16);
+            expect(writes).not.toHaveBeenCalled();
+            expect(store().view).toEqual(framed);
+            expect(store().followMode).toBe('suspended');
+            player.controller.destroy();
+        });
+
+        it.each(['off', 'suspended', 'held'] as const)('does not scroll on start while %s', (mode) => {
+            const { player, framed } = prepare({
+                status: 'paused',
+                tick: 500,
+                yPos: 'above',
+                xPos: 'outside',
+                held: mode === 'held',
+            });
+            if (mode !== 'held') {
+                store().setFollowMode(mode);
+            }
+            const writes = watchScroll();
+            store().setPlaybackStatus('counting');
+            player.advance(16);
+            store().setPlaybackStatus('playing');
+            for (let frame = 1; frame <= 19; frame++) {
+                player.advance(16, 500 + frame * 70);
+            }
+            expect(writes).not.toHaveBeenCalled();
+            expect(store().view).toEqual(framed);
+            player.controller.destroy();
+        });
+
+        it.each([
+            { name: 'near top strip with X outside', yPos: 'visible-top' as const, xPos: 'outside' as const },
+            { name: 'near bottom strip with X outside', yPos: 'visible-bottom' as const, xPos: 'outside' as const },
+            { name: 'near top strip with X inside', yPos: 'visible-top' as const, xPos: 'inside' as const },
+        ])('preserves visible vertical framing $name', ({ name, yPos, xPos }) => {
+            const { player, framed } = prepare({ status: 'paused', tick: 500, yPos, xPos });
+            const writes = watchScroll();
+            store().setPlaybackStatus('playing');
+            player.advance(16);
+
+            expectVisible(player, name);
+            expect(store().view.scrollY).toBe(framed.scrollY);
+            expect(store().view.scale).toBe(scale);
+            if (xPos === 'inside') {
+                expect(writes).not.toHaveBeenCalled();
+                expect(store().view).toEqual(framed);
+            } else {
+                expect(store().view.scrollX).not.toBe(framed.scrollX);
+            }
+            player.controller.destroy();
+        });
+
+        it('keeps horizontal tracking, explicit resume, scale, and rAF cleanup after start recovery', () => {
+            const { player } = prepare({ status: 'paused', tick: 500, yPos: 'below', xPos: 'outside' });
+            store().setPlaybackStatus('playing');
+            player.advance(16);
+            expectVisible(player, 'start');
+            const startX = store().view.scrollX;
+            const startY = store().view.scrollY;
+
+            for (let frame = 1; frame <= 19; frame++) {
+                player.advance(16, 500 + frame * 70);
+                expectVisible(player, `track frame ${frame}`);
+            }
+            expect(store().view.scrollX).toBeGreaterThan(startX);
+            expect(store().view.scrollY).toBe(startY);
+            expect(store().view.scale).toBe(scale);
+
+            player.controller.notifyUserGesture();
+            expect(store().followMode).toBe('suspended');
+            store().setView({ scale, scrollX: 0, scrollY: systemBottom + 60 });
+            expect(player.lineShows()).toBe(false);
+            store().setFollowMode('on');
+            player.settle();
+            expectVisible(player, 'after explicit resume');
+
+            store().setPlaybackStatus('paused');
+            player.advance(16);
+            expect(frames).toHaveLength(0);
             player.controller.destroy();
         });
     });
