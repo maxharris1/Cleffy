@@ -708,7 +708,7 @@ describe('opening pickup after picture-only covers', () => {
             expect(score).toEqual(serial);
             expect(timings?.parallelPath).toBe('serial_fallback');
             expect(timings?.parallelFallbackReasons).toContain(reason);
-            expect(engineVersion).toBe('audiveris-5.6.1+svc-20');
+            expect(engineVersion).toBe('audiveris-5.6.1+svc-21');
         },
     );
 
@@ -727,11 +727,14 @@ describe('opening pickup after picture-only covers', () => {
             serial.measures.map(({ tick, page, sys, srcIndex }) => [tick, page, sys, srcIndex]),
         );
         expect(score.systems).toEqual(serial.systems);
-        expect(engineVersion).toBe('audiveris-5.6.1+svc-20');
+        expect(engineVersion).toBe('audiveris-5.6.1+svc-21');
     });
 
     describe('tempo context', () => {
-        type BarMarks = Record<number, { directions?: string; fermata?: true; opens?: true; closes?: true }>;
+        type BarMarks = Record<
+            number,
+            { directions?: string; closing?: string; fermata?: true; opens?: true; closes?: true }
+        >;
 
         const words = (text: string): string =>
             `<direction><direction-type><words>${text}</words></direction-type></direction>`;
@@ -742,41 +745,50 @@ describe('opening pickup after picture-only covers', () => {
             7: { ...marks[7], closes: true },
         });
 
-        const waltzMovement = (from: number, to: number, marks: BarMarks): Buffer => {
+        const waltzMovement = (from: number, to: number, marks: BarMarks, beats: number): Buffer => {
             const bars: string[] = [];
             for (let n = from; n <= to; n++) {
-                const { directions = '', fermata, opens, closes } = marks[n] ?? {};
-                const xml = bar(n - from + 1, 6, n === from ? time('3', '4') : '', directions, 'CDEFGAB'[n % 7]);
+                const { directions = '', closing = '', fermata, opens, closes } = marks[n] ?? {};
+                const meter = n === from ? time(String(beats), '4') : '';
+                const xml = bar(n - from + 1, beats * 2, meter, directions, 'CDEFGAB'[n % 7]);
                 const left = '<barline location="left"><repeat direction="forward"/></barline>';
                 const right = '<barline location="right"><repeat direction="backward"/></barline>';
                 bars.push(
                     xml
                         .replace('</attributes>', `</attributes>${opens ? left : ''}`)
                         .replace('</note>', `${fermata ? '<notations><fermata/></notations>' : ''}</note>`)
-                        .replace('</measure>', `${closes ? right : ''}</measure>`),
+                        .replace('</measure>', `${closing}${closes ? right : ''}</measure>`),
                 );
             }
             return mxlOf(doc(bars));
         };
 
-        const waltzFiles = (from: number, to: number, marks: BarMarks, movementStarts: number[]): Buffer[] => {
+        const waltzFiles = (
+            from: number,
+            to: number,
+            marks: BarMarks,
+            movementStarts: number[],
+            beats: number,
+        ): Buffer[] => {
             const [first, last] = [from * 2 - 1, to * 2];
             const starts = [first, ...movementStarts.filter((n) => n > first && n <= last)];
-            return starts.map((start, i) => waltzMovement(start, (starts[i + 1] ?? last + 1) - 1, marks));
+            return starts.map((start, i) => waltzMovement(start, (starts[i + 1] ?? last + 1) - 1, marks, beats));
         };
 
-        const analyzeWaltz = async (marks: BarMarks, movementStarts: number[] = []) => {
+        const analyzeWaltz = async (marks: BarMarks, movementStarts: number[] = [], beats = 3, laterMarks = marks) => {
             const omr = (from: number, to: number) => omrOfSheets(FOUR_SHEETS.slice(from - 1, to), from);
             engine.filesForSheets = (from, to) => [
-                ...waltzFiles(from, Math.min(to, 4), marks, movementStarts).map((content, i) => ({
-                    name: `waltz.mvt${i + 1}.mxl`,
-                    content,
-                })),
+                ...waltzFiles(from, Math.min(to, 4), from === 1 ? marks : laterMarks, movementStarts, beats).map(
+                    (content, i) => ({
+                        name: `waltz.mvt${i + 1}.mxl`,
+                        content,
+                    }),
+                ),
                 { name: 'waltz.omr', content: omr(from, to) },
             ];
             const { score, timings } = await analyze(4);
             const fullRead = buildScoreData(
-                parseMxlFiles(waltzFiles(1, 4, marks, movementStarts)),
+                parseMxlFiles(waltzFiles(1, 4, marks, movementStarts, beats)),
                 parseOmrGeometry(omr(1, 4)),
             );
             return { score, timings, fullRead };
@@ -787,6 +799,29 @@ describe('opening pickup after picture-only covers', () => {
             6: { directions: quarter(101) },
         });
         const clock = (score: ScoreData) => score.tempos?.map(({ tick, bpm }) => [tick, bpm]);
+
+        const secondsUntilTick = (score: ScoreData, tick: number): number => {
+            const rateAt = (at: number): number =>
+                score.tempos?.filter((tempo) => tempo.tick <= at).at(-1)?.bpm ?? score.defaultBpm ?? 120;
+            const passed = (events: { tick: number }[] = []) =>
+                events.map((e) => e.tick).filter((t) => t > 0 && t < tick);
+            const edges = [0, ...passed(score.tempos), tick];
+            const sounding = edges
+                .slice(1)
+                .reduce((sum, edge, i) => sum + ((edge - edges[i]!) / 480) * (60 / rateAt(edges[i]!)), 0);
+            return (score.holds ?? [])
+                .filter((hold) => hold.tick < tick)
+                .reduce((sum, hold) => sum + (hold.beats * 60) / rateAt(hold.tick), sounding);
+        };
+        const expectSameClock = (score: ScoreData, fullRead: ScoreData): void => {
+            expect(score.tempos).toEqual(fullRead.tempos);
+            expect(score.holds).toEqual(fullRead.holds);
+            expect(score.defaultBpm).toBe(fullRead.defaultBpm);
+            expect(score.totalTicks).toBe(fullRead.totalTicks);
+            const elapsed = (book: ScoreData) =>
+                [...book.measures.map((m) => m.tick), book.totalTicks].map((tick) => secondsUntilTick(book, tick));
+            expect(elapsed(score)).toEqual(elapsed(fullRead));
+        };
 
         it.each([
             ['without a fermata', INHERITED_REPEAT, undefined],
@@ -829,6 +864,50 @@ describe('opening pickup after picture-only covers', () => {
                 'tempo_ramp_at_seam sheets=1-2',
                 'tempo_context_at_start sheet=2',
             ]);
+        });
+
+        const ending = (number: 1 | 2, type: 'start' | 'stop'): string =>
+            `<barline location="${type === 'start' ? 'left' : 'right'}"><ending number="${number}" type="${type}"/></barline>`;
+        const endingsAcrossTheJoin = (marks: BarMarks): BarMarks => ({
+            ...marks,
+            3: { ...marks[3], opens: true },
+            4: {
+                directions: `${ending(1, 'start')}${marks[4]?.directions ?? ''}`,
+                closing: ending(1, 'stop'),
+                closes: true,
+            },
+            5: { directions: `${ending(2, 'start')}${marks[5]?.directions ?? ''}`, closing: ending(2, 'stop') },
+        });
+
+        it.each<[string, BarMarks]>([
+            ['a rate only the first ending prints', { 4: { directions: quarter(60) } }],
+            ['a rate both endings print', { 4: { directions: quarter(60) }, 5: { directions: quarter(60) } }],
+        ])('gives the second ending after the join the full read rate: %s', async (_name, marks) => {
+            const { score, timings, fullRead } = await analyzeWaltz(
+                endingsAcrossTheJoin({ 1: { directions: quarter(110) }, ...marks }),
+            );
+            expect(clock(fullRead)).toEqual([
+                [0, 110],
+                [4320, 60],
+                [5760, 110],
+                [7200, 60],
+            ]);
+            expect(clock(score)).toEqual(clock(fullRead));
+            expect(score).toEqual(fullRead);
+            expect(timings?.parallelPath).toBe('serial_fallback');
+            expect(timings?.parallelFallbackReasons).toEqual(['tempo_ending_entry sheet=2']);
+        });
+
+        it.each<[string, BarMarks]>([
+            ['no change of rate', {}],
+            ['a new rate on the second ending', { 4: { directions: quarter(60) }, 5: { directions: quarter(90) } }],
+        ])('still merges endings that cross the join with %s', async (_name, marks) => {
+            const { score, timings, fullRead } = await analyzeWaltz(
+                endingsAcrossTheJoin({ 1: { directions: quarter(110) }, ...marks }),
+            );
+            expect(timings?.parallelPath).toBe('merged');
+            expect(score.notes).toEqual(fullRead.notes);
+            expectSameClock(score, fullRead);
         });
 
         it.each<[string, BarMarks, number]>([
@@ -898,6 +977,123 @@ describe('opening pickup after picture-only covers', () => {
                 book.measures.map(({ tick, dTicks, page, sys, srcIndex }) => [tick, dTicks, page, sys, srcIndex]);
             expect(score.notes).toEqual(fullRead.notes);
             expect(positions(score)).toEqual(positions(fullRead));
+            expectSameClock(score, fullRead);
+        });
+
+        it.each([
+            ['on the shared sheet', 3, 3840],
+            ['right after the shared sheet', 5, 7680],
+        ])('each movement keeps its own tempo when the second opens %s', async (_name, secondBar, secondTick) => {
+            const marks = { 1: { directions: quarter(61) }, [secondBar]: { directions: quarter(121) } };
+            const { score, timings, fullRead } = await analyzeWaltz(marks, [secondBar], 4);
+            const { score: onePage } = await analyze(1);
+            const expected = [
+                [0, 61],
+                [secondTick, 121],
+            ];
+            expect(clock(onePage)).toEqual(expected);
+            expect(timings?.parallelPath).toBe('merged');
+            expect(clock(score)).toEqual(expected);
+            expectSameClock(score, fullRead);
+        });
+
+        it('keeps a second movement at the same rate and the holds on both sides of the join', async () => {
+            const { score, timings, fullRead } = await analyzeWaltz(
+                {
+                    1: { directions: quarter(110) },
+                    4: { fermata: true },
+                    5: { directions: quarter(110), fermata: true },
+                },
+                [5],
+            );
+            expect(timings?.parallelPath).toBe('merged');
+            expect(clock(score)).toEqual([
+                [0, 110],
+                [5760, 110],
+            ]);
+            expect(score.holds).toEqual([
+                { tick: 4320, beats: 0.5 },
+                { tick: 5760, beats: 0.5 },
+            ]);
+            expect(secondsUntilTick(score, score.totalTicks)).toBeCloseTo((25 * 60) / 110, 9);
+            expectSameClock(score, fullRead);
+        });
+
+        it.each<[string, BarMarks, number[], number[][]]>([
+            [
+                'an equal rate after the join in a movement that opens on the shared sheet',
+                { 1: { directions: quarter(110) }, 6: { directions: quarter(110) } },
+                [4],
+                [
+                    [0, 110],
+                    [7200, 110],
+                ],
+            ],
+            [
+                'an equal rate that a later movement prints after the join',
+                { 1: { directions: quarter(110) }, 7: { directions: quarter(110) } },
+                [7],
+                [
+                    [0, 110],
+                    [8640, 110],
+                ],
+            ],
+            [
+                'a reprinted rate in the same movement',
+                { 1: { directions: quarter(110) }, 6: { directions: quarter(110) }, 7: { directions: quarter(90) } },
+                [],
+                [
+                    [0, 110],
+                    [8640, 90],
+                ],
+            ],
+            [
+                'a rate printed past the last note of the shared sheet',
+                { 1: { directions: quarter(110) }, 4: { closing: quarter(90) } },
+                [],
+                [
+                    [0, 110],
+                    [5760, 90],
+                ],
+            ],
+            [
+                'a rate past the last note of the shared sheet that bar 5 replaces',
+                { 1: { directions: quarter(110) }, 4: { closing: quarter(90) }, 5: { directions: quarter(132) } },
+                [],
+                [
+                    [0, 110],
+                    [5760, 132],
+                ],
+            ],
+            [
+                'a rate past the last note of a movement that ends on the shared sheet',
+                { 1: { directions: quarter(110) }, 4: { closing: quarter(90) } },
+                [5],
+                [
+                    [0, 110],
+                    [5760, 90],
+                ],
+            ],
+        ])('matches the full read for %s', async (_name, marks, movementStarts, expected) => {
+            const { score, timings, fullRead } = await analyzeWaltz(marks, movementStarts);
+            expect(timings?.parallelPath).toBe('merged');
+            expect(clock(score)).toEqual(expected);
+            expectSameClock(score, fullRead);
+        });
+
+        it.each<[string, BarMarks, number[][] | undefined, number | null]>([
+            ['no other rate is printed', {}, undefined, null],
+            ['the first sheet prints one', { 1: { directions: quarter(110) } }, [[0, 110]], 110],
+            ['the third sheet prints one', { 5: { directions: quarter(90) } }, [[5760, 90]], 90],
+        ])('ignores a rate only the discarded page shows when %s', async (_name, marks, expected, defaultBpm) => {
+            const { score, timings, fullRead } = await analyzeWaltz(marks, [], 3, {
+                ...marks,
+                3: { directions: quarter(200), fermata: true },
+            });
+            expect(timings?.parallelPath).toBe('merged');
+            expect(clock(score)).toEqual(expected);
+            expect(score.defaultBpm).toBe(defaultBpm);
+            expectSameClock(score, fullRead);
         });
     });
 

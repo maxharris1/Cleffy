@@ -97,6 +97,22 @@ describe('mergeScoreDataParts', () => {
         expect(merged.measures.map((m) => m.srcIndex)).toEqual([0, 1, 0, 1, 3, 2, 3]);
     });
 
+    it('offsets tempos and holds in disjoint ranges and keeps equal rates', () => {
+        const timed = basePart({ tempos: [{ tick: 0, bpm: 96, src: 'metronome' }], holds: [{ tick: 480, beats: 1 }] });
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: timed, sheets: { from: 1, to: 1 } },
+            { pages: 'shard', score: timed, sheets: { from: 2, to: 2 } },
+        ]);
+        expect(merged.tempos).toEqual([
+            { tick: 0, bpm: 96, src: 'metronome' },
+            { tick: 1920, bpm: 96, src: 'metronome' },
+        ]);
+        expect(merged.holds).toEqual([
+            { tick: 480, beats: 1 },
+            { tick: 2400, beats: 1 },
+        ]);
+    });
+
     it('reserves array positions for legacy bars between indexed bars', () => {
         const merged = mergeScoreDataParts([
             { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 1 } },
@@ -281,6 +297,48 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
         ]);
         expect(merged.keySignatures).toEqual([{ tick: 3840, fifths: 2 }]);
         expect(merged.clefs).toEqual([{ tick: 3840, staff: 0, sign: 'F', line: 4 }]);
+    });
+
+    it('moves tempos and holds with the first kept bar and drops those on the shared sheet', () => {
+        const merged = mergeWith(
+            twoSheets(0, {
+                defaultBpm: 200,
+                tempos: [
+                    { tick: 0, bpm: 200, src: 'metronome' },
+                    { tick: 2400, bpm: 90, src: 'word' },
+                ],
+                holds: [
+                    { tick: 960, beats: 1 },
+                    { tick: 1920, beats: 2 },
+                ],
+            }),
+        );
+        expect(merged.tempos).toEqual([{ tick: 4320, bpm: 90, src: 'word' }]);
+        expect(merged.holds).toEqual([{ tick: 3840, beats: 2 }]);
+    });
+
+    it('leaves out a mark past the last note of a shared sheet followed only by blanks', () => {
+        const merged = mergeWith(
+            basePart({
+                systems: [{ page: 0, y0: 0.1, y1: 0.3 }],
+                defaultBpm: 90,
+                tempos: [{ tick: 1920, bpm: 90 }],
+            }),
+        );
+        expect(merged).not.toHaveProperty('tempos');
+        expect(merged).not.toHaveProperty('holds');
+    });
+
+    it.each([
+        ['a rate only on the shared sheet', [{ tick: 0, bpm: 200 }], null],
+        ['a rate on the kept sheet', [{ tick: 1920, bpm: 200 }], 200],
+        ['a rate that no performed bar reaches', [], 200],
+    ])('takes the opening rate from %s', (_name, tempos, expected) => {
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: twoSheets(0, { defaultBpm: null }), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: twoSheets(0, { defaultBpm: 200, tempos }), sheets: { from: 2, to: 3 } },
+        ]);
+        expect(merged.defaultBpm).toBe(expected);
     });
 });
 
@@ -579,6 +637,26 @@ describe('seamIsUnsafe', () => {
             ['has no rate before the join', performed([0, 1, 2, 1, 2], [0, 1, 1], 3840), undefined],
         ])('accepts a repeat that %s', (_name, later, earlierTempos) => {
             expect(repeatReasons(later, earlierTempos)).toEqual([]);
+        });
+
+        it.each([
+            ['goes back to the rate of the first ending', 68, undefined, ['tempo_ending_entry sheet=2']],
+            ['keeps the rate the repeat restored', 110, undefined, []],
+            ['prints its own rate', 68, 5760, []],
+        ])('checks a second ending after the join that %s', (_name, endingBpm, rateTick, expected) => {
+            const earlier = {
+                ...performed([0, 1, 0], [0, 0]),
+                tempos: [
+                    { tick: 0, bpm: 110 },
+                    { tick: 1920, bpm: endingBpm },
+                    { tick: 3840, bpm: 110 },
+                ],
+            };
+            const { reasons } = seamIsUnsafe([
+                { pages: 'shard', score: earlier, sheets: { from: 1, to: 2 } },
+                { pages: 'shard', score: performed([0, 1, 0, 2], [0, 0, 1], rateTick), sheets: { from: 2, to: 4 } },
+            ]);
+            expect(reasons).toEqual(expected);
         });
     });
 });

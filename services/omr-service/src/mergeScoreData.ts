@@ -1,7 +1,7 @@
 import { ERROR_CODES, JobError } from './errors.js';
 import { activeTimeSigAt } from './seamCompare.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER, scoreDataSchema } from './scoreData.js';
-import type { ScoreData, ScoreTimeSig } from './scoreData.js';
+import type { ScoreData, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 
 /**
  * What one movement's tempo marks say about music outside its page range.
@@ -51,6 +51,26 @@ const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
 };
 
 /**
+ * Append a later range's tempos. Both ranges read a mark printed past the shared sheet's
+ * last note, so it arrives twice. Inside `joined`, the movement that plays through the
+ * join, the full read also skips a reprint of the rate in force.
+ */
+const joinTempos = (tempos: ScoreTempo[], later: ScoreTempo[], joined: { start: number; end: number }): void => {
+    const last = tempos.at(-1);
+    const first = later[0];
+    if (last && first) {
+        const sameTick = last.tick === first.tick;
+        const sameMovement = last.tick >= joined.start && first.tick < joined.end;
+        if (last.bpm === first.bpm && (sameMovement || (sameTick && last.src === first.src))) {
+            later = later.slice(1);
+        } else if (sameTick && sameMovement) {
+            tempos.pop();
+        }
+    }
+    tempos.push(...later);
+};
+
+/**
  * Concatenate page-range ScoreData parts into one play-along score.
  * When ranges overlap by one page, the later part drops the overlap page and
  * may inherit time/key/clef from the earlier part.
@@ -73,8 +93,11 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     const timeSignatures: ScoreData['timeSignatures'] = [];
     const keySignatures: NonNullable<ScoreData['keySignatures']> = [];
     const clefs: NonNullable<ScoreData['clefs']> = [];
+    const tempos: ScoreTempo[] = [];
+    const holds: NonNullable<ScoreData['holds']> = [];
     const warnings = new Set<string>();
     let defaultBpm: number | null = null;
+    let movementStart = 0;
     let prev: ScoreDataPart | null = null;
 
     for (const part of sorted) {
@@ -83,15 +106,12 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
         for (const w of score.warnings) {
             warnings.add(w);
         }
-        if (defaultBpm === null && score.defaultBpm !== null) {
-            defaultBpm = score.defaultBpm;
-        }
-
         let working = score;
         if (prev && prev.sheets.to >= sheets.from) {
             working = dropPageFromScore(score, sheets.from - 1);
             warnings.add('merged_dropped_overlap_page');
         }
+        defaultBpm ??= working.defaultBpm;
 
         const inherited = maybeInheritAttributes(working, timeSignatures, keySignatures, clefs, tickOffset);
         working = inherited.score;
@@ -137,6 +157,19 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
         for (const clef of working.clefs ?? []) {
             clefs.push({ ...clef, tick: clef.tick + tickOffset });
         }
+        const movementTicks = (part.movementTempos ?? []).flatMap(({ firstMeasure }) => {
+            const opening = working.measures.find((m) => m.srcIndex === firstMeasure);
+            return opening ? [opening.tick + tickOffset] : [];
+        });
+        joinTempos(
+            tempos,
+            (working.tempos ?? []).map((tempo) => ({ ...tempo, tick: tempo.tick + tickOffset })),
+            { start: movementStart, end: part.movementTempos ? (movementTicks[0] ?? Infinity) : tickOffset },
+        );
+        movementStart = movementTicks.at(-1) ?? movementStart;
+        for (const hold of working.holds ?? []) {
+            holds.push({ ...hold, tick: hold.tick + tickOffset });
+        }
 
         const partTicks =
             working.measures.length > 0
@@ -153,10 +186,12 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     const candidate: ScoreData = {
         version: SCORE_DATA_VERSION,
         ticksPerQuarter: TICKS_PER_QUARTER,
-        defaultBpm,
+        defaultBpm: tempos[0]?.bpm ?? defaultBpm,
         timeSignatures,
         ...(keySignatures.length > 0 ? { keySignatures } : {}),
         ...(clefs.length > 0 ? { clefs } : {}),
+        ...(tempos.length > 0 ? { tempos } : {}),
+        ...(holds.length > 0 ? { holds } : {}),
         totalTicks: Math.max(1, tickOffset),
         notes,
         measures,
@@ -278,6 +313,9 @@ const orphanReturnPastOverlap = (earlier: ScoreDataPart, later: ScoreDataPart): 
  *   movement, but only one range can see the number.
  * - `tempo_repeat_entry`: the full read restores the rate in force at the repeat's
  *   opening bar, which was printed before the later range.
+ * - `tempo_ending_entry`: a repeat restores its opening rate, then skips to an ending right
+ *   after the shared sheet. The full read goes back to the rate printed just before that
+ *   ending; the later range may have no opening rate to compare it with.
  *
  * The first three need one movement to cross the join. They do not apply when the later
  * range shows a new movement starting right after the shared sheet, unless a mark past the
@@ -325,6 +363,18 @@ const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[
         const beforeRate = new Set(kept.filter((m) => m.tick < firstRate).map((m) => m.srcIndex));
         if (kept.some((m) => m.tick >= firstRate && m.srcIndex !== undefined && beforeRate.has(m.srcIndex))) {
             reasons.push(`tempo_repeat_entry sheet=${later.sheets.from}`);
+        }
+    }
+
+    const openingTick = kept[0]!.tick;
+    const before = later.score.measures.filter((m) => m.tick < openingTick).at(-1);
+    const jumpsIn = before?.srcIndex !== undefined && before.srcIndex !== firstKept - 1;
+    if (jumpsIn && !later.score.tempos?.some((tempo) => tempo.tick === openingTick)) {
+        const lastPrinted = earlier.score.measures.reduce((a, b) => ((b.srcIndex ?? 0) >= (a.srcIndex ?? 0) ? b : a));
+        const printedEnd = lastPrinted.tick + lastPrinted.dTicks;
+        const printedRate = earlier.score.tempos?.filter((tempo) => tempo.tick < printedEnd).at(-1);
+        if (printedRate?.bpm !== earlier.score.tempos?.at(-1)?.bpm) {
+            reasons.push(`tempo_ending_entry sheet=${later.sheets.from}`);
         }
     }
     return reasons;
@@ -381,6 +431,10 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
     const timeSignatures = score.timeSignatures.filter((s) => !inDropped(s.tick));
     const keySignatures = (score.keySignatures ?? []).filter((s) => !inDropped(s.tick));
     const clefs = (score.clefs ?? []).filter((s) => !inDropped(s.tick));
+    const hasBarsLeft = measures.length > 0;
+    const isKept = ({ tick }: { tick: number }) => hasBarsLeft && !inDropped(tick);
+    const tempos = score.tempos?.filter(isKept) ?? [];
+    const holds = score.holds?.filter(isKept) ?? [];
     const withoutDroppedTime = (t: number) =>
         droppedRanges.reduce((tick, r) => (r.end <= t ? tick - (r.end - r.start) : tick), t);
 
@@ -406,6 +460,9 @@ const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
         ...(clefs.length > 0
             ? { clefs: clefs.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })) }
             : { clefs: undefined }),
+        defaultBpm: score.tempos?.length ? (tempos[0]?.bpm ?? null) : score.defaultBpm,
+        tempos: tempos.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
+        holds: holds.map((s) => ({ ...s, tick: withoutDroppedTime(s.tick) })),
         totalTicks,
     };
 };
