@@ -1,6 +1,5 @@
 import { RenderingCancelledException, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import {
-    useCallback,
     useEffect,
     useEffectEvent,
     useLayoutEffect,
@@ -196,13 +195,16 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
         return () => observer.disconnect();
     }, []);
 
-    const attachCanvas = useCallback((canvas: HTMLCanvasElement) => {
-        canvasRef.current = canvas;
+    const hasStrip = strip !== null;
+    // Not a ref cleanup: StrictMode replays those on a new canvas after its bitmap is copied.
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
         return () => {
-            canvasRef.current = null;
-            freeCanvas(canvas);
+            if (canvas) {
+                freeCanvas(canvas);
+            }
         };
-    }, []);
+    }, [hasStrip, pageIndex]);
 
     const shown: PageView | null =
         doc && pageSize && strip ? { doc, pageIndex, pxPerBase: pageBitmap(pageSize, strip.scale).pxPerBase } : null;
@@ -250,7 +252,11 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
     // React runs this before the paint and before the cleanup above frees the bitmap.
     useLayoutEffect(() => {
         const canvas = canvasRef.current;
-        if (!canvas || !settled || settled.failed) {
+        if (!canvas) {
+            return;
+        }
+        if (!settled || settled.failed) {
+            freeCanvas(canvas);
             return;
         }
         canvas.width = settled.buffer.width;
@@ -316,7 +322,7 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
                         }}
                     >
                         <canvas
-                            ref={attachCanvas}
+                            ref={canvasRef}
                             data-strip-page={pageIndex}
                             className="block h-full w-full"
                             style={{ visibility: drawn ? 'visible' : 'hidden' }}

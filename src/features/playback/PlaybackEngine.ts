@@ -410,6 +410,7 @@ export class PlaybackEngine {
     }
 
     setLoop(loop: LoopRegion | null): void {
+        const previous = this.loop;
         this.loop = loop && loop.endTick > loop.startTick ? loop : null;
         if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
             const now = this.ctx.currentTime;
@@ -423,6 +424,9 @@ export class PlaybackEngine {
                 this.cancelClicks('metronome');
             }
             this.withdrawUpcomingNotes(now, positionNow);
+            if (previous && this.loop && this.loop.endTick > positionNow) {
+                this.releaseAtEarlierReturn(previous.endTick, this.loop.endTick, now);
+            }
             this.requeueUpcomingNotes(now, now < this.anchor.ctxTime, replaceBeats ? positionNow : undefined);
         } else {
             // Snap a paused transport into the loop so Play starts inside it.
@@ -854,6 +858,16 @@ export class PlaybackEngine {
         if (driftFromCommittedStop >= RENDER_BLOCK_FRAMES / ctx.sampleRate) {
             entry.stopAt = stopAt;
             this.replaceStop(entry.source, stopAt);
+        }
+    }
+
+    private releaseAtEarlierReturn(previousReturn: number, returnTick: number, now: number): void {
+        for (const entry of this.active) {
+            const endedByPreviousReturn = entry.endTick <= previousReturn;
+            if (entry.loopPass === this.schedulingPass && endedByPreviousReturn && entry.endTick > returnTick) {
+                entry.endTick = returnTick;
+                this.retimeRelease(entry, now);
+            }
         }
     }
 

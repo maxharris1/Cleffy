@@ -59,6 +59,7 @@ describe('mergeScoreDataParts', () => {
         expect(merged.totalTicks).toBe(3840);
         expect(merged.notes.map((n) => n.t)).toEqual([0, 1920]);
         expect(merged.measures.map((m) => m.n)).toEqual([1, 2]);
+        expect(merged.measures.every((m) => !('srcIndex' in m))).toBe(true);
         expect(merged.measures.map((m) => m.tick)).toEqual([0, 1920]);
         expect(merged.measures.map((m) => m.page)).toEqual([0, 2]);
         expect(merged.systems.map((s) => s.page)).toEqual([0, 2]);
@@ -66,15 +67,49 @@ describe('mergeScoreDataParts', () => {
         expect(merged.warnings).toContain('merged_inherited_time_signature');
     });
 
+    const withSources = (...sources: (number | undefined)[]) =>
+        basePart({
+            totalTicks: sources.length * 1920,
+            measures: sources.map((srcIndex, i) => ({
+                n: i + 1,
+                tick: i * 1920,
+                dTicks: 1920,
+                page: 0,
+                sys: 0,
+                x0: 0,
+                x1: 1,
+                ...(srcIndex === undefined ? {} : { srcIndex }),
+            })),
+        });
+
+    it('preserves printed order and repeat identities in disjoint ranges', () => {
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: withSources(0, 1, 0, 1), sheets: { from: 1, to: 1 } },
+            { pages: 'shard', score: withSources(10, 2, 10), sheets: { from: 2, to: 2 } },
+        ]);
+        expect(merged.measures.map((m) => m.srcIndex)).toEqual([0, 1, 0, 1, 3, 2, 3]);
+    });
+
+    it('reserves array positions for legacy bars between indexed bars', () => {
+        const merged = mergeScoreDataParts([
+            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 1 } },
+            { pages: 'shard', score: withSources(0, undefined, 1), sheets: { from: 2, to: 2 } },
+            { pages: 'shard', score: basePart({}), sheets: { from: 3, to: 3 } },
+            { pages: 'shard', score: withSources(0), sheets: { from: 4, to: 4 } },
+        ]);
+        expect(merged.measures.map((m) => m.srcIndex)).toEqual([undefined, 1, undefined, 3, undefined, 5]);
+    });
+
     it('keeps a shard-local gap when the shared sheet is blank', () => {
         const later = basePart({
             systems: [{ page: 1, y0: 0.2, y1: 0.4 }],
-            measures: [{ n: 1, tick: 0, dTicks: 1920, page: 1, sys: 0, x0: 0, x1: 1 }],
+            measures: [{ n: 1, srcIndex: 0, tick: 0, dTicks: 1920, page: 1, sys: 0, x0: 0, x1: 1 }],
         });
         const merged = mergeScoreDataParts([
-            { pages: 'shard', score: basePart({}), sheets: { from: 1, to: 2 } },
+            { pages: 'shard', score: withSources(0), sheets: { from: 1, to: 2 } },
             { pages: 'shard', score: later, sheets: { from: 2, to: 3 } },
         ]);
+        expect(merged.measures.map((m) => m.srcIndex)).toEqual([0, 1]);
         expect(merged.systems.map((s) => s.page)).toEqual([0, 2]);
         expect(merged.measures.map((m) => m.page)).toEqual([0, 2]);
         expect(merged.notes.map((n) => n.t)).toEqual([0, 1920]);
@@ -89,8 +124,8 @@ describe('mergeScoreDataParts', () => {
                 { t: 1920, d: 480, p: 61, h: 0 },
             ],
             measures: [
-                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
-                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
+                { n: 1, srcIndex: 0, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
+                { n: 2, srcIndex: 1, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
             ],
             systems: [
                 { page: 0, y0: 0.1, y1: 0.3 },
@@ -105,8 +140,8 @@ describe('mergeScoreDataParts', () => {
                 { t: 1920, d: 480, p: 62, h: 0 },
             ],
             measures: [
-                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
-                { n: 2, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
+                { n: 1, srcIndex: 0, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0, x1: 1 },
+                { n: 2, srcIndex: 1, tick: 1920, dTicks: 1920, page: 1, sys: 1, x0: 0, x1: 1 },
             ],
             systems: [
                 { page: 0, y0: 0.2, y1: 0.4 },
@@ -120,6 +155,7 @@ describe('mergeScoreDataParts', () => {
         expect(merged.warnings).toContain('merged_dropped_overlap_page');
         expect(merged.warnings).toContain('merged_inherited_time_signature');
         expect(merged.measures.map((m) => m.page)).toEqual([0, 1, 2]);
+        expect(merged.measures.map((m) => m.srcIndex)).toEqual([0, 1, 2]);
         expect(merged.notes.map((n) => n.p)).toEqual([60, 61, 62]);
         expect(merged.notes.map((n) => n.t)).toEqual([0, 1920, 3840]);
         expect(merged.totalTicks).toBe(5760);
