@@ -1417,6 +1417,8 @@ describe('tempo', () => {
             ['both units dotted', tiedBody(['quarter', 1], [['eighth', 1]], 80), 180],
             ['three-unit group', tiedBody(['quarter'], [['eighth'], ['16th']], 80), 140],
             ['decimal rate multiplied once before rounding', tiedBody(['quarter'], [['eighth']], '80.4'), 121],
+            ['decimal half-step product preserved on rounding', tiedBody(['quarter', 1], [['64th']], '65.6'), 103],
+            ['just below decimal half-step rounds down', tiedBody(['quarter', 1], [['64th']], '65.5999'), 102],
             ['two eighths multiplied once before rounding', tiedBody(['eighth'], [['eighth']], 81), 81],
             [
                 'formatted XML whitespace, comment, and leading plus',

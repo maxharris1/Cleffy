@@ -2604,6 +2604,14 @@ const beatUnitToQuarters = (metronome: Elem | null): number => {
 
 const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
 
+type DyadicQuarters = { num: bigint; shift: number };
+type PositiveDecimal = { digits: bigint; scale: number };
+
+const addDyadic = (a: DyadicQuarters, b: DyadicQuarters): DyadicQuarters =>
+    a.shift >= b.shift
+        ? { num: a.num + (b.num << BigInt(a.shift - b.shift)), shift: a.shift }
+        : { num: (a.num << BigInt(b.shift - a.shift)) + b.num, shift: b.shift };
+
 const hasNonWhitespaceText = (parent: Elem): boolean => {
     for (let i = 0; i < parent.childNodes.length; i++) {
         const node = parent.childNodes[i];
@@ -2614,7 +2622,7 @@ const hasNonWhitespaceText = (parent: Elem): boolean => {
     return false;
 };
 
-const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): number | null => {
+const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): DyadicQuarters | null => {
     const raw = unitEl.textContent ?? '';
     if (childElements(unitEl).length > 0 || NON_XML_SPACE_RE.test(raw)) {
         return null;
@@ -2624,19 +2632,19 @@ const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): number | n
     if (base === undefined) {
         return null;
     }
-    let quarters = base;
-    let add = base / 2;
     for (const dot of dots) {
         if (childElements(dot).length > 0 || (dot.textContent ?? '') !== '') {
             return null;
         }
-        quarters += add;
-        add /= 2;
     }
-    return quarters;
+    const dotCount = dots.length;
+    return {
+        num: BigInt(base * 32) * ((1n << BigInt(dotCount + 1)) - 1n),
+        shift: 5 + dotCount,
+    };
 };
 
-const beatUnitTiedGroupQuarters = (group: Elem): number | null => {
+const beatUnitTiedGroupQuarters = (group: Elem): DyadicQuarters | null => {
     if (hasNonWhitespaceText(group)) {
         return null;
     }
@@ -2647,13 +2655,22 @@ const beatUnitTiedGroupQuarters = (group: Elem): number | null => {
     return dottedBeatUnitQuarters(unitEl, dots);
 };
 
-const exactPositiveNumber = (element: Elem): number | null => {
+const exactPositiveDecimal = (element: Elem): PositiveDecimal | null => {
     const text = element.textContent ?? '';
     if (childElements(element).length > 0 || !STANDALONE_SOUND_TEMPO_RE.test(text) || NON_XML_SPACE_RE.test(text)) {
         return null;
     }
     const value = Number(text);
-    return Number.isFinite(value) && value > 0 ? value : null;
+    if (!Number.isFinite(value) || value <= 0) {
+        return null;
+    }
+    const normalized = text.trim().replace(/^\+/, '');
+    const dot = normalized.indexOf('.');
+    if (dot === -1) {
+        return { digits: BigInt(normalized), scale: 0 };
+    }
+    const frac = normalized.slice(dot + 1).replace(/0+$/, '');
+    return { digits: BigInt(normalized.slice(0, dot) + frac), scale: frac.length };
 };
 
 /** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/beat-unit-tied/ */
@@ -2692,19 +2709,21 @@ const tiedMetronomeBpm = (direction: Elem): number | null => {
         if (tiedQuarters === null) {
             return null;
         }
-        totalQuarters += tiedQuarters;
+        totalQuarters = addDyadic(totalQuarters, tiedQuarters);
         tiedCount++;
     }
     const perMinuteEl = children[index];
     if (tiedCount === 0 || !perMinuteEl || perMinuteEl.nodeName !== 'per-minute' || index !== children.length - 1) {
         return null;
     }
-    const rate = exactPositiveNumber(perMinuteEl);
+    const rate = exactPositiveDecimal(perMinuteEl);
     if (rate === null) {
         return null;
     }
-    const qbpm = rate * totalQuarters;
-    return Number.isFinite(qbpm) ? Math.round(qbpm) : null;
+    const numerator = rate.digits * totalQuarters.num;
+    const denominator = (10n ** BigInt(rate.scale)) << BigInt(totalQuarters.shift);
+    const qbpm = Number((numerator * 2n + denominator) / (denominator * 2n));
+    return Number.isFinite(qbpm) ? qbpm : null;
 };
 
 /**

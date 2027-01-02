@@ -1119,6 +1119,16 @@ describe('buildVerifiedScoreData', () => {
                 fiveEight(quarterDir(100), quarterDir(121)),
             ],
             [
+                'decimal half-step product preserves exact .5 rounding',
+                fiveEight(quarterDir(100), markDir(tiedBody(['quarter', 1], [['64th']], '65.6'))),
+                fiveEight(quarterDir(100), quarterDir('102.5')),
+            ],
+            [
+                'just below decimal half-step rounds down like its twin',
+                fiveEight(quarterDir(100), markDir(tiedBody(['quarter', 1], [['64th']], '65.5999'))),
+                fiveEight(quarterDir(100), quarterDir('102.49984375')),
+            ],
+            [
                 'later same-tick replacement by a tied mark',
                 fiveEight(quarterDir(100), quarterDir(90) + markDir(tiedBody(['quarter'], [['eighth']], 80))),
                 fiveEight(quarterDir(100), quarterDir(120)),
