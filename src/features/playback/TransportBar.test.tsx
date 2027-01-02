@@ -149,6 +149,36 @@ describe('TransportBar states', () => {
     });
 });
 
+describe('TransportBar reduced motion', () => {
+    it.each([
+        ['Play', 'Play'],
+        ['step', 'Next measure'],
+        ['pill', 'Stop looping'],
+        ['loop-nudge', 'Move loop end forward one bar'],
+    ])('stills the %s button', (_kind, name) => {
+        setStore(() => useViewerStore.getState().setLoopRange({ a: 2, b: 3 }));
+        renderBar();
+        expect(screen.getByRole('button', { name })).toHaveClass(
+            'motion-reduce:transition-none',
+            'motion-reduce:active:scale-100',
+        );
+    });
+
+    it.each<[string, ScoreAnalysisState]>([
+        ['pending', { kind: 'pending' }],
+        ['processing', { kind: 'processing', progress: 2 }],
+    ])('stills the %s analysis dot', (_kind, state) => {
+        const { container } = renderBar({ state });
+        expect(container.querySelector('.animate-pulse')).toHaveClass('motion-reduce:animate-none');
+    });
+
+    it('stills the Play button while audio loads', () => {
+        setStore(() => useViewerStore.getState().setPlaybackStatus('loading'));
+        renderBar();
+        expect(screen.getByRole('button', { name: 'Play' })).toHaveClass('animate-pulse', 'motion-reduce:animate-none');
+    });
+});
+
 describe('TransportBar ready controls', () => {
     it('play, pause and rewind are separate controls that each hit the engine', async () => {
         const { engine } = renderBar();
