@@ -1375,6 +1375,200 @@ describe('tempo', () => {
         });
     });
 
+    describe('metronome marks with tied beat units', () => {
+        const unit = (name: string, dots = 0): string =>
+            `<beat-unit>${name}</beat-unit>${'<beat-unit-dot/>'.repeat(dots)}`;
+        const tied = (name: string, dots = 0): string => `<beat-unit-tied>${unit(name, dots)}</beat-unit-tied>`;
+        const metronomeDir = (body: string, extra = ''): string =>
+            `<direction><direction-type><metronome>${body}</metronome></direction-type>${extra}</direction>`;
+        const quarterMark = (bpm: number | string): string =>
+            metronomeDir(`${unit('quarter')}<per-minute>${bpm}</per-minute>`);
+        const tiedBody = (
+            primary: [string, number?],
+            groups: ReadonlyArray<[string, number?]>,
+            perMinute: number | string,
+        ): string =>
+            `${unit(primary[0], primary[1] ?? 0)}${groups.map(([name, dots = 0]) => tied(name, dots)).join('')}<per-minute>${perMinute}</per-minute>`;
+        const fiveEightAttrs = `<attributes><divisions>12</divisions><time><beats>5</beats><beat-type>8</beat-type></time></attributes>`;
+        const eighth = note('C', 4, 6);
+        const fiveEightScore = (bar1Mark: string, bar2Mark = ''): string =>
+            wrap(
+                `<measure number="1">${fiveEightAttrs}${bar1Mark}${eighth.repeat(5)}</measure>` +
+                    `<measure number="2">${eighth}${bar2Mark}${eighth.repeat(4)}</measure>` +
+                    `<measure number="3">${eighth.repeat(5)}</measure>`,
+            );
+
+        it('counts quarter + tied eighth at 80 as 120 quarter BPM at tick 1440', () => {
+            const mark = metronomeDir(tiedBody(['quarter'], [['eighth']], 80));
+            const actual = parseMusicXmlString(fiveEightScore(quarterMark(100), mark));
+            const twin = parseMusicXmlString(fiveEightScore(quarterMark(100), quarterMark(120)));
+
+            expect(actual.totalTicks).toBe(3600);
+            expect(actual.tempos).toEqual([
+                { tick: 0, bpm: 100, src: 'metronome' },
+                { tick: 1440, bpm: 120, src: 'metronome' },
+            ]);
+            expect(actual).toEqual(twin);
+        });
+
+        it.each<[string, string, number]>([
+            ['dotted primary + plain tied', tiedBody(['quarter', 1], [['eighth']], 80), 160],
+            ['plain primary + dotted tied', tiedBody(['quarter'], [['eighth', 1]], 80), 140],
+            ['both units dotted', tiedBody(['quarter', 1], [['eighth', 1]], 80), 180],
+            ['three-unit group', tiedBody(['quarter'], [['eighth'], ['16th']], 80), 140],
+            ['decimal rate multiplied once before rounding', tiedBody(['quarter'], [['eighth']], '80.4'), 121],
+            ['decimal half-step product preserved on rounding', tiedBody(['quarter', 1], [['64th']], '65.6'), 103],
+            ['just below decimal half-step rounds down', tiedBody(['quarter', 1], [['64th']], '65.5999'), 102],
+            ['two eighths multiplied once before rounding', tiedBody(['eighth'], [['eighth']], 81), 81],
+            [
+                'formatted XML whitespace, comment, and leading plus',
+                `\n  <!-- compound -->\n  <beat-unit> Quarter </beat-unit>\n  <beat-unit-tied>\n    <beat-unit>eighth</beat-unit>\n  </beat-unit-tied>\n  <per-minute> +80\t</per-minute>\n`,
+                120,
+            ],
+        ])('matches explicit quarter-rate twin for %s', (_name, body, expectedBpm) => {
+            const actual = parseMusicXmlString(fiveEightScore(metronomeDir(body)));
+            const twin = parseMusicXmlString(fiveEightScore(quarterMark(expectedBpm)));
+
+            expect(actual.tempos).toEqual([{ tick: 0, bpm: expectedBpm, src: 'metronome' }]);
+            expect(actual).toEqual(twin);
+        });
+
+        it.each<[string, string, number]>([
+            ['lower range clamp', tiedBody(['128th'], [['128th']], 2), 10],
+            ['upper range clamp', tiedBody(['whole'], [['half']], 80), 400],
+        ])('retains existing [10, 400] clamping for %s', (_name, body, expectedBpm) => {
+            const actual = parseMusicXmlString(fiveEightScore(metronomeDir(body)));
+            const twin = parseMusicXmlString(fiveEightScore(quarterMark(expectedBpm)));
+
+            expect(actual.tempos).toEqual([{ tick: 0, bpm: expectedBpm, src: 'metronome' }]);
+            expect(buildScoreData(actual, null)).toEqual(buildScoreData(twin, null));
+        });
+
+        it('preserves same-tick replacement when tied marks appear before or after another mark', () => {
+            const tied120 = metronomeDir(tiedBody(['quarter'], [['eighth']], 80));
+            const replacedByTied = parseMusicXmlString(fiveEightScore(quarterMark(100), quarterMark(90) + tied120));
+            expect(replacedByTied.tempos).toEqual([
+                { tick: 0, bpm: 100, src: 'metronome' },
+                { tick: 1440, bpm: 120, src: 'metronome' },
+            ]);
+            expect(replacedByTied).toEqual(
+                parseMusicXmlString(fiveEightScore(quarterMark(100), quarterMark(90) + quarterMark(120))),
+            );
+
+            const tiedReplacedByLater = parseMusicXmlString(
+                fiveEightScore(quarterMark(100), tied120 + quarterMark(90)),
+            );
+            expect(tiedReplacedByLater.tempos).toEqual([
+                { tick: 0, bpm: 100, src: 'metronome' },
+                { tick: 1440, bpm: 90, src: 'metronome' },
+            ]);
+            expect(tiedReplacedByLater).toEqual(
+                parseMusicXmlString(fiveEightScore(quarterMark(100), quarterMark(120) + quarterMark(90))),
+            );
+        });
+
+        it('preserves <sound tempo> precedence and allows <sound dynamics> alongside a tied mark', () => {
+            const tiedBody80 = tiedBody(['quarter'], [['eighth']], 80);
+            const withSoundTempo = parseMusicXmlString(
+                fiveEightScore(metronomeDir(tiedBody80, '<sound tempo="100"/>')),
+            );
+            expect(withSoundTempo.tempos).toEqual([{ tick: 0, bpm: 100, src: 'sound' }]);
+
+            const withSoundDynamics = parseMusicXmlString(
+                fiveEightScore(metronomeDir(tiedBody80, '<sound dynamics="60"/>')),
+            );
+            const twin = parseMusicXmlString(
+                fiveEightScore(
+                    metronomeDir(`${unit('quarter')}<per-minute>120</per-minute>`, '<sound dynamics="60"/>'),
+                ),
+            );
+            expect(withSoundDynamics.tempos).toEqual([{ tick: 0, bpm: 120, src: 'metronome' }]);
+            expect(withSoundDynamics).toEqual(twin);
+        });
+
+        it.each<[string, string, number | null]>([
+            ['ordinary range rate', `${unit('quarter')}<per-minute>80-84</per-minute>`, 80],
+            ['unsupported tied unit 256th', tiedBody(['quarter'], [['256th']], 80), 80],
+            ['unsupported tied unit breve', tiedBody(['quarter'], [['breve']], 80), 80],
+            ['unsupported tied unit constructor', tiedBody(['quarter'], [['constructor']], 80), 80],
+            ['empty beat-unit-tied', `${unit('quarter')}<beat-unit-tied/><per-minute>80</per-minute>`, 80],
+            [
+                'two beat-units in one tied group',
+                `${unit('quarter')}<beat-unit-tied>${unit('eighth')}${unit('16th')}</beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            [
+                'dot before beat-unit inside tied group',
+                `${unit('quarter')}<beat-unit-tied><beat-unit-dot/>${unit('eighth')}</beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            [
+                'non-empty beat-unit-dot',
+                `${unit('quarter')}<beat-unit-tied>${unit('eighth')}<beat-unit-dot>1</beat-unit-dot></beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            [
+                'dot after beat-unit-tied',
+                `${unit('quarter')}${tied('eighth')}<beat-unit-dot/><per-minute>80</per-minute>`,
+                120,
+            ],
+            [
+                'dot before primary beat-unit',
+                `<beat-unit-dot/>${unit('quarter')}${tied('eighth')}<per-minute>80</per-minute>`,
+                120,
+            ],
+            [
+                'beat-unit-tied before primary beat-unit',
+                `${tied('eighth')}${unit('quarter')}<per-minute>80</per-minute>`,
+                80,
+            ],
+            ['beat-unit-tied after per-minute', `${unit('quarter')}<per-minute>80</per-minute>${tied('eighth')}`, 80],
+            ['stray text in metronome', `${unit('quarter')}oops${tied('eighth')}<per-minute>80</per-minute>`, 80],
+            [
+                'stray text in beat-unit-tied',
+                `${unit('quarter')}<beat-unit-tied>oops${unit('eighth')}</beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            ['non-XML space in per-minute', `${unit('quarter')}${tied('eighth')}<per-minute>&#160;80</per-minute>`, 80],
+            [
+                'nested element in tied beat-unit',
+                `${unit('quarter')}<beat-unit-tied><beat-unit><b>eighth</b></beat-unit></beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            [
+                'nested element in per-minute',
+                `${unit('quarter')}${tied('eighth')}<per-minute><b>80</b></per-minute>`,
+                80,
+            ],
+            [
+                'nested beat-unit-tied',
+                `${unit('quarter')}<beat-unit-tied>${unit('eighth')}${tied('16th')}</beat-unit-tied><per-minute>80</per-minute>`,
+                80,
+            ],
+            ['range per-minute with tied group', tiedBody(['quarter'], [['eighth']], '80-84'), 80],
+            ['en-dash range per-minute with tied group', tiedBody(['quarter'], [['eighth']], '80–84'), 80],
+            ['prose per-minute with tied group', tiedBody(['quarter'], [['eighth']], 'c. 80'), null],
+            ['missing per-minute', `${unit('quarter')}${tied('eighth')}`, null],
+            ['metric relation without per-minute', `${unit('quarter')}${tied('eighth')}${unit('half')}`, null],
+        ])('falls back cleanly for %s', (_name, body, expectedBpm) => {
+            const score = parseMusicXmlString(fiveEightScore(metronomeDir(body)));
+            expect(score.tempos).toEqual(expectedBpm === null ? [] : [{ tick: 0, bpm: expectedBpm, src: 'metronome' }]);
+        });
+
+        it('falls back when a direction has multiple metronomes or omits direction-type', () => {
+            const body = tiedBody(['quarter'], [['eighth']], 80);
+            const twoInDirection = `<direction><direction-type><metronome>${body}</metronome></direction-type><direction-type><metronome>${unit('quarter')}<per-minute>60</per-minute></metronome></direction-type></direction>`;
+            expect(parseMusicXmlString(fiveEightScore(twoInDirection)).tempos).toEqual([
+                { tick: 0, bpm: 80, src: 'metronome' },
+            ]);
+
+            const directChild = `<direction><metronome>${body}</metronome></direction>`;
+            expect(parseMusicXmlString(fiveEightScore(directChild)).tempos).toEqual([
+                { tick: 0, bpm: 80, src: 'metronome' },
+            ]);
+        });
+    });
+
     describe('facts for the page-range join', () => {
         const factsOf = (...leads: string[]) =>
             parseMusicXmlString(wrap(leads.map((lead, i) => bar(i === 0 ? ATTRS_44 + lead : lead)).join('')))
