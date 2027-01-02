@@ -29,6 +29,8 @@ export interface MusicalScore {
     defaultBpm: number | null;
     totalTicks: number;
     warnings: string[];
+    /** Printed measure indices (or -1 if past the lead timeline) with an uncertain timed note. Never enters ScoreData. */
+    uncertainTimedNoteMeasures?: number[];
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
     /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
@@ -904,6 +906,25 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     for (const note of notes) {
         totalTicks = Math.max(totalTicks, note.t + note.d);
     }
+    const uncertainMeasures = new Set<number>();
+    for (const partResult of [leadResult, ...secondaries]) {
+        for (let pos = 0; pos < partResult.raws.length; pos++) {
+            const raw = partResult.raws[pos];
+            const measureTick = partResult.measures[pos]?.tick;
+            if (!raw || measureTick === undefined) {
+                continue;
+            }
+            for (const ev of raw.events) {
+                if (ev.k === 'note' && ev.uncertain) {
+                    const start = measureTick + ev.rel;
+                    uncertainMeasures.add(
+                        leadResult.measures.findIndex((m) => start >= m.tick && start < m.tick + m.dTicks),
+                    );
+                }
+            }
+        }
+    }
+    const uncertainTimedNoteMeasures = [...uncertainMeasures].sort((a, b) => a - b);
     return {
         notes,
         measures: leadResult.measures,
@@ -919,6 +940,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         defaultBpm: leadResult.defaultBpm,
         totalTicks,
         warnings: [...warnings],
+        ...(uncertainTimedNoteMeasures.length > 0 ? { uncertainTimedNoteMeasures } : {}),
         openTiesAtEnd: leadResult.openTiesAtEnd,
         openingMeterUnverified: leadResult.openingMeterUnverified,
     };
@@ -1161,6 +1183,40 @@ const isUndamagedPitch = (pitch: Elem): boolean => {
     );
 };
 
+const NON_NOTE_PADDING_SPACE_RE = /[^\S \t\r\n\u2028\u2029]/;
+
+const hasSoleText = (el: Elem | null, pattern: RegExp): el is Elem => {
+    if (el === null || childElements(el).length > 0) {
+        return false;
+    }
+    const text = el.textContent ?? '';
+    return pattern.test(text) && !NON_NOTE_PADDING_SPACE_RE.test(text);
+};
+
+const isUncertainTimedNote = (note: Elem): boolean => {
+    const [kind, ...rivals] = ['pitch', 'unpitched'].flatMap((name) => childElements(note, name));
+    if (!kind || kind.nodeName !== 'pitch' || rivals.length > 0) {
+        return true;
+    }
+    const step = soleChild(kind, 'step');
+    const octaveEl = soleChild(kind, 'octave');
+    const alter = soleChild(kind, 'alter');
+    const durationEl = soleChild(note, 'duration');
+    if (
+        !hasSoleText(step, STEP_RE) ||
+        !hasSoleText(octaveEl, SIGNED_INTEGER_RE) ||
+        (alter ? !hasSoleText(alter, SIGNED_DECIMAL_RE) : firstChild(kind, 'alter') !== null) ||
+        !hasSoleText(durationEl, WHOLE_DECIMAL_RE)
+    ) {
+        return true;
+    }
+    const octave = Number(octaveEl.textContent);
+    const duration = Number(durationEl.textContent);
+    return (
+        !Number.isSafeInteger(octave) || octave < 0 || octave > 9 || !Number.isSafeInteger(duration) || duration <= 0
+    );
+};
+
 interface PartContext {
     /** Keeps this part's ties apart from the other parts'. */
     partId: string;
@@ -1222,6 +1278,7 @@ type RawEvent =
           tieLimited: boolean;
           arts: ArtSet;
           fermata: boolean;
+          uncertain?: boolean;
       }
     | { k: 'grace'; rel: number; midi: number; staff: number; voice: string }
     | { k: 'dyn'; rel: number; staff: EventStaff; v: number }
@@ -1692,6 +1749,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
                         if (midi !== null && durTicks > 0) {
+                            const uncertain = isUncertainTimedNote(child);
+                            if (uncertain) {
+                                ctx.warnings.add('uncertain_timed_note');
+                            }
                             events.push({
                                 k: 'note',
                                 rel: start,
@@ -1705,6 +1766,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 tieLimited: childElements(child, 'tie').some((tie) => tie.hasAttribute('time-only')),
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
+                                ...(uncertain ? { uncertain: true } : {}),
                             });
                         } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
@@ -2908,10 +2970,11 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         openingMeterUnverified: false,
     };
     const warnings = new Set<string>();
+    const uncertainMeasures = new Set<number>();
     for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
+        const firstMeasure = combined.measures.length;
         for (const facts of parsed.movementTempos ?? []) {
-            const firstMeasure = combined.measures.length;
             movementTempos.push({
                 ...facts,
                 firstMeasure,
@@ -2919,6 +2982,9 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
                     facts.lastRelativeBeforeRate === null ? null : facts.lastRelativeBeforeRate + firstMeasure,
                 markedDownbeats: facts.markedDownbeats.map((bar) => bar + firstMeasure),
             });
+        }
+        for (const measureIndex of parsed.uncertainTimedNoteMeasures ?? []) {
+            uncertainMeasures.add(measureIndex < 0 ? measureIndex : measureIndex + firstMeasure);
         }
         tempoBars.push(...(parsed.tempoBars ?? []));
         combined.notes.push(...parsed.notes);
@@ -2948,6 +3014,9 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         warnings.add('multiple_movements_concatenated');
     }
     combined.warnings = [...warnings];
+    if (uncertainMeasures.size > 0) {
+        combined.uncertainTimedNoteMeasures = [...uncertainMeasures].sort((a, b) => a - b);
+    }
     combined.notes.sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p);
     return combined;
 };
