@@ -79,11 +79,11 @@ const STUDY_LAYOUT: ReviewedLayout = {
     })),
 };
 
-const makeMxl = (xml: string): Buffer => {
+const makeMxl = (xml: string, root = 'score.musicxml'): Buffer => {
     const zip = new AdmZip();
     zip.addFile(
         'META-INF/container.xml',
-        Buffer.from('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>'),
+        Buffer.from(`<container><rootfiles><rootfile full-path="${root}"/></rootfiles></container>`),
     );
     zip.addFile('score.musicxml', Buffer.from(xml));
     return zip.toBuffer();
@@ -119,6 +119,26 @@ const makeInput = (format: ReviewedMusicFormat, files: Partial<ReviewedSourceFil
         files: reviewed,
     };
 };
+
+const REPEAT_XML = STUDY_XML.replace(
+    '</attributes>',
+    '</attributes><barline location="left"><repeat direction="forward"/></barline>',
+).replace(
+    '</measure><measure number="3">',
+    '<barline location="right"><repeat direction="backward" times="2"/></barline></measure><measure number="3">',
+);
+const ROUTE = [0, 1, 0, 1, 2];
+const REPEAT_LAYOUT: ReviewedLayout = {
+    ...STUDY_LAYOUT,
+    measures: ROUTE.map((src, i) => ({ ...STUDY_LAYOUT.measures[src]!, tick: i * BAR })),
+};
+
+const makeRepeatInput = (format: ReviewedMusicFormat, files: Partial<ReviewedSourceFiles> = {}) =>
+    makeInput(format, {
+        music: format === 'mxl' ? makeMxl(REPEAT_XML) : Buffer.from(REPEAT_XML),
+        layout: Buffer.from(JSON.stringify(REPEAT_LAYOUT)),
+        ...files,
+    });
 
 const withSnapshots = (
     input: ReviewedSourceInput,
@@ -262,41 +282,9 @@ describe('convertReviewedScore source gate', () => {
         expect(result).toStrictEqual({ ok: true, snapshot, score: EXPECTED_SCORE });
         expect(result.ok && result.snapshot).toBe(snapshot);
     });
-
-    const SECRET = 'private-title /tmp/private-score.mxl';
-    const fail = () => {
-        throw new Error(SECRET);
-    };
-    it.each<[string, Partial<ReviewedSourceFiles>, () => void]>([
-        ['source verification', {}, () => vi.mocked(verifyReviewedSource).mockImplementation(fail)],
-        ['score building', {}, () => vi.mocked(buildVerifiedScoreData).mockImplementation(fail)],
-        ['layout attachment', {}, () => vi.mocked(attachReviewedLayout).mockImplementation(fail)],
-        ['layout parsing', { layout: Buffer.from(`{${SECRET}}`) }, () => undefined],
-        ['layout page-count reading', { layout: Buffer.from('{"systems":[],"measures":[]}') }, () => undefined],
-        ['music parsing', { music: Buffer.from(`<a>${SECRET}</b>`) }, () => undefined],
-    ])('hides the error when %s fails', (_name, files, arrange) => {
-        arrange();
-        expect(convertReviewedScore(makeInput('musicxml', files))).toStrictEqual({
-            ok: false,
-            reason: 'conversion_failed',
-            message: 'The reviewed score could not be converted',
-        });
-    });
 });
 
 describe('convertReviewedScore formats', () => {
-    const REPEAT_XML = STUDY_XML.replace(
-        '</attributes>',
-        '</attributes><barline location="left"><repeat direction="forward"/></barline>',
-    ).replace(
-        '</measure><measure number="3">',
-        '<barline location="right"><repeat direction="backward" times="2"/></barline></measure><measure number="3">',
-    );
-    const ROUTE = [0, 1, 0, 1, 2];
-    const REPEAT_LAYOUT: ReviewedLayout = {
-        ...STUDY_LAYOUT,
-        measures: ROUTE.map((src, i) => ({ ...STUDY_LAYOUT.measures[src]!, tick: i * BAR })),
-    };
     const DIRECT = buildVerifiedScoreData({ format: 'musicxml', xml: REPEAT_XML });
     const POSITIONED: ScoreData = {
         ...DIRECT,
@@ -304,13 +292,6 @@ describe('convertReviewedScore formats', () => {
         measures: REPEAT_LAYOUT.measures,
         warnings: ['repeats_unrolled'],
     };
-
-    const makeRepeatInput = (format: ReviewedMusicFormat, files: Partial<ReviewedSourceFiles> = {}) =>
-        makeInput(format, {
-            music: format === 'mxl' ? makeMxl(REPEAT_XML) : Buffer.from(REPEAT_XML),
-            layout: Buffer.from(JSON.stringify(REPEAT_LAYOUT)),
-            ...files,
-        });
 
     const convertRepeat = (format: ReviewedMusicFormat): ScoreData => {
         const result = convertReviewedScore(makeRepeatInput(format));
@@ -436,5 +417,118 @@ describe('convertReviewedScore formats', () => {
     ])('accepts XML with %s', (_name, prefix) => {
         const input = makeRepeatInput('musicxml', { music: Buffer.from(prefix + REPEAT_XML) });
         expect(convertReviewedScore(input)).toMatchObject({ ok: true, score: POSITIONED });
+    });
+});
+
+describe('convertReviewedScore refusals', () => {
+    const SECRET = 'private-title /tmp/private-score.mxl';
+    const MESSAGES = {
+        invalid_score: 'The reviewed score cannot be read as playable music',
+        invalid_layout: 'The reviewed layout is malformed',
+        route_mismatch: 'The reviewed bars differ from the performed route',
+        bar_bounds: 'A reviewed bar is empty, misplaced or overlaps another bar',
+        system_bounds: 'A reviewed system is empty or overlaps another system',
+        missing_column: 'A note has no reviewed column at its onset',
+        conversion_failed: 'The reviewed score could not be converted',
+    };
+
+    const expectRefused = (input: ReviewedSourceInput, reason: keyof typeof MESSAGES) => {
+        const result = convertReviewedScore(input);
+        expect(result).toStrictEqual({ ok: false, reason, message: MESSAGES[reason] });
+        expect(JSON.stringify(result)).not.toMatch(/private|\//);
+    };
+    const expectVerifiedThenRefused = (input: ReviewedSourceInput, reason: keyof typeof MESSAGES) => {
+        expectRefused(input, reason);
+        expect(vi.mocked(verifyReviewedSource).mock.results[0]!.value).toMatchObject({ ok: true });
+    };
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+    });
+
+    it.each<[string, ReviewedMusicFormat, Buffer]>([
+        ['XML that is not well-formed', 'musicxml', Buffer.from(`<a>${SECRET}</b>`)],
+        ['XML without a playable note', 'musicxml', Buffer.from(STUDY_XML.replace(/<note>.*?<\/note>/g, ''))],
+        ['an MXL without its declared root', 'mxl', makeMxl(STUDY_XML, SECRET)],
+        ['an MXL with malformed XML', 'mxl', makeMxl(`<a>${SECRET}</b>`)],
+    ])('refuses %s as an invalid score', (_name, format, music) =>
+        expectVerifiedThenRefused(makeInput(format, { music }), 'invalid_score'),
+    );
+
+    it.each([
+        ['text that is not JSON', `{${SECRET}}`],
+        ['no page count', JSON.stringify({ ...STUDY_LAYOUT, pageCount: undefined })],
+        ['an unknown key', JSON.stringify({ ...STUDY_LAYOUT, [SECRET]: SECRET })],
+    ])('refuses a layout with %s as invalid', (_name, layout) =>
+        expectVerifiedThenRefused(makeInput('musicxml', { layout: Buffer.from(layout) }), 'invalid_layout'),
+    );
+
+    const editLayout = (edit: (layout: ReviewedLayout) => void): Buffer => {
+        const layout = structuredClone(REPEAT_LAYOUT);
+        edit(layout);
+        return Buffer.from(JSON.stringify(layout));
+    };
+    describe.each(FORMATS)('of a repeated %s passage', (format) => {
+        it.each<[string, keyof typeof MESSAGES, (layout: ReviewedLayout) => void]>([
+            [
+                'overlapping bars',
+                'bar_bounds',
+                ({ measures }) => [1, 3].forEach((i) => (measures[i]!.x0 = measures[0]!.x1 - 0.01)),
+            ],
+            ['a system without height', 'system_bounds', ({ systems }) => (systems[0]!.y1 = systems[0]!.y0)],
+            [
+                'no column for a sounding onset',
+                'missing_column',
+                ({ measures }) => [0, 2].forEach((i) => measures[i]!.sl!.pop()),
+            ],
+            ['the last performed bar dropped', 'route_mismatch', ({ measures }) => measures.pop()],
+            ['a moved tick on the second visit', 'route_mismatch', ({ measures }) => (measures[2]!.tick += 1)],
+        ])('refuses %s', (_name, reason, edit) =>
+            expectVerifiedThenRefused(makeRepeatInput(format, { layout: editLayout(edit) }), reason),
+        );
+    });
+
+    const fail = () => {
+        throw new SyntaxError(SECRET);
+    };
+    it.each<[string, () => void]>([
+        ['source verification', () => vi.mocked(verifyReviewedSource).mockImplementation(fail)],
+        ['score building', () => vi.mocked(buildVerifiedScoreData).mockImplementation(fail)],
+        ['layout attachment', () => vi.mocked(attachReviewedLayout).mockImplementation(fail)],
+    ])('hides an unexpected error from %s', (_name, arrange) => {
+        arrange();
+        expectRefused(makeInput('musicxml'), 'conversion_failed');
+    });
+});
+
+describe('convertReviewedScore detachment', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+    });
+
+    const objectsIn = (value: unknown): object[] =>
+        typeof value === 'object' && value !== null ? [value, ...Object.values(value).flatMap(objectsIn)] : [];
+
+    it.each(FORMATS)('shares nothing between repeated %s calls or with their input', (format) => {
+        const input = makeRepeatInput(format);
+        const first = convertReviewedScore(input);
+        const second = convertReviewedScore(input);
+        if (!first.ok || !second.ok) throw new Error('expected two converted scores');
+        const baseline = structuredClone(first);
+        expect(second).toStrictEqual(baseline);
+
+        const others = new Set([...objectsIn(first), ...objectsIn([input.jobSnapshot, input.currentSnapshot])]);
+        expect(objectsIn(second).filter((object) => others.has(object))).toStrictEqual([]);
+
+        Object.values(input.files).forEach((bytes: Uint8Array) => bytes.fill(0));
+        Object.assign(input.jobSnapshot, { selectionRevision: 99 });
+        Object.assign(input.currentSnapshot, { selectionRevision: 99 });
+        first.score.notes.pop();
+        first.score.measures[0]!.x0 = 0.9;
+        first.score.systems[0]!.y0 = 0.9;
+        first.score.warnings.length = 0;
+        Object.assign(first.snapshot, { selectionRevision: 99 });
+        expect(second).toStrictEqual(baseline);
+        expect(convertReviewedScore(makeRepeatInput(format))).toStrictEqual(baseline);
     });
 });
