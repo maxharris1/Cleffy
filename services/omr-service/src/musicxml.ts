@@ -1579,6 +1579,7 @@ interface RawMeasure {
     sig: { num: number; den: number };
     meters: StaffMeters;
     voiceEnds: ReadonlyMap<string, number>;
+    staffEnds: ReadonlyMap<number, number>;
     unnamedForwardEnd: number;
     /** Document order, preserved: resolution may reorder, scanning must not. */
     events: RawEvent[];
@@ -1733,9 +1734,13 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
         let slot: SlurSlot | null = null;
         const orphanChordTones: SlurTone[] = [];
         const voiceEnds = new Map<string, number>();
+        const staffEnds = new Map<number, number>();
         let unnamedForwardEnd = 0;
         const extendVoice = (voice: string, end: number): void => {
             voiceEnds.set(voice, Math.max(voiceEnds.get(voice) ?? 0, end));
+        };
+        const extendStaff = (staff: number, end: number): void => {
+            staffEnds.set(staff, Math.max(staffEnds.get(staff) ?? 0, end));
         };
 
         for (const child of childElements(measure)) {
@@ -1904,6 +1909,10 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     } else {
                         unnamedForwardEnd = Math.max(unnamedForwardEnd, cursor);
                     }
+                    const staff = childInt(child, 'staff');
+                    if (staff !== null) {
+                        extendStaff(staff, cursor);
+                    }
                     maxCursor = Math.max(maxCursor, cursor);
                     break;
                 }
@@ -1963,6 +1972,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     extendVoice(voice, start + durTicks);
 
                     const noteStaff = childInt(child, 'staff') ?? 1;
+                    extendStaff(noteStaff, start + durTicks);
                     if (!isChord) {
                         slot = {
                             order: slurSlots.length,
@@ -2048,6 +2058,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             sig: { ...currentSig },
             meters,
             voiceEnds,
+            staffEnds,
             unnamedForwardEnd,
             events,
             noteWarnings,
@@ -2121,6 +2132,64 @@ const MIN_METER_VOTES = 8;
 const MIN_OVER_SHARE = 0.25;
 /** The over-length bars must cluster, not scatter. */
 const MIN_OVER_MODAL_COUNT = 6;
+const MIN_UNDER_SHARE = 0.75;
+const MIN_UNDER_MODAL_SHARE = 0.6;
+
+const modalLength = (values: readonly number[]): { modal: number; count: number } => {
+    const counts = new Map<number, number>();
+    for (const v of values) {
+        counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
+    let modal = 0;
+    let count = 0;
+    for (const [len, c] of counts) {
+        if (c > count || (c === count && len < modal)) {
+            count = c;
+            modal = len;
+        }
+    }
+    return { modal, count };
+};
+
+const staffAgrees = (raw: RawMeasure, spanHasMultiStaff: boolean): boolean => {
+    if (raw.staffEnds.size === 0 || (raw.staffEnds.size === 1 && spanHasMultiStaff)) {
+        return false;
+    }
+    for (const end of raw.staffEnds.values()) {
+        if (end !== raw.contentTicks) {
+            return false;
+        }
+    }
+    return true;
+};
+
+const judgeUnderLength = (
+    voters: readonly RawMeasure[],
+    spanHasMultiStaff: boolean,
+    expected: number,
+    exact: number,
+    declared: { num: number; den: number },
+): boolean => {
+    const n = voters.length;
+    const underVotes: number[] = [];
+    for (const raw of voters) {
+        if (raw.contentTicks < expected && staffAgrees(raw, spanHasMultiStaff)) {
+            underVotes.push(raw.contentTicks);
+        }
+    }
+    if (underVotes.length / n < MIN_UNDER_SHARE) {
+        return false;
+    }
+    const { modal, count: modalCount } = modalLength(underVotes);
+    if (modalCount < MIN_OVER_MODAL_COUNT || modalCount / n < MIN_UNDER_MODAL_SHARE || exact >= modalCount) {
+        return false;
+    }
+    const g = gcd(modal, expected);
+    const rn = modal / g;
+    const rd = expected / g;
+    const known = METER_RATIOS.some(([a, b]) => a < b && a === rn && b === rd);
+    return known && resignature(declared, rn, rd) !== null;
+};
 
 /**
  * Decide what signature a span of measures is really in.
@@ -2142,38 +2211,38 @@ const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnin
     const expected = barTicksOf(declared);
 
     // Pickups are legitimately short, and so is the final bar of a part.
-    const votes: number[] = [];
+    const voters: RawMeasure[] = [];
+    let spanHasMultiStaff = false;
     for (let i = from; i <= to; i++) {
         const raw = raws[i];
-        if (!raw || raw.isPickup || raw.contentTicks <= 0 || i === raws.length - 1) {
+        if (!raw) {
             continue;
         }
-        votes.push(raw.contentTicks);
+        if (raw.staffEnds.size >= 2) {
+            spanHasMultiStaff = true;
+        }
+        if (raw.isPickup || raw.contentTicks <= 0 || i === raws.length - 1) {
+            continue;
+        }
+        voters.push(raw);
     }
-    const n = votes.length;
+    const n = voters.length;
     if (n < MIN_METER_VOTES) {
         return fallback;
     }
 
-    const over = votes.filter((v) => v > expected);
-    const exact = votes.filter((v) => v === expected).length;
+    const over = voters.filter((raw) => raw.contentTicks > expected).map((raw) => raw.contentTicks);
+    const exact = voters.filter((raw) => raw.contentTicks === expected).length;
     if (over.length / n < MIN_OVER_SHARE || over.length <= exact) {
+        if (judgeUnderLength(voters, spanHasMultiStaff, expected, exact, declared)) {
+            warnings.add('meter_suspect');
+            return { ...fallback, suspect: true };
+        }
         return fallback;
     }
 
     // Modal length among the over-length bars — the candidate true bar length.
-    const counts = new Map<number, number>();
-    for (const v of over) {
-        counts.set(v, (counts.get(v) ?? 0) + 1);
-    }
-    let modal = 0;
-    let modalCount = 0;
-    for (const [len, count] of counts) {
-        if (count > modalCount || (count === modalCount && len < modal)) {
-            modalCount = count;
-            modal = len;
-        }
-    }
+    const { modal, count: modalCount } = modalLength(over);
 
     const g = gcd(modal, expected);
     const rn = modal / g;

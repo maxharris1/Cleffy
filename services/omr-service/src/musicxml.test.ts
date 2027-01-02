@@ -1253,6 +1253,131 @@ describe('meter reconciliation', () => {
     });
 });
 
+describe('over-declared meter', () => {
+    const grandStaff = (
+        declaredNum: number,
+        declaredDen: number,
+        bars: ReadonlyArray<readonly [number, number]>,
+    ): string =>
+        wrap(
+            bars
+                .map(([rh, lh], i) => {
+                    const attrs =
+                        i === 0
+                            ? `<attributes><divisions>4</divisions><time><beats>${declaredNum}</beats><beat-type>${declaredDen}</beat-type></time><staves>2</staves></attributes>`
+                            : '';
+                    const rhNote = `<note><pitch><step>C</step><octave>5</octave></pitch><duration>${rh}</duration><voice>1</voice><staff>1</staff></note>`;
+                    const lhPart =
+                        lh > 0
+                            ? `<backup><duration>${rh}</duration></backup><note><pitch><step>C</step><octave>3</octave></pitch><duration>${lh}</duration><voice>2</voice><staff>2</staff></note>`
+                            : '';
+                    return `<measure number="${i + 1}">${attrs}${rhNote}${lhPart}</measure>`;
+                })
+                .join(''),
+        );
+
+    it('flags a grand-staff 3/4 piece misread as 4/4 without rewriting the signature', () => {
+        const bars = Array.from({ length: 10 }, () => [12, 12] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 4, den: 4 }]);
+    });
+
+    it('flags a grand-staff 6/8 piece misread as 9/8 without rewriting the signature', () => {
+        const bars = Array.from({ length: 10 }, () => [12, 12] as const);
+        const score = parseMusicXmlString(grandStaff(9, 8, bars));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 9, den: 8 }]);
+    });
+
+    it('flags a grand-staff 2/4 piece misread as 4/4 without rewriting the signature', () => {
+        const bars = Array.from({ length: 10 }, () => [8, 8] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 4, den: 4 }]);
+    });
+
+    it('flags a single-staff 3/4 piece misread as 4/4 when the span has no multi-staff bars', () => {
+        const bars = Array.from({ length: 10 }, () => [12, 0] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 4, den: 4 }]);
+    });
+
+    it('counts staffed <forward> elements toward staff agreement', () => {
+        const measures = Array.from({ length: 10 }, (_, i) => {
+            const attrs =
+                i === 0
+                    ? '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>'
+                    : '';
+            return (
+                `<measure number="${i + 1}">${attrs}` +
+                `<note><pitch><step>C</step><octave>5</octave></pitch><duration>12</duration><voice>1</voice><staff>1</staff></note>` +
+                `<backup><duration>12</duration></backup>` +
+                `<note><pitch><step>C</step><octave>3</octave></pitch><duration>8</duration><voice>2</voice><staff>2</staff></note>` +
+                `<forward><duration>4</duration><staff>2</staff></forward>` +
+                `</measure>`
+            );
+        }).join('');
+        const score = parseMusicXmlString(wrap(measures));
+        expect(score.warnings).toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not flag when RH and LH disagree at 1440 vs 960 ticks', () => {
+        const bars = Array.from({ length: 10 }, () => [12, 8] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not flag when RH and LH disagree at 1920 vs 1440 ticks', () => {
+        const bars = Array.from({ length: 10 }, () => [16, 12] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not let single-staff bars vote in a multi-staff span', () => {
+        const bars: Array<readonly [number, number]> = [
+            ...Array.from({ length: 8 }, () => [12, 0] as const),
+            [12, 12],
+            [12, 12],
+        ];
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not flag scattered underfull bars that fail the modal threshold', () => {
+        const lengths = [12, 10, 8, 14, 12, 6, 11, 9, 13, 12];
+        const bars = lengths.map((u) => [u, u] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not flag a cluster at a non-meter ratio such as 5/8 in 4/4', () => {
+        const bars = Array.from({ length: 10 }, () => [10, 10] as const);
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+
+    it('does not flag a genuine 4/4 span with two underfull bars', () => {
+        const bars = Array.from({ length: 10 }, (_, i) =>
+            i === 2 || i === 6 ? ([12, 12] as const) : ([16, 16] as const),
+        );
+        const score = parseMusicXmlString(grandStaff(4, 4, bars));
+        expect(score.warnings).not.toContain('meter_suspect');
+        expect(score.warnings).not.toContain('meter_corrected');
+    });
+});
+
 /** Tempo map. `divisions=4`; a 4/4 bar is 1920 ticks. */
 describe('tempo', () => {
     const words = (text: string): string =>
