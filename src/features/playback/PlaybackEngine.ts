@@ -120,7 +120,11 @@ interface Anchor {
     /** A loop return counts as entered once promoted, even if `ctxTime` rounds just past the clock. */
     isReturn?: boolean;
     /** Timing in force until `ctxTime`, kept when a tempo change lands on attacks already under way. */
-    bridge?: { from: Anchor; attacks: StartedAttack[] };
+    bridge?: {
+        from: Anchor;
+        attacks: StartedAttack[];
+        startedReturn?: Anchor;
+    };
 }
 
 interface StartedAttack {
@@ -135,6 +139,10 @@ interface UnscheduledEntry {
     countInTicks: number;
     holdFraction: number;
 }
+
+const entryOf = (anchor: Anchor): Anchor => (anchor.bridge ? entryOf(anchor.bridge.from) : anchor);
+
+const earlyKey = (loopPass: number, noteIndex: number): string => `${loopPass}:${noteIndex}`;
 
 const latestOf = (attacks: StartedAttack[]): number => Math.max(...attacks.map(({ at }) => at));
 
@@ -198,7 +206,7 @@ export class PlaybackEngine {
     private metronome = false;
     private timer: ReturnType<typeof setInterval> | null = null;
     private readonly active = new Set<ActiveNote>();
-    private readonly soundingEarly = new Map<number, ActiveNote>();
+    private readonly soundingEarly = new Map<string, ActiveNote>();
     private readonly activeClicks = new Set<ActiveClick>();
     private warnedSourceCap = false;
     private destroyed = false;
@@ -448,13 +456,14 @@ export class PlaybackEngine {
             const positionNow = this.getPositionTicks();
             this.strikeOverdueNotes(now);
             this.cancelClicks();
+            const pending = this.pendingAnchor;
             this.pendingAnchor = null;
             // A fermata holds the playhead on a beat that already sounded on the old map.
             const beatFrom = this.timeOfTick(positionNow) < now ? Math.floor(positionNow) + 1 : positionNow;
             const beforeEntry = this.isBeforeEntry(now);
             this.withdrawUpcomingNotes(now, positionNow);
             const held = this.holdFraction(positionNow, now);
-            const attacks = this.startedAttacks(now);
+            const attacks = this.startedAttacks(this.loopPass, this.anchorInForce(now).tick);
             const last = attacks.at(-1);
             // The last tick is not always the last one heard: an earlier tick's voices may have started late.
             const heardBy = latestOf(attacks);
@@ -462,12 +471,13 @@ export class PlaybackEngine {
             const retimed = this.anchorAt(positionNow, now, held);
             // An attack already under way cannot move, so the new tempo waits for it to be heard.
             this.anchor =
-                last && (beforeEntry || !this.standsAlone(last.tick, heardBy, retimed, now))
+                (pending && this.bridgeToReturn(pending, attacks)) ??
+                (last && (beforeEntry || !this.standsAlone(last.tick, heardBy, retimed, now))
                     ? {
                           ...this.anchorAt(last.tick, heardBy, last.tick === positionNow ? held : 0),
                           bridge: { from: this.anchor, attacks },
                       }
-                    : retimed;
+                    : retimed);
             for (const entry of this.active) {
                 if (entry.beatAt <= now) {
                     this.retimeRelease(entry, now);
@@ -702,11 +712,14 @@ export class PlaybackEngine {
 
     private advanceAnchor(now: number): void {
         const reached = now + END_ROUNDING_S;
-        if (this.pendingAnchor && reached >= this.pendingAnchor.ctxTime) {
-            this.anchor = this.pendingAnchor;
-            this.pendingAnchor = null;
-            this.audibleFromTick = this.anchor.tick;
-            this.loopPass += 1;
+        if (this.pendingAnchor) {
+            const { tick } = entryOf(this.pendingAnchor);
+            if (reached >= this.timeOfTick(tick, this.pendingAnchor)) {
+                this.anchor = this.pendingAnchor;
+                this.pendingAnchor = null;
+                this.audibleFromTick = tick;
+                this.loopPass += 1;
+            }
         }
         if (this.anchor.bridge && now >= this.anchor.ctxTime) {
             this.anchor = { ...this.anchor, bridge: undefined };
@@ -771,12 +784,11 @@ export class PlaybackEngine {
         return Math.max(baseSeconds, Math.min(secondsAtTick(map, this.tickLimit(now)), baseSeconds + (now - ctxTime)));
     }
 
-    private startedAttacks(now: number): StartedAttack[] {
+    private startedAttacks(pass: number, entryTick: number): StartedAttack[] {
         // A note held into a seek or resume strikes at the entry, not at its own tick.
-        const entryTick = this.anchorInForce(now).tick;
         const heard = new Map<number, number>();
         for (const { noteIndex, loopPass, beatAt, heardAt } of this.soundingEarly.values()) {
-            if (loopPass === this.loopPass) {
+            if (loopPass === pass) {
                 const tick = Math.max(this.score.notes[noteIndex]?.t ?? 0, entryTick);
                 heard.set(tick, Math.max(heard.get(tick) ?? 0, beatAt, heardAt));
             }
@@ -847,6 +859,34 @@ export class PlaybackEngine {
         return Math.min(tick, this.loop?.startTick ?? 0);
     }
 
+    private bridgeToReturn(pending: Anchor, attacks: StartedAttack[]): Anchor | null {
+        const startTick = entryOf(pending).tick;
+        const returning = this.startedAttacks(this.loopPass + 1, startTick);
+        const last = returning.at(-1);
+        if (!this.loop || !last) {
+            return null;
+        }
+        const { endTick } = this.loop;
+        const returnAt = returning.find(({ tick }) => tick === startTick)?.at ?? this.timeOfTick(startTick, pending);
+        const startedReturn =
+            last.tick > startTick
+                ? {
+                      ...this.returnAnchorAt(last.tick, latestOf(returning)),
+                      bridge: { from: pending, attacks: returning },
+                  }
+                : undefined;
+        return {
+            ...this.anchorAt(endTick, returnAt),
+            bridge: { from: this.anchor, attacks: [...attacks, { tick: endTick, at: returnAt }], startedReturn },
+        };
+    }
+
+    private nextReturn({ startTick, endTick }: LoopRegion): Anchor {
+        const started = this.anchor.bridge?.startedReturn;
+        const isSameLoop = started && this.anchor.tick === endTick && entryOf(started).tick === startTick;
+        return isSameLoop ? started : this.returnAnchorAt(startTick, this.timeOfTick(endTick));
+    }
+
     private resetCursors(anchor: Anchor): void {
         const tick = this.firstUnplayedTick(anchor);
         this.nextNoteIndex = firstNoteIndexAtOrAfter(this.score.notes, tick);
@@ -859,7 +899,7 @@ export class PlaybackEngine {
         );
         if (this.pendingAnchor && this.loop) {
             this.scheduleBeatsUpTo(this.loop.endTick, this.pendingAnchor.ctxTime, now, this.anchor);
-            this.nextBeat = this.firstBeatAtOrAfter(this.pendingAnchor.tick);
+            this.nextBeat = this.firstBeatAtOrAfter(this.loop.startTick);
         }
         // A beat due before the next timer tick would be skipped as past.
         this.schedulerTick(now);
@@ -889,8 +929,8 @@ export class PlaybackEngine {
 
             if (this.loop && this.timeOfTick(this.loop.endTick) < horizon && !this.pendingAnchor) {
                 // Seamless wrap: future content re-anchors at the loop start.
-                this.pendingAnchor = this.returnAnchorAt(this.loop.startTick, this.timeOfTick(this.loop.endTick));
-                this.resetCursors(this.pendingAnchor);
+                this.pendingAnchor = this.nextReturn(this.loop);
+                this.resetCursors(entryOf(this.pendingAnchor));
                 // Do not scheduleSustainingNotesAt here — notes that began before the
                 // loop start would ghost-retrigger on every wrap.
                 continue;
@@ -925,7 +965,7 @@ export class PlaybackEngine {
                 continue;
             }
             if (entry.soundAt <= now) {
-                this.soundingEarly.set(entry.noteIndex, entry);
+                this.soundingEarly.set(earlyKey(entry.loopPass, entry.noteIndex), entry);
             } else {
                 this.releaseNote(entry);
                 entry.source.stop(now);
@@ -960,7 +1000,8 @@ export class PlaybackEngine {
                 break;
             }
             const isOptionalPrefetch = startAt >= horizon;
-            if (isOptionalPrefetch && !this.soundingEarly.has(this.nextNoteIndex) && this.isVoicePoolFull(now)) {
+            const alreadySounding = this.soundingEarly.has(earlyKey(this.schedulingPass, this.nextNoteIndex));
+            if (isOptionalPrefetch && !alreadySounding && this.isVoicePoolFull(now)) {
                 break;
             }
             const noteIndex = this.nextNoteIndex;
@@ -1036,13 +1077,14 @@ export class PlaybackEngine {
         if (!ctx || !buffers || !bus) {
             return;
         }
-        const early = this.soundingEarly.get(noteIndex);
+        const key = earlyKey(this.schedulingPass, noteIndex);
+        const early = this.soundingEarly.get(key);
         if (early) {
             early.beatAt = beatAt;
             if (early.endTick === endTick) {
                 this.retimeRelease(early, ctx.currentTime);
             }
-            this.soundingEarly.delete(noteIndex);
+            this.soundingEarly.delete(key);
             return;
         }
         const noteEnd = this.timeOfTick(endTick);

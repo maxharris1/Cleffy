@@ -2392,7 +2392,7 @@ describe('tempo edit while a chord attack is under way', () => {
     const CHORD = [60, 63, 66, 69];
     const chordAt = (t: number) => CHORD.map((p) => ({ p, t, d: 240, h: 0 as const }));
     const HELD = { p: 48, t: 0, d: 960, h: 1 as const };
-    const LAG: Record<number, number> = { 51: 0.01, 57: 0.018, 63: 0.025, 69: 0.025, 78: 0.02 };
+    const LAG: Record<number, number> = { 45: 0.021, 51: 0.01, 57: 0.018, 63: 0.025, 69: 0.025, 78: 0.02 };
 
     const playTo = async (
         time: number,
@@ -2830,6 +2830,277 @@ describe('tempo edit while a chord attack is under way', () => {
 
             expect(heard(ctx)).toEqual([...at(0.485, [72, 78]), ...at(0.49)]);
             expect(clicks(ctx)).toEqual(near(0.08, 0.485));
+        });
+    });
+
+    describe('tempo edit during a prequeued loop return', () => {
+        const LOOP = { startTick: 0, endTick: 1920 };
+        const pair = (t: number, lh = 45, rh = 60) => [
+            { p: lh, t, d: 360, h: 1 as const },
+            { p: rh, t, d: 360, h: 0 as const },
+        ];
+        const secondsPerTick = (bpm: number) => 60 / (bpm * 480);
+
+        const playToReturn = async (edit: number, options: Partial<Parameters<typeof playTo>[1]> = {}) => {
+            const made = await playTo(2.05, { bpm: 120, loop: LOOP, notes: pair(0), ...options });
+            made.ctx.currentTime = edit;
+            return made;
+        };
+        const runTo = (ctx: MockContext, time: number) => advance(ctx, time - ctx.currentTime);
+        const heardAfter = (ctx: MockContext, time: number) => heard(ctx).filter(([, attack]) => attack > time);
+        const clicksAfter = (ctx: MockContext, time: number) => clicks(ctx).filter((click) => (click ?? 0) > time);
+        const accents = (ctx: MockContext) =>
+            started(ctx.oscillators, ctx.currentTime)
+                .filter((o) => o.frequency.value === 1800)
+                .map((o) => o.startedAt);
+        const cursorAt = (ctx: MockContext, engine: PlaybackEngine, times: number[]) =>
+            times.map((time) => {
+                ctx.currentTime = time;
+                return engine.getPositionTicks();
+            });
+        const ticksNear = (...ticks: number[]) => ticks.map((tick) => expect.closeTo(tick, 4));
+
+        it.each([{ to: 60 }, { to: 210 }])('lands the return together, then plays on at $to BPM', async ({ to }) => {
+            const { ctx, engine } = await playToReturn(2.065);
+            expect(heardAfter(ctx, 2)).toEqual(at(2.08, [45]));
+            engine.setBpm(to);
+            const perTick = secondsPerTick(to);
+            expect(cursorAt(ctx, engine, [2.065, 2.07, 2.079, 2.08, 2.09])).toEqual(
+                ticksNear(1905.6, 1910.4, 1919.04, 0, 0.01 / perTick),
+            );
+
+            const nextReturn = 2.08 + 1920 * perTick;
+            await runTo(ctx, nextReturn - 0.001);
+            expect(cursorAt(ctx, engine, [nextReturn - 0.001, nextReturn])).toEqual(
+                ticksNear(1920 - 0.001 / perTick, 0),
+            );
+            await runTo(ctx, nextReturn + 480 * perTick + 0.01);
+
+            expect(heardAfter(ctx, 2)).toEqual([...at(2.08, [45, 60]), ...at(nextReturn, [45, 60])]);
+            expect(clicksAfter(ctx, 2)).toEqual(near(...[0, 1, 2, 3, 4, 5].map((beat) => 2.08 + beat * 480 * perTick)));
+            expect(accents(ctx)).toEqual(near(0.08, 2.08, nextReturn));
+            const returning = started(ctx.sources, 2.09).slice(-2);
+            expect(returning.map(pitchOf)).toEqual([45, 60]);
+            for (const source of returning) {
+                const release = 2.08 + 360 * perTick - (LAG[pitchOf(source)] ?? 0);
+                expect(source.output?.gain.targets.at(-1)?.time).toBeCloseTo(release, 4);
+            }
+        });
+
+        describe.each([
+            { lead: 'left', lh: 63, rh: 51 },
+            { lead: 'right', lh: 51, rh: 63 },
+        ])('returning to tick 480 with the $lead hand starting first', ({ lh, rh }) => {
+            it.each<{ when: string; edits: Array<[time: number, bpm: number]>; beat: number; next: number }>([
+                { when: 'before either starts', edits: [[1.5, 60]], beat: 1.66, next: 4.66 },
+                { when: 'before either starts', edits: [[1.5, 150]], beat: 1.564, next: 2.764 },
+                { when: 'between the starts', edits: [[1.56, 60]], beat: 1.58, next: 4.58 },
+                { when: 'between the starts', edits: [[1.56, 240]], beat: 1.58, next: 2.33 },
+                { when: 'after both started', edits: [[1.575, 60]], beat: 1.58, next: 4.58 },
+                { when: 'after both started', edits: [[1.575, 240]], beat: 1.58, next: 2.33 },
+                { when: 'after the downbeat', edits: [[1.6, 60]], beat: 1.58, next: 4.56 },
+                { when: 'after the downbeat', edits: [[1.6, 240]], beat: 1.58, next: 2.34 },
+                {
+                    when: 'repeatedly before the downbeat',
+                    edits: [
+                        [1.56, 40],
+                        [1.566, 210],
+                        [1.575, 240],
+                    ],
+                    beat: 1.58,
+                    next: 2.33,
+                },
+            ])('strikes each hand once for edits $when: $edits', async ({ edits, beat, next }) => {
+                const loop = { startTick: 480, endTick: 1920 };
+                const { ctx, engine } = await playTo(1.475, { bpm: 120, loop, notes: pair(480, lh, rh) });
+                for (const [time, bpm] of edits) {
+                    await runTo(ctx, time);
+                    const before = engine.getPositionTicks();
+                    engine.setBpm(bpm);
+                    expect(engine.getPositionTicks()).toBeCloseTo(before, 4);
+                }
+                if (ctx.currentTime < beat) {
+                    await runTo(ctx, beat);
+                    expect(engine.getPositionTicks()).toBeCloseTo(480, 4);
+                }
+                await runTo(ctx, next + 0.01);
+
+                expect(heard(ctx)).toEqual([0.08, beat, next].flatMap((time) => at(time, [51, 63])));
+                expect(clicks(ctx).filter((time) => Math.abs((time ?? 0) - beat) < 0.01)).toEqual(near(beat));
+                for (const source of started(ctx.sources, Infinity)) {
+                    expect(source.output?.output).toBe(ctx.gains[pitchOf(source) === lh ? BUS_LH : BUS_RH]);
+                }
+            });
+        });
+
+        describe('when a note just after the loop start has already started', () => {
+            const notes = [...pair(0, 54, 60), ...pair(12, 63, 72), { p: 75, t: 24, d: 240, h: 0 as const }];
+            const playToEarlyNote = async () => {
+                const made = await playTo(1.05, { bpm: 240, loop: LOOP, notes });
+                made.ctx.currentTime = 1.07;
+                expect(heardAfter(made.ctx, 1)).toEqual(at(1.08625, [63]));
+                return made;
+            };
+            const expectTwoReturns = async (ctx: MockContext, bpm: number) => {
+                const perTick = secondsPerTick(bpm);
+                const next = 1.08625 + 1908 * perTick;
+                await runTo(ctx, next + 24 * perTick + 0.001);
+                expect(heardAfter(ctx, 1)).toEqual([
+                    ...at(1.08, [54, 60]),
+                    ...at(1.08625, [63, 72]),
+                    ...at(1.08625 + 12 * perTick, [75]),
+                    ...at(next, [54, 60]),
+                    ...at(next + 12 * perTick, [63, 72]),
+                    ...at(next + 24 * perTick, [75]),
+                ]);
+                expect(clicksAfter(ctx, 1)).toEqual(
+                    near(1.08, ...[468, 948, 1428, 1908].map((ticks) => 1.08625 + ticks * perTick)),
+                );
+            };
+
+            it.each([{ to: 60 }, { to: 300 }])('keeps the opening in order at $to BPM', async ({ to }) => {
+                const { ctx, engine } = await playToEarlyNote();
+                engine.setBpm(to);
+                expect(cursorAt(ctx, engine, [1.075, 1.08, 1.085])).toEqual(ticksNear(1910.4, 0, 9.6));
+                await expectTwoReturns(ctx, to);
+            });
+
+            it.each([
+                { name: 'a second tempo change', edit: (engine: PlaybackEngine) => engine.setBpm(60) },
+                { name: 'setting the same loop', edit: (engine: PlaybackEngine) => engine.setLoop({ ...LOOP }) },
+                {
+                    name: 'a metronome toggle',
+                    edit: (engine: PlaybackEngine) => {
+                        engine.setMetronome(false);
+                        engine.setMetronome(true);
+                    },
+                },
+            ])('keeps the opening in order through $name', async ({ edit }) => {
+                const { ctx, engine } = await playToEarlyNote();
+                engine.setBpm(60);
+                ctx.currentTime = 1.075;
+                edit(engine);
+                expect(cursorAt(ctx, engine, [1.08])).toEqual(ticksNear(0));
+                await expectTwoReturns(ctx, 60);
+            });
+
+            it('returns to a moved loop start at the requested tempo', async () => {
+                const { ctx, engine } = await playToEarlyNote();
+                engine.setBpm(60);
+                engine.setLoop({ startTick: 480, endTick: 1920 });
+                expect(cursorAt(ctx, engine, [1.08, 1.085])).toEqual(ticksNear(480, 482.4));
+                await runTo(ctx, 4.09);
+                expect(clicksAfter(ctx, 1)).toEqual(near(1.08, 2.08, 3.08, 4.08));
+            });
+        });
+
+        it.each([
+            { name: 'a returning voice', notes: pair(0, 60, 63), beat: 2.09 },
+            {
+                name: 'a returning voice and a later-sounding last note',
+                notes: [...pair(0, 57, 60), { p: 63, t: 1915, d: 5, h: 0 as const }],
+                beat: 2.083,
+            },
+        ])('waits for $name that started late', async ({ notes, beat }) => {
+            const { ctx, engine } = await playTo(1.95, { bpm: 120, loop: LOOP, notes });
+            ctx.currentTime = 2.065;
+            await vi.advanceTimersByTimeAsync(25);
+            ctx.currentTime = 2.067;
+            engine.setBpm(60);
+            expect(cursorAt(ctx, engine, [beat])).toEqual(ticksNear(0));
+            await runTo(ctx, beat + 4.001);
+
+            const returning = notes.filter(({ t }) => t === 0).map(({ p }) => p);
+            const struck = heardAfter(ctx, 2).filter(([pitch]) => returning.includes(pitch));
+            expect(struck).toEqual([...at(beat, returning), ...at(beat + 4, returning)]);
+            expect(heardAfter(ctx, 2).filter(([, time]) => time < 3)).toHaveLength(notes.length);
+            expect(clicksAfter(ctx, 2)).toEqual(near(...[0, 1, 2, 3, 4].map((beats) => beat + beats)));
+        });
+
+        it('releases a held note at the return and leaves out the note on the loop end', async () => {
+            const notes = [
+                ...pair(0),
+                { p: 48, t: 960, d: 1920, h: 1 as const },
+                { p: 72, t: 1915, d: 240, h: 0 as const },
+                { p: 75, t: 1920, d: 240, h: 0 as const },
+            ];
+            const { ctx, engine } = await playToReturn(2.065, { notes });
+            engine.setBpm(60);
+            await runTo(ctx, 2.5);
+
+            expect(heardAfter(ctx, 2)).toEqual([...at(2.07479, [72]), ...at(2.08, [45, 60])]);
+            const held = ctx.sources.find((s) => pitchOf(s) === 48);
+            expect(held?.output?.gain.targets.at(-1)?.time).toBeCloseTo(2.08, 4);
+            expect(held?.stoppedAt).toBeCloseTo(2.43, 4);
+        });
+
+        it('keeps both hands together with the click off', async () => {
+            const { ctx, engine } = await playToReturn(2.065, { click: false });
+            engine.setBpm(60);
+            expect(cursorAt(ctx, engine, [2.08])).toEqual(ticksNear(0));
+            await runTo(ctx, 6.09);
+
+            expect(heardAfter(ctx, 2)).toEqual([...at(2.08, [45, 60]), ...at(6.08, [45, 60])]);
+            expect(ctx.oscillators).toHaveLength(0);
+        });
+
+        it('pauses before the return and strikes it once on resume', async () => {
+            const { ctx, engine } = await playToReturn(2.065);
+            engine.setBpm(60);
+            ctx.currentTime = 2.07;
+            engine.pause();
+            expect(engine.getPositionTicks()).toBeCloseTo(1910.4, 4);
+            await runTo(ctx, 2.5);
+            expect(heardAfter(ctx, 2)).toEqual(at(2.08, [45]));
+            expect(clicksAfter(ctx, 2)).toEqual([]);
+
+            await engine.play();
+            await runTo(ctx, 2.7);
+            expect(heardAfter(ctx, 2.2)).toEqual(at(2.6, [45, 60]));
+            expect(clicksAfter(ctx, 2)).toEqual(near(2.6));
+        });
+
+        it('drops the return on a seek', async () => {
+            const { ctx, engine } = await playToReturn(2.065);
+            engine.setBpm(60);
+            ctx.currentTime = 2.07;
+            engine.seek(480);
+            await runTo(ctx, 5.13);
+
+            expect(heardAfter(ctx, 2)).toEqual([...at(2.08, [45]), ...at(5.12, [45, 60])]);
+            expect(clicksAfter(ctx, 2)).toEqual(near(2.12, 3.12, 4.12, 5.12));
+        });
+
+        it.each([
+            { name: 'after the entry', entry: 1440, edit: 4.065, status: 'playing', beat: 4.08 },
+            { name: 'before the entry', entry: 1910, edit: 3.575, status: 'counting', beat: 3.59042 },
+        ])('lands the first return of a count-in together when edited $name', async ({ entry, edit, status, beat }) => {
+            const { ctx, engine } = await playTo(0, { bpm: 120, loop: LOOP, notes: pair(0) });
+            engine.pause();
+            engine.seek(entry);
+            await engine.play({ countIn: true });
+            await runTo(ctx, edit);
+            expect(engine.getStatus()).toBe(status);
+            engine.setBpm(60);
+            await runTo(ctx, beat + 4.01);
+
+            expect(heardAfter(ctx, 1)).toEqual([...at(beat, [45, 60]), ...at(beat + 4, [45, 60])]);
+            expect(clicksAfter(ctx, edit)).toEqual(near(...[0, 1, 2, 3, 4].map((beats) => beat + beats)));
+            expect(engine.getStatus()).toBe('playing');
+        });
+
+        it('plays on past the loop end when the loop is cleared before the return', async () => {
+            const notes = [...pair(0), { p: 72, t: 1920, d: 240, h: 0 as const }];
+            const { ctx, engine } = await playToReturn(2.065, { notes });
+            engine.setBpm(60);
+            ctx.currentTime = 2.07;
+            engine.setLoop(null);
+            expect(cursorAt(ctx, engine, [2.075, 2.08, 2.09])).toEqual(ticksNear(1915.2, 1920, 1924.8));
+            await runTo(ctx, 3.09);
+
+            expect(heardAfter(ctx, 2)).toEqual(at(2.08, [45, 72]));
+            expect(started(ctx.sources, 2.07).at(-1)?.stoppedAt).toBeCloseTo(2.15, 4);
+            expect(clicksAfter(ctx, 2)).toEqual(near(2.08, 3.08));
         });
     });
 
