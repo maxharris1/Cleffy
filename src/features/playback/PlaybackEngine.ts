@@ -1,4 +1,4 @@
-import { loadPianoBuffers, nearestAnchor, playbackRateFor } from '@/features/playback/pianoSampler';
+import { loadPianoBuffers, MAX_ATTACK_LAG_S, nearestAnchor, playbackRateFor } from '@/features/playback/pianoSampler';
 import type { PianoBuffers } from '@/features/playback/pianoSampler';
 import {
     beatsForMeasure,
@@ -477,14 +477,16 @@ export class PlaybackEngine {
             this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
             const retimed = this.anchorAt(positionNow, now, held);
             // An attack already under way cannot move, so the new tempo waits for it to be heard.
-            this.anchor =
-                (pending && this.bridgeToReturn(pending, attacks)) ??
-                (last && (beforeEntry || !this.standsAlone(last.tick, heardBy, retimed, now))
+            const entered =
+                last && (beforeEntry || !this.standsAlone(last.tick, heardBy, retimed, now))
                     ? {
                           ...this.anchorAt(last.tick, heardBy, last.tick === positionNow ? held : 0),
                           bridge: { from: this.anchor, attacks },
                       }
-                    : retimed);
+                    : retimed;
+            this.anchor =
+                (pending && this.bridgeToReturn(pending, attacks)) ??
+                (pending || beforeEntry ? entered : this.holdOnsetsTooSoonForSampleRise(entered, attacks, now));
             for (const entry of this.active) {
                 if (entry.beatAt <= now) {
                     this.retimeRelease(entry, now);
@@ -842,6 +844,30 @@ export class PlaybackEngine {
             !(this.loop && this.loop.endTick <= heardTick) &&
             this.timeOfTick(tick, retimed) < now + this.noteLookahead
         );
+    }
+
+    private holdOnsetsTooSoonForSampleRise(retimed: Anchor, started: StartedAttack[], now: number): Anchor {
+        const { notes, totalTicks } = this.score;
+        const regionEnd = this.loop?.endTick ?? totalTicks;
+        let anchor = retimed;
+        let attacks = started;
+        for (let i = this.nextNoteIndex; i < notes.length; i++) {
+            const note = notes[i];
+            if (!note || note.t >= regionEnd || this.timeOfTick(note.t, anchor) >= now + MAX_ATTACK_LAG_S) {
+                break;
+            }
+            const last = attacks.at(-1);
+            if (last && note.t <= last.tick) {
+                continue;
+            }
+            const startBy = now + (this.buffers?.get(nearestAnchor(note.p))?.attackLagSec ?? 0);
+            const at = this.timeOfTick(note.t, this.anchor);
+            if (this.timeOfTick(note.t, anchor) < startBy && at >= startBy) {
+                attacks = [...attacks, { tick: note.t, at }];
+                anchor = { ...this.anchorAt(note.t, at), bridge: { from: this.anchor, attacks } };
+            }
+        }
+        return anchor;
     }
 
     private get noteLookahead(): number {
