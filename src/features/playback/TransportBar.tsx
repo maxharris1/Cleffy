@@ -142,6 +142,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         code: 'measure_geometry_mismatch',
         text: 'Bars stopped lining up with the page partway through; the playhead hides there.',
     },
+    {
+        code: 'dropped_pitch',
+        text: 'Playback skips notes with unreadable pitches. Check the notes against the score.',
+    },
 ];
 
 const REVIEW_BEFORE_PLAY = new Set([
@@ -151,6 +155,7 @@ const REVIEW_BEFORE_PLAY = new Set([
     'missing_duration',
     'uncertain_timed_note',
     'measure_geometry_mismatch',
+    'dropped_pitch',
 ]);
 const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REVIEW_REASON = 'Several bars run long in a row. Check the beat before playing.';

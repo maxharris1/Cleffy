@@ -238,6 +238,7 @@ const STATES = new Map([
     ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
     ['missing_duration', readyWith({ warnings: ['missing_duration'] })],
     ['uncertain_timed_note', readyWith({ warnings: ['uncertain_timed_note'] })],
+    ['dropped_pitch', readyWith({ warnings: ['dropped_pitch'] })],
     ['tie_stop', readyWith({ warnings: ['check_tie_stop'] })],
     ['long_bar', readyWith(LONG_BAR_SCORE)],
     ['cumulative_bars', readyWith(CUMULATIVE_BARS_SCORE)],
