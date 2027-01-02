@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -243,6 +243,96 @@ describe('StudioBar playback and practice bindings', () => {
 
         await userEvent.click(screen.getByRole('button', { name: 'Play' }));
         expect(engine.play).toHaveBeenCalledWith({ countIn: false });
+    });
+
+    describe('typed tempo drafts', () => {
+        const originalSetBpm = useViewerStore.getState().setBpm;
+        const setBpm = vi.fn(originalSetBpm);
+        const closeStudio = vi.fn();
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && !event.defaultPrevented) {
+                closeStudio();
+            }
+        };
+
+        const pressEscape = (target: HTMLElement) => {
+            const event = createEvent.keyDown(target, { key: 'Escape' });
+            fireEvent(target, event);
+            return event;
+        };
+
+        const focusTempoAt96 = async () => {
+            setStore(() => useViewerStore.getState().initBpm(96, null));
+            renderStudioBar();
+            await userEvent.click(tempoField());
+            expect(tempoField()).toHaveFocus();
+        };
+
+        const typeDraft = async (text: string) => {
+            await userEvent.clear(tempoField());
+            await userEvent.type(tempoField(), text);
+            expect(tempoField()).toHaveValue(text);
+            expect(setBpm).not.toHaveBeenCalled();
+        };
+
+        beforeEach(() => {
+            setBpm.mockClear();
+            closeStudio.mockClear();
+            setStore(() => useViewerStore.setState({ setBpm }));
+            window.addEventListener('keydown', closeOnEscape);
+        });
+        afterEach(() => {
+            window.removeEventListener('keydown', closeOnEscape);
+            setStore(() => useViewerStore.setState({ setBpm: originalSetBpm }));
+        });
+
+        it('cancels the draft on Escape without closing Studio, then lets the next Escape close it', async () => {
+            await focusTempoAt96();
+            await typeDraft('8');
+
+            expect(pressEscape(tempoField()).defaultPrevented).toBe(true);
+            expect(closeStudio).not.toHaveBeenCalled();
+            expect(tempoField()).toHaveValue('96');
+            expect(tempoField()).not.toHaveFocus();
+            expect(setBpm).not.toHaveBeenCalled();
+            expect(useViewerStore.getState().bpm).toBe(96);
+
+            expect(pressEscape(document.body).defaultPrevented).toBe(false);
+            expect(closeStudio).toHaveBeenCalledOnce();
+        });
+
+        it('leaves Escape to Studio when the tempo is focused without a draft', async () => {
+            await focusTempoAt96();
+            expect(pressEscape(tempoField()).defaultPrevented).toBe(false);
+            expect(closeStudio).toHaveBeenCalledOnce();
+        });
+
+        it.each([
+            ['Enter', () => userEvent.keyboard('{Enter}')],
+            ['blur', () => userEvent.tab()],
+        ])('commits a draft typed after a cancelled one on %s', async (_name, commit) => {
+            await focusTempoAt96();
+            await typeDraft('8');
+            pressEscape(tempoField());
+
+            await userEvent.click(tempoField());
+            await typeDraft('112');
+            await commit();
+            expect(setBpm).toHaveBeenCalledExactlyOnceWith(112);
+            expect(tempoField()).toHaveValue('112');
+        });
+
+        it.each([
+            ['ArrowUp', 97],
+            ['ArrowDown', 95],
+        ])('steps from the current tempo and clears the draft on %s', async (key, stepped) => {
+            await focusTempoAt96();
+            await typeDraft('8');
+            await userEvent.keyboard(`{${key}}`);
+            expect(setBpm).toHaveBeenCalledExactlyOnceWith(stepped);
+            expect(tempoField()).toHaveValue(String(stepped));
+            expect(pressEscape(tempoField()).defaultPrevented).toBe(false);
+        });
     });
 
     it('persists changes made in StudioBar when returning to TransportBar', async () => {
