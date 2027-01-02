@@ -51,6 +51,7 @@ interface Raster {
 }
 
 interface Travel {
+    readonly score: ScoreData;
     readonly system: System;
     readonly viewHeight: number;
     readonly viewTop: number;
@@ -86,15 +87,16 @@ const fitStrip = (box: PageSize, page: PageSize, system: System, systems: readon
 
 const travelTo = (
     from: Travel | null,
+    score: ScoreData,
     system: System,
     { viewTop, viewHeight }: ReturnType<typeof fitStrip>,
     canGlide: boolean,
 ): Travel => {
-    const arrived = { system, viewHeight, viewTop, minViewTop: viewTop, maxViewTop: viewTop };
+    const arrived = { score, system, viewHeight, viewTop, minViewTop: viewTop, maxViewTop: viewTop };
     if (!from || from.system.page !== system.page) {
         return { ...arrived, snapped: false };
     }
-    if (from.viewHeight !== viewHeight) {
+    if (from.score !== score || from.viewHeight !== viewHeight) {
         return { ...arrived, snapped: true };
     }
     if (from.system === system && from.viewTop === viewTop) {
@@ -344,7 +346,7 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
 
     const canGlide = drawn && !(reducedMotion ?? prefersReducedMotion());
     const [lastTravel, setTravel] = useState<Travel | null>(null);
-    const travel = strip && travelTo(lastTravel, system, strip, canGlide);
+    const travel = strip && travelTo(lastTravel, score, system, strip, canGlide);
     if (travel !== lastTravel) {
         setTravel(travel);
     }

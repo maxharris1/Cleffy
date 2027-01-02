@@ -227,18 +227,22 @@ export const Studio = ({
     const waitingForPause = pianoMode === 'queued' && busy;
     const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
     const Guide = guide ?? openPiano ?? PitchHandReadout;
-    const [sample, setSample] = useState(() => engineFrame(score, getEngine()));
+    const [sample, setSample] = useState(() => ({ score, frame: engineFrame(score, getEngine()) }));
+    const replaced = sample.score !== score;
+    if (replaced) {
+        setSample({ score, frame: engineFrame(score, null) });
+    }
     const [sampledBusy, setSampledBusy] = useState(busy);
     if (busy !== sampledBusy) {
         setSampledBusy(busy);
-        if (!busy) {
-            setSample(engineFrame(score, getEngine()));
+        if (!busy && !replaced) {
+            setSample({ score, frame: engineFrame(score, getEngine()) });
         }
     }
-    const { snapshot } = sample;
+    const { snapshot } = sample.frame;
     const pageStatic = snapshot.performedIndex >= 0 && snapshot.pageAnchor === null;
     const guideProps: StudioGuideProps = {
-        ...sample,
+        ...sample.frame,
         pitchRange: studioPitchRange(score),
         muteRH,
         muteLH,
@@ -271,13 +275,21 @@ export const Studio = ({
         return () => restoreFocus();
     }, []);
 
+    const measuredScore = useRef(score);
+    useLayoutEffect(() => {
+        if (measuredScore.current !== score) {
+            measuredScore.current = score;
+            useViewerStore.getState().setCurrentMeasureIndex(null);
+        }
+    }, [score]);
+
     useEffect(() => {
         let frame: number | null = null;
         let disposed = false;
         const draw = () => {
             frame = null;
             const next = engineFrame(score, getEngine());
-            setSample(next);
+            setSample({ score, frame: next });
             const { currentMeasureIndex, playbackStatus, setCurrentMeasureIndex } = useViewerStore.getState();
             const { performedIndex } = next.snapshot;
             const measureIndex = performedIndex >= 0 ? performedIndex : null;

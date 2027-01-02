@@ -1526,7 +1526,7 @@ describe('Studio', () => {
                 expectHands();
                 expect(useViewerStore.getState().playbackStatus).toBe('playing');
                 expect(seekRail()).toBe(rail);
-                expect(seekRail()).toHaveValue('2400');
+                expect(seekRail()).toHaveValue(replaced === 'score' ? '0' : '2400');
                 expect(screen.getByRole('button', { name: 'Mute left hand' })).toHaveAttribute('aria-pressed', 'true');
                 await setStatus('paused');
                 expectHands();
@@ -1763,5 +1763,155 @@ describe('Studio', () => {
                 expect(request).not.toHaveBeenCalled();
             },
         );
+    });
+
+    describe('when a newer score replaces the open one', () => {
+        const replacement: ScoreData = {
+            ...tinyScore,
+            notes: [
+                { t: 0, d: 480, p: 62, h: HAND_RH },
+                { t: 0, d: 480, p: 38, h: HAND_LH },
+                { t: 480, d: 1920, p: 65, h: HAND_RH },
+                { t: 480, d: 1920, p: 41, h: HAND_LH },
+                { t: 2400, d: 1920, p: 69, h: HAND_RH },
+            ],
+            measures: tinyScore.measures.map((measure, i) => (i === 0 ? { ...measure, x0: 0.12 } : measure)),
+            systems: tinyScore.systems.map((system, i) => (i === 0 ? { ...system, y0: 0.06, y1: 0.2 } : system)),
+        };
+        const lookahead = tinyScore.ticksPerQuarter * 4;
+        const opening = studioSnapshotAt(replacement, 0, lookahead, null, 0);
+
+        const nextFrame = () => act(async () => vi.advanceTimersToNextFrame());
+
+        const expectStripAt = (snapshot: StudioGuideProps['snapshot']) => {
+            const { pageIndex, systemIndex, x } = snapshot.pageAnchor!;
+            expect(shownStripPage()).toBe(String(pageIndex));
+            const playhead = document.querySelector<HTMLElement>('[data-strip-playhead]')!;
+            expect(parseFloat(playhead.style.left)).toBeCloseTo(x * 100);
+            expect(parseFloat(playhead.style.top)).toBeCloseTo(replacement.systems[systemIndex]!.y0 * 100);
+            const highlight = document.querySelector<HTMLElement>('[data-strip-highlight]')!;
+            const { x0 } = replacement.measures[snapshot.performedIndex]!;
+            expect(parseFloat(highlight.style.left)).toBeCloseTo(x0 * 100);
+        };
+
+        const openAt5760 = async (status: PlaybackStatus, props: Partial<StudioProps> = {}) => {
+            const old = engineAt(5760);
+            let engine = old.engine;
+            const getEngine = () => engine;
+            useViewerStore.getState().setPlaybackStatus(status);
+            const view = render(inHost({ getEngine, ...props }));
+            await nextFrame();
+            expect(seekRail()).toHaveValue('5760');
+            expect(screen.getByText('m. 3 / 8')).toBeVisible();
+            old.getPositionTicks.mockClear();
+            return {
+                old,
+                replace: () => view.rerender(inHost({ getEngine, ...props, score: replacement })),
+                setEngine: (next: PlaybackEngine) => {
+                    engine = next;
+                },
+            };
+        };
+
+        beforeEach(() => {
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        });
+
+        it.each([
+            { name: 'at rest', from: 'paused', to: 'paused' },
+            { name: 'during playback', from: 'playing', to: 'playing' },
+            { name: 'in the same render as a pause', from: 'playing', to: 'paused' },
+        ] as const)(
+            'opens on its first bar at once, without reading the outgoing engine, $name',
+            async ({ from, to }) => {
+                const guide = vi.fn((_props: StudioGuideProps) => null);
+                const { old, replace } = await openAt5760(from, { guide });
+                expect(guide.mock.lastCall?.[0].snapshot.active.map(({ pitch }) => pitch).sort()).toEqual([48, 81]);
+                guide.mockClear();
+
+                act(() => {
+                    useViewerStore.getState().setPlaybackStatus(to);
+                    replace();
+                });
+
+                expect(guide).toHaveBeenCalled();
+                for (const [props] of guide.mock.calls) {
+                    expect(props.snapshot).toEqual(opening);
+                    expect(props.elapsedSeconds).toBe(0);
+                    expect(props.pitchRange).toEqual({ lowest: 38, highest: 69 });
+                }
+                expect(opening.tick).toBe(0);
+                expect(opening.active.map(({ pitch }) => pitch).sort()).toEqual([38, 62]);
+                expectStripAt(opening);
+                expect(seekRail()).toHaveValue('0');
+                expect(screen.getByText('m. 0 / 8')).toBeVisible();
+                expect(old.getPositionTicks).not.toHaveBeenCalled();
+            },
+        );
+
+        it('gives an open piano back to the hands on the opening pitches', async () => {
+            const Piano = vi.fn((_props: StudioGuideProps) => <p>Fake piano</p>);
+            setLocalPiano(Piano);
+            const { old, replace } = await openAt5760('paused');
+            const toggle = screen.getByRole('button', { name: 'Piano' });
+            fireEvent.click(toggle);
+            expect(screen.getByText('Fake piano')).toBeVisible();
+            Piano.mockClear();
+            old.getPositionTicks.mockClear();
+
+            replace();
+
+            expect(toggle).toHaveAttribute('aria-pressed', 'false');
+            expect(Piano).not.toHaveBeenCalled();
+            expect(pitches('Right')).toEqual(['D4', 'F4']);
+            expect(pitches('Left')).toEqual(['D2', 'F2']);
+            expect(old.getPositionTicks).not.toHaveBeenCalled();
+        });
+
+        it('follows the new engine through playback and seeks on a single frame loop', async () => {
+            const guide = vi.fn((_props: StudioGuideProps) => null);
+            const { old, replace, setEngine } = await openAt5760('playing', { guide });
+            const store = useViewerStore.getState();
+            guide.mockClear();
+            replace();
+            const fresh = engineAt(0);
+            act(() => {
+                store.resetPlayback();
+                setEngine(fresh.engine);
+            });
+            await nextFrame();
+
+            const request = vi.spyOn(window, 'requestAnimationFrame');
+            const expectAt = (tick: number) => {
+                const snapshot = studioSnapshotAt(replacement, tick, lookahead, null, 0);
+                expect(guide.mock.lastCall?.[0].snapshot).toEqual(snapshot);
+                expectStripAt(snapshot);
+                expect(seekRail()).toHaveValue(String(tick));
+                expect(useViewerStore.getState().currentMeasureIndex).toBe(snapshot.performedIndex);
+            };
+            act(() => store.setPlaybackStatus('playing'));
+            expect(request).toHaveBeenCalledTimes(1);
+            for (const tick of [240, 960, 2880, 8400]) {
+                fresh.setTick(tick);
+                request.mockClear();
+                await nextFrame();
+                expectAt(tick);
+                expect(request).toHaveBeenCalledTimes(1);
+            }
+
+            act(() => store.setPlaybackStatus('paused'));
+            await nextFrame();
+            request.mockClear();
+            fresh.setTick(4800);
+            act(() => store.notePlayheadJump());
+            await nextFrame();
+            expectAt(4800);
+            expect(request).toHaveBeenCalledTimes(1);
+            await nextFrame();
+            expect(request).toHaveBeenCalledTimes(1);
+
+            expect(guide.mock.calls.map(([props]) => props.snapshot.tick)).not.toContain(5760);
+            expect(old.getPositionTicks).not.toHaveBeenCalled();
+        });
     });
 });
