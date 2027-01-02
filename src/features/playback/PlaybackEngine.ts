@@ -129,6 +129,13 @@ interface StartedAttack {
     at: number;
 }
 
+interface UnscheduledEntry {
+    readonly startAt: number;
+    startTick: number;
+    countInTicks: number;
+    holdFraction: number;
+}
+
 const latestOf = (attacks: StartedAttack[]): number => Math.max(...attacks.map(({ at }) => at));
 
 interface ActiveNote {
@@ -167,6 +174,7 @@ export class PlaybackEngine {
     private ctx: AudioContextLike | null = null;
     private buffers: PianoBuffers | null = null;
     private pendingPlay: { restore: PlaybackStatus } | null = null;
+    private unscheduledEntry: UnscheduledEntry | null = null;
     private bufferLoad: Promise<PianoBuffers> | null = null;
     private master: GainNodeLike | null = null;
     private handBuses: [GainNodeLike, GainNodeLike] | null = null;
@@ -315,25 +323,41 @@ export class PlaybackEngine {
 
         // One full bar plus the entry bar's lead-in beats, so pickups and
         // mid-bar entries land on the right count (see countInClicks).
-        const clicks = options?.countIn ? countInClicks(this.score, startTick) : [];
-        const lead = clicks[0]?.offsetTicks ?? 0;
-        // Count-in ticks run BEFORE the entry point, so the map extrapolates
-        // back past zero; counting into a slow coda then counts slowly.
-        const leadStart = secondsAtTick(this.map, startTick - lead);
-        const leadSeconds = secondsAtTick(this.map, startTick) - leadStart;
-        const anchor = this.anchorAt(startTick, startAt + leadSeconds, held);
-        this.anchor = anchor;
+        let clicks = options?.countIn ? countInClicks(this.score, startTick) : [];
+        const entry: UnscheduledEntry = {
+            startAt,
+            startTick,
+            countInTicks: clicks[0]?.offsetTicks ?? 0,
+            holdFraction: held,
+        };
+        this.anchor = this.anchorAt(startTick, startAt + this.countInSeconds(entry), held);
         this.pendingAnchor = null;
-        this.setStatus(leadSeconds > 0 ? 'counting' : 'playing');
-        const listenerRescheduled = this.anchor !== anchor;
-        if (this.isRunning && !listenerRescheduled) {
+        this.audibleFromTick = this.audibleFrom(startTick);
+        this.unscheduledEntry = entry;
+        try {
+            this.setStatus(entry.countInTicks > 0 ? 'counting' : 'playing');
+        } finally {
+            this.unscheduledEntry = null;
+        }
+        if (!this.isRunning) {
+            return;
+        }
+        if (entry.countInTicks > 0) {
+            if (this.loop && entry.startTick >= this.loop.endTick) {
+                // The loop would return during this count-in, so count in to its start instead.
+                entry.startTick = this.loop.startTick;
+                clicks = countInClicks(this.score, entry.startTick);
+                entry.countInTicks = clicks[0]?.offsetTicks ?? 0;
+                this.anchor = this.anchorAt(entry.startTick, startAt + this.countInSeconds(entry));
+            }
+            const leadStart = secondsAtTick(this.map, entry.startTick - entry.countInTicks);
             for (const click of clicks) {
-                const before = secondsAtTick(this.map, startTick - click.offsetTicks);
+                const before = secondsAtTick(this.map, entry.startTick - click.offsetTicks);
                 this.scheduleClick(startAt + (before - leadStart), click.accent, 'count-in');
             }
-            this.resetCursors(anchor);
-            this.scheduleSustainingNotesAt(anchor);
         }
+        this.resetCursors(this.anchor);
+        this.scheduleSustainingNotesAt(this.anchor);
         this.startScheduler();
     }
 
@@ -378,8 +402,14 @@ export class PlaybackEngine {
             this.cancelClicks();
             this.anchor = this.anchorAt(clamped, this.ctx.currentTime + 0.05);
             this.pendingAnchor = null;
-            this.resetCursors(this.anchor);
-            this.scheduleSustainingNotesAt(this.anchor);
+            if (this.unscheduledEntry) {
+                this.unscheduledEntry.countInTicks = 0;
+                this.unscheduledEntry.holdFraction = 0;
+                this.audibleFromTick = this.audibleFrom(clamped);
+            } else {
+                this.resetCursors(this.anchor);
+                this.scheduleSustainingNotesAt(this.anchor);
+            }
             if (this.status === 'counting') {
                 this.setStatus('playing');
             }
@@ -395,13 +425,21 @@ export class PlaybackEngine {
             }
         }
         this.onPositionJump?.();
-        if (live) {
+        if (live && !this.unscheduledEntry) {
             this.schedulerTick(this.ctx?.currentTime);
         }
     }
 
     setBpm(bpm: number): void {
         this.bpmValue = bpm;
+        if (this.unscheduledEntry) {
+            const { startAt, countInTicks, holdFraction } = this.unscheduledEntry;
+            this.map = buildTempoMap(this.score, this.scaleFor(bpm), bpm);
+            const entryAt =
+                countInTicks > 0 ? startAt + this.countInSeconds(this.unscheduledEntry) : this.anchor.ctxTime;
+            this.anchor = this.anchorAt(this.anchor.tick, entryAt, holdFraction);
+            return;
+        }
         const wasPlaying = this.ctx && (this.status === 'playing' || this.status === 'counting');
         if (wasPlaying && this.ctx) {
             // Read the position on the OLD map before rebuilding, then re-anchor
@@ -480,7 +518,7 @@ export class PlaybackEngine {
         if (!on) {
             this.cancelClicks('metronome');
             this.nextBeat = null;
-        } else if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
+        } else if (this.ctx && this.isRunning && !this.unscheduledEntry) {
             this.rescheduleBeats(this.ctx.currentTime);
         }
     }
@@ -488,7 +526,10 @@ export class PlaybackEngine {
     setLoop(loop: LoopRegion | null): void {
         const previous = this.loop;
         const next = loop && loop.endTick > loop.startTick ? loop : null;
-        if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
+        if (this.unscheduledEntry) {
+            this.loop = next;
+            this.audibleFromTick = this.audibleFrom(this.anchor.tick);
+        } else if (this.ctx && (this.status === 'playing' || this.status === 'counting')) {
             const now = this.ctx.currentTime;
             const positionNow = this.getPositionTicks();
             // Overdue notes belong to the edited loop, so a removed bar stays silent.
@@ -533,6 +574,7 @@ export class PlaybackEngine {
     destroy(): void {
         this.destroyed = true;
         this.pendingPlay = null;
+        this.unscheduledEntry = null;
         this.stopScheduler();
         this.cancelActiveNotes();
         this.cancelClicks();
@@ -548,7 +590,14 @@ export class PlaybackEngine {
         return this.status === 'playing' || this.status === 'counting';
     }
 
+    private countInSeconds({ startTick, countInTicks }: UnscheduledEntry): number {
+        // Count-in ticks run BEFORE the entry point, so the map extrapolates
+        // back past zero; counting into a slow coda then counts slowly.
+        return secondsAtTick(this.map, startTick) - secondsAtTick(this.map, startTick - countInTicks);
+    }
+
     private halt(): void {
+        this.unscheduledEntry = null;
         this.stopScheduler();
         this.cancelActiveNotes();
         this.cancelClicks();
