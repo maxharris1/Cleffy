@@ -841,7 +841,7 @@ export class SyncEngine {
         if (this.stopped || !ids.some((id) => this.deferred.has(id))) {
             return applied;
         }
-        const queued = await this.queuedIds();
+        const queued = await this.queuedIds(ids);
         if (this.stopped) {
             return applied;
         }
@@ -925,7 +925,7 @@ export class SyncEngine {
         if (error || !data || data.length === 0 || this.stopped) {
             return;
         }
-        const queued = await this.queuedIds();
+        const queued = await this.queuedIds(data.map((row) => row.id));
         if (this.stopped) {
             return;
         }
@@ -953,8 +953,22 @@ export class SyncEngine {
         await this.applyDeferred(ids);
     }
 
-    private async queuedIds(): Promise<Set<string>> {
+    /**
+     * Marks with ops queued; `ids`, when given, are the only ones the caller
+     * will look up. A live row asks about one mark, so that is a count on its
+     * index rather than a read of the whole outbox.
+     *
+     * Either way the answer comes from a single request, and callers apply
+     * rows as soon as they have it. Keep it so: several counts, or a
+     * transaction around them, answer some time after the queue was read, and
+     * an edit another tab queues in between would be painted over by the row.
+     */
+    private async queuedIds(ids?: readonly string[]): Promise<Set<string>> {
         const { db, docId } = this.deps;
+        const only = ids?.length === 1 ? ids[0] : undefined;
+        if (only !== undefined) {
+            return new Set((await this.queuedFor(only)) > 0 ? [only] : []);
+        }
         return new Set((await db.ops.where('docId').equals(docId).toArray()).map((op) => op.annotationId));
     }
 
@@ -1296,11 +1310,7 @@ export class SyncEngine {
                 return false;
             }
             const decided = await db.transaction('rw', db.ops, db.annotations, async () => {
-                const queued = await db.ops
-                    .where('docId')
-                    .equals(docId)
-                    .filter((op) => op.annotationId === annotationId)
-                    .sortBy('opId');
+                const queued = await db.ops.where('[docId+annotationId]').equals([docId, annotationId]).sortBy('opId');
                 const ops = queued.filter(this.owns);
                 if (this.stopped || ops.length === 0 || ops.some((op) => op.type === 'create')) {
                     // Stopped (nothing may be written back), drained by
@@ -1665,7 +1675,7 @@ export class SyncEngine {
         // Queue first: an ack records the landing before it unqueues the op,
         // so each row is either held for its queued op (dated by `sentAt`,
         // and checked again when it is applied) or seen here as in doubt.
-        const pendingIds = await this.queuedIds();
+        const pendingIds = await this.queuedIds(rows.map((row) => row.id));
         if (this.stopped) {
             return;
         }
@@ -1685,7 +1695,7 @@ export class SyncEngine {
         if (row.document_id !== docId || this.stopped) {
             return;
         }
-        const pendingIds = await this.queuedIds();
+        const pendingIds = await this.queuedIds([row.id]);
         // Re-checked after every await: stop() may have come in meanwhile
         // because this account lost the score, and the caller is purging its
         // local copy — nothing may be written back over that.
