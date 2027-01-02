@@ -1,9 +1,12 @@
 /**
  * The rebuild worker's output as PDF.js renders it, on synthetic PDFs.
  *
- * QA: this command also writes cropped-alignment-original.pdf and
- * cropped-alignment-rebuilt.pdf to the named folder. Upload both: the red
- * stroke is gone from the rebuilt score and the black stem beside it is intact.
+ * QA: this command also writes two paired fixtures to the named folder:
+ * - cropped-alignment-{original,rebuilt}.pdf: the red stroke is gone from the
+ *   rebuilt score and the black stem beside it is intact.
+ * - cropped-rotation-{original,rebuilt}.pdf: four pages at 0, 90, 180 and 270
+ *   degrees; in the rebuilt file each page's black target is hidden under a
+ *   four-color patch (TL=Red, TR=Green, BL=Blue, BR=Yellow).
  *
  *   CLEFFY_REBUILD_FIXTURE_DIR=/tmp/cleffy-rebuild-fixtures npx vitest run src/features/import/rebuildWorker.test.ts --maxWorkers=2
  */
@@ -17,6 +20,7 @@ import 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { describe, expect, it } from 'vitest';
 
+import { type PageRotation } from '@/features/export/pdfMapping';
 import { computePatchPlacement, type PdfBox } from '@/features/import/rebuildPlacement';
 import { rebuild, type RebuildPatchMsg, type StripAnnotMsg } from '@/features/import/rebuildWorker';
 
@@ -94,7 +98,148 @@ const pixelAt = ({ width, pixels }: RenderedPage, x: number, y: number): number[
 
 const BLACK = [0, 0, 0];
 const RED = [255, 0, 0];
+const GREEN = [0, 255, 0];
+const BLUE = [0, 0, 255];
+const YELLOW = [255, 255, 0];
 const WHITE = [255, 255, 255];
+
+type BoxCorners = [x1: number, y1: number, x2: number, y2: number];
+
+interface PageSpec {
+    rotation: PageRotation;
+    media: BoxCorners;
+    crop?: BoxCorners;
+    target: PdfBox;
+}
+
+const quadPatchPng = (width: number, height: number): Uint8Array => {
+    const rgba = new Uint8Array(width * height * 4);
+    const halfW = width / 2;
+    const halfH = height / 2;
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const color = y < halfH ? (x < halfW ? RED : GREEN) : x < halfW ? BLUE : YELLOW;
+            const offset = (y * width + x) * 4;
+            rgba.set(color, offset);
+            rgba[offset + 3] = 255;
+        }
+    }
+    return encodeRgbaPng(width, height, rgba);
+};
+
+const locateColor = ({ width, height, pixels }: RenderedPage, [r, g, b]: number[]): PdfBox | null => {
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            if (pixels[i] === r && pixels[i + 1] === g && pixels[i + 2] === b) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    return maxX < 0 ? null : { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+};
+
+const writeFixtures = (name: string, original: Uint8Array, rebuilt: Uint8Array) => {
+    const fixtureDir = process.env.CLEFFY_REBUILD_FIXTURE_DIR;
+    if (!fixtureDir) {
+        return;
+    }
+    mkdirSync(fixtureDir, { recursive: true });
+    writeFileSync(join(fixtureDir, `${name}-original.pdf`), original);
+    writeFileSync(join(fixtureDir, `${name}-rebuilt.pdf`), rebuilt);
+};
+
+const pageLayout = async (bytes: Uint8Array) =>
+    (await PDFDocument.load(bytes)).getPages().map((page) => ({
+        media: page.getMediaBox(),
+        crop: page.getCropBox(),
+        rotation: page.getRotation().angle,
+    }));
+
+const makeBoxedPdf = async (specs: PageSpec[]): Promise<Uint8Array> => {
+    const doc = await PDFDocument.create();
+    for (const { rotation, media, crop, target } of specs) {
+        const page = doc.addPage();
+        page.node.set(PDFName.of('MediaBox'), doc.context.obj(media));
+        if (crop) {
+            page.node.set(PDFName.of('CropBox'), doc.context.obj(crop));
+        }
+        if (rotation !== 0) {
+            page.setRotation(degrees(rotation));
+        }
+        page.drawRectangle({
+            x: target.x,
+            y: target.y,
+            width: target.width,
+            height: target.height,
+            color: rgb(0, 0, 0),
+        });
+    }
+    return doc.save();
+};
+
+const buildQuadPatches = async (
+    original: Uint8Array,
+    pageCount: number,
+): Promise<{ patches: RebuildPatchMsg[]; targets: PdfBox[]; viewports: [number, number][] }> => {
+    const patches: RebuildPatchMsg[] = [];
+    const targets: PdfBox[] = [];
+    const viewports: [number, number][] = [];
+    for (let page = 0; page < pageCount; page++) {
+        const rendered = await renderPdfPage(original, page);
+        const target = locateColor(rendered, BLACK);
+        if (!target) {
+            throw new Error(`No black target rendered on page ${page}`);
+        }
+        viewports.push([rendered.width, rendered.height]);
+        targets.push(target);
+        patches.push({
+            page,
+            bboxNorm: {
+                x: target.x / rendered.width,
+                y: target.y / rendered.height,
+                w: target.width / rendered.width,
+                h: target.height / rendered.height,
+            },
+            png: quadPatchPng(target.width, target.height),
+        });
+    }
+    return { patches, targets, viewports };
+};
+
+const expectQuadPatch = (rendered: RenderedPage, expectedViewport: [number, number], target: PdfBox) => {
+    expect([rendered.width, rendered.height]).toEqual(expectedViewport);
+    expect(locateColor(rendered, BLACK)).toBeNull();
+
+    const halfW = target.width / 2;
+    const halfH = target.height / 2;
+    expect(locateColor(rendered, RED)).toEqual({ x: target.x, y: target.y, width: halfW, height: halfH });
+    expect(locateColor(rendered, GREEN)).toEqual({ x: target.x + halfW, y: target.y, width: halfW, height: halfH });
+    expect(locateColor(rendered, BLUE)).toEqual({ x: target.x, y: target.y + halfH, width: halfW, height: halfH });
+    expect(locateColor(rendered, YELLOW)).toEqual({
+        x: target.x + halfW,
+        y: target.y + halfH,
+        width: halfW,
+        height: halfH,
+    });
+
+    expect(pixelAt(rendered, target.x + 1, target.y + 1)).toEqual(RED);
+    expect(pixelAt(rendered, target.x + target.width - 2, target.y + 1)).toEqual(GREEN);
+    expect(pixelAt(rendered, target.x + 1, target.y + target.height - 2)).toEqual(BLUE);
+    expect(pixelAt(rendered, target.x + target.width - 2, target.y + target.height - 2)).toEqual(YELLOW);
+
+    expect(pixelAt(rendered, target.x - 1, target.y + halfH)).toEqual(WHITE);
+    expect(pixelAt(rendered, target.x + target.width, target.y + halfH)).toEqual(WHITE);
+    expect(pixelAt(rendered, target.x + halfW, target.y - 1)).toEqual(WHITE);
+    expect(pixelAt(rendered, target.x + halfW, target.y + target.height)).toEqual(WHITE);
+};
 
 const PAGE_SIZE: [number, number] = [400, 320];
 const UNCROPPED: PdfBox = { x: 0, y: 0, width: 400, height: 320 };
@@ -146,12 +291,7 @@ describe('rebuild, rendered with pdf.js', () => {
         const legacy = await rebuildFromMediaBoxOrigin(original, patch);
         const rebuilt = await runRebuild(original, [patch]);
 
-        const fixtureDir = process.env.CLEFFY_REBUILD_FIXTURE_DIR;
-        if (fixtureDir) {
-            mkdirSync(fixtureDir, { recursive: true });
-            writeFileSync(join(fixtureDir, 'cropped-alignment-original.pdf'), original);
-            writeFileSync(join(fixtureDir, 'cropped-alignment-rebuilt.pdf'), rebuilt);
-        }
+        writeFixtures('cropped-alignment', original, rebuilt);
 
         const before = await renderPdfPage(original);
         expect([before.width, before.height]).toEqual([360, 320]);
@@ -197,19 +337,13 @@ describe('rebuild, rendered with pdf.js', () => {
         const original = await doc.save();
         const rebuilt = await runRebuild(original, [strokePatch(CROPPED)]);
 
-        const layout = async (bytes: Uint8Array) =>
-            (await PDFDocument.load(bytes)).getPages().map((page) => ({
-                media: page.getMediaBox(),
-                crop: page.getCropBox(),
-                rotation: page.getRotation().angle,
-            }));
         const expected = [
             { media: UNCROPPED, crop: CROPPED, rotation: 0 },
             { media: UNCROPPED, crop: rotatedCrop, rotation: 90 },
             { media: UNCROPPED, crop: UNCROPPED, rotation: 0 },
         ];
-        expect(await layout(original)).toEqual(expected);
-        expect(await layout(rebuilt)).toEqual(expected);
+        expect(await pageLayout(original)).toEqual(expected);
+        expect(await pageLayout(rebuilt)).toEqual(expected);
 
         expect(pixelAt(await renderPdfPage(rebuilt, 0), 90, 170)).toEqual(WHITE);
         expect(pixelAt(await renderPdfPage(original, 1), 150 - rotatedCrop.y, 130 - rotatedCrop.x)).toEqual(RED);
@@ -265,5 +399,89 @@ describe('rebuild, rendered with pdf.js', () => {
         ]);
         expect(emptied).toBeUndefined();
         expect(untouched).toEqual(['/FreeText [ 100 100 150 120 ]']);
+    });
+
+    it('places a non-square four-color patch over the target at 0, 90, 180 and 270 degrees', async () => {
+        const media: BoxCorners = [30, 50, 430, 370];
+        const crop: BoxCorners = [45, 62, 405, 350];
+        const target: PdfBox = { x: 110, y: 120, width: 80, height: 40 };
+        const rotations: PageRotation[] = [0, 90, 180, 270];
+        const expectedViewports: [number, number][] = [
+            [360, 288],
+            [288, 360],
+            [360, 288],
+            [288, 360],
+        ];
+
+        const original = await makeBoxedPdf(rotations.map((rotation) => ({ rotation, media, crop, target })));
+        const { patches, targets, viewports } = await buildQuadPatches(original, rotations.length);
+        expect(viewports).toEqual(expectedViewports);
+
+        const rebuilt = await runRebuild(original, patches);
+        writeFixtures('cropped-rotation', original, rebuilt);
+        expect(await pageLayout(rebuilt)).toEqual(await pageLayout(original));
+
+        for (let page = 0; page < rotations.length; page++) {
+            expectQuadPatch(await renderPdfPage(rebuilt, page), expectedViewports[page]!, targets[page]!);
+        }
+    });
+
+    it.each<[string, PageSpec, [number, number]]>([
+        [
+            'CropBox partly overlapping MediaBox',
+            {
+                rotation: 0,
+                media: [20, 30, 420, 350],
+                crop: [-10, 100, 300, 500],
+                target: { x: 80, y: 150, width: 64, height: 36 },
+            },
+            [280, 250],
+        ],
+        [
+            'reversed CropBox corners',
+            {
+                rotation: 0,
+                media: [30, 50, 430, 370],
+                crop: [405, 350, 45, 62],
+                target: { x: 110, y: 120, width: 80, height: 40 },
+            },
+            [360, 288],
+        ],
+        [
+            'reversed MediaBox corners at 90 degrees',
+            {
+                rotation: 90,
+                media: [430, 370, 30, 50],
+                crop: [45, 62, 405, 350],
+                target: { x: 110, y: 120, width: 80, height: 40 },
+            },
+            [288, 360],
+        ],
+        [
+            'no CropBox',
+            {
+                rotation: 0,
+                media: [25, 40, 425, 360],
+                target: { x: 100, y: 110, width: 80, height: 40 },
+            },
+            [400, 320],
+        ],
+        [
+            'CropBox disjoint from MediaBox',
+            {
+                rotation: 0,
+                media: [25, 40, 425, 360],
+                crop: [500, 400, 620, 520],
+                target: { x: 100, y: 110, width: 80, height: 40 },
+            },
+            [400, 320],
+        ],
+    ])('keeps the patch over the target with %s', async (_label, spec, expectedViewport) => {
+        const original = await makeBoxedPdf([spec]);
+        const { patches, targets, viewports } = await buildQuadPatches(original, 1);
+        expect(viewports).toEqual([expectedViewport]);
+
+        const rebuilt = await runRebuild(original, patches);
+        expectQuadPatch(await renderPdfPage(rebuilt, 0), expectedViewport, targets[0]!);
     });
 });
