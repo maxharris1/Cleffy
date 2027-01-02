@@ -814,6 +814,7 @@ interface PartParseTarget {
 
 /** Cleffy is piano-first — boost keyboard names, penalize vocal/OCR ghosts. */
 const PIANO_NAME_RE = /\b(piano|pianoforte|pno\.?|kbd|keyboard|clavier)\b/i;
+const SOLE_KEYBOARD_NAME_RE = /^(?:piano|pianoforte|pno\.?|keyboard|clavier)(?:\s+(?:ii?|1|2))?$/i;
 const NOISE_NAME_RE = /\b(voice|vocal|soprano|alto|tenor|bass|choir|chorus|lyrics?)\b/i;
 /** Parts below this fraction of the densest part's pitched notes are treated as noise. */
 const NOISE_PITCHED_FRACTION = 0.1;
@@ -824,6 +825,7 @@ interface PartCandidate {
     name: string;
     staves: number;
     pitchedNotes: number;
+    cuePitchedNotes: number;
     nameScore: number;
 }
 
@@ -923,6 +925,9 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
  * 2. Else densest non-noise single-staff parts, pairing a second as LH when present.
  * 3. Noise = sparse pitched content (< 10% of max) and/or vocal-ish names when a
  *    denser part exists — never merge those notes into the piano timeline.
+ *
+ * In a two-part score, a part chosen by rule 1 whose pitches are all cues gives
+ * way to the other part when that one is clearly a playable keyboard (#1733).
  */
 const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): PartParseTarget[] => {
     const names = partNameById(root);
@@ -930,7 +935,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         const id = part.getAttribute('id') ?? '';
         const name = names.get(id) ?? '';
         const staves = countDeclaredStaves(part);
-        const pitchedNotes = countPitchedNotes(part);
+        const { pitchedNotes, cuePitchedNotes } = countPartPitches(part);
         let nameScore = 0;
         if (PIANO_NAME_RE.test(name)) {
             nameScore += 2;
@@ -938,7 +943,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         if (NOISE_NAME_RE.test(name)) {
             nameScore -= 2;
         }
-        return { part, index, name, staves, pitchedNotes, nameScore };
+        return { part, index, name, staves, pitchedNotes, cuePitchedNotes, nameScore };
     });
 
     const maxPitched = Math.max(0, ...candidates.map((c) => c.pitchedNotes));
@@ -953,7 +958,10 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
     let selected: PartCandidate[];
     if (grands[0]) {
         // Piano product rule: one grand/piano timeline — do not pair leftover Voices.
-        selected = [grands[0]];
+        const winner = grands[0];
+        const alternative =
+            candidates.length === 2 && isCueOnly(winner) ? candidates.find((c) => c !== winner) : undefined;
+        selected = [alternative && isPlayableKeyboard(alternative) ? alternative : winner];
     } else {
         const usable = candidates.filter((c) => !isNoise(c));
         const pool = (usable.length > 0 ? usable : candidates).slice().sort(rank);
@@ -1008,24 +1016,56 @@ const countDeclaredStaves = (part: Elem): number => {
     return staves;
 };
 
-/**
- * Pitched (non-rest) note elements — used only for part ranking, not playback.
- * Counts timed cues too (#1732): a cue-only part can still outrank a playable
- * part and stays selected and silent rather than guessing a replacement.
- */
-const countPitchedNotes = (part: Elem): number => {
-    let count = 0;
+const countPartPitches = (part: Elem): Pick<PartCandidate, 'pitchedNotes' | 'cuePitchedNotes'> => {
+    let pitchedNotes = 0;
+    let cuePitchedNotes = 0;
     for (const measure of childElements(part, 'measure')) {
         for (const noteEl of childElements(measure, 'note')) {
             if (firstChild(noteEl, 'rest') || firstChild(noteEl, 'grace')) {
                 continue;
             }
             if (firstChild(noteEl, 'pitch')) {
-                count += 1;
+                pitchedNotes += 1;
+                if (firstChild(noteEl, 'cue')) {
+                    cuePitchedNotes += 1;
+                }
             }
         }
     }
-    return count;
+    return { pitchedNotes, cuePitchedNotes };
+};
+
+const isCueOnly = (c: PartCandidate): boolean => c.pitchedNotes > 0 && c.cuePitchedNotes === c.pitchedNotes;
+
+const isPlayableKeyboard = (c: PartCandidate): boolean =>
+    c.nameScore > 0 && SOLE_KEYBOARD_NAME_RE.test(c.name) && c.staves <= 2 && hasSoundingNote(c.part);
+
+/** Whether scanPart would emit at least one main note: real pitch, nonzero ticks, not a cue. */
+const hasSoundingNote = (part: Elem): boolean => {
+    let divisions = 1;
+    for (const measure of childElements(part, 'measure')) {
+        for (const child of childElements(measure)) {
+            if (child.nodeName === 'attributes') {
+                const declaredDivisions = childInt(child, 'divisions');
+                if (declaredDivisions && declaredDivisions > 0) {
+                    divisions = declaredDivisions;
+                }
+            } else if (child.nodeName === 'note') {
+                if (firstChild(child, 'rest') || firstChild(child, 'grace') || firstChild(child, 'cue')) {
+                    continue;
+                }
+                const pitch = firstChild(child, 'pitch');
+                if (
+                    pitch &&
+                    midiFromPitch(pitch) !== null &&
+                    ticksOf(childInt(child, 'duration') ?? 0, divisions) > 0
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 };
 
 interface PartContext {

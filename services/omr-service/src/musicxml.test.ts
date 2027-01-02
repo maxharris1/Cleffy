@@ -2655,4 +2655,267 @@ describe('explicit cue notes', () => {
             new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
         );
     });
+
+    describe('recovering a playable keyboard behind a cue-only part', () => {
+        interface TestPart {
+            name: string;
+            measures: string[];
+        }
+
+        const scoreOf = (...parts: TestPart[]): string => `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list>${parts.map(({ name }, i) => `<score-part id="P${i + 1}"><part-name>${name}</part-name></score-part>`).join('')}</part-list>
+  ${parts
+      .map(
+          ({ measures }, i) =>
+              `<part id="P${i + 1}">${measures.map((m, n) => `<measure number="${n + 1}">${m}</measure>`).join('')}</part>`,
+      )
+      .join('')}
+</score-partwise>`;
+
+        const attrs = (staves: number, divisions = 4): string =>
+            `<attributes><divisions>${divisions}</divisions><time><beats>3</beats><beat-type>4</beat-type></time><staves>${staves}</staves></attributes>`;
+        const pitched = (step: string, octave: number, duration: number, { cue = false, extra = '' } = {}): string =>
+            `<note>${cue ? '<cue/>' : ''}<pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration><voice>1</voice>${extra}</note>`;
+        const rest = (duration: number): string =>
+            `<note><rest/><duration>${duration}</duration><voice>1</voice></note>`;
+        const GRACE = '<note><grace/><pitch><step>A</step><octave>4</octave></pitch><voice>1</voice></note>';
+
+        const DOTTED_HALF = pitched('G', 4, 12);
+        const TWELVE_CUES = pitched('B', 4, 1, { cue: true }).repeat(12);
+        const cueOnly: TestPart = { name: 'Piano I', measures: [attrs(2) + TWELVE_CUES] };
+        const grandPiano: TestPart = { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF] };
+        const singleStaffPiano: TestPart = { name: 'Piano II', measures: [attrs(1) + DOTTED_HALF] };
+
+        const attacksOf = (score: Pick<MusicalScore, 'notes'>): Array<{ t: number; p: number; h: number }> =>
+            score.notes.map(({ t, p, h }) => ({ t, p, h }));
+        const SOUNDING_ALTERNATIVE = [{ t: 0, p: 67, h: 0 }];
+
+        const twoBarGeometry: OmrGeometry = {
+            openingPickupSuspect: false,
+            sheets: [
+                {
+                    pageIndex: 0,
+                    widthPx: 1000,
+                    heightPx: 1400,
+                    systems: [
+                        {
+                            y0: 0.1,
+                            y1: 0.3,
+                            staves: [
+                                { y0: 0.1, y1: 0.18 },
+                                { y0: 0.22, y1: 0.3 },
+                            ],
+                            stacks: [
+                                { x0: 0.1, x1: 0.5, slots: [{ x: 0.2, t: 0 }] },
+                                { x0: 0.5, x1: 0.9, slots: [{ x: 0.6, t: 0 }] },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        it('plays the second piano at tick zero across the whole 3/4 bar', () => {
+            const score = buildScoreData(parseMusicXmlString(scoreOf(cueOnly, grandPiano)), syntheticGeometry);
+            expect(score.notes).toEqual([{ t: 0, d: plain(1440), p: 67, h: 0 }]);
+            expect(score.measures.map(({ tick, dTicks }) => ({ tick, dTicks }))).toEqual([{ tick: 0, dTicks: 1440 }]);
+            expect(score.timeSignatures).toEqual([{ tick: 0, num: 3, den: 4 }]);
+            expect(score.warnings).toEqual(['multi_part_collapsed']);
+        });
+
+        it.each(
+            ['Piano', 'Pianoforte', 'Pno', 'Pno.', 'Keyboard', 'Clavier', 'PIANO', 'clavier'].flatMap((name) =>
+                ['', ' I', ' II', ' 1', ' 2', ' ii'].map((suffix) => name + suffix),
+            ),
+        )('accepts an alternative named "%s"', (name) => {
+            const parsed = parseMusicXmlString(scoreOf(cueOnly, { ...singleStaffPiano, name }));
+            expect(attacksOf(parsed)).toEqual(SOUNDING_ALTERNATIVE);
+        });
+
+        it('ignores rests and grace notes when deciding that the winner is cue-only', () => {
+            const winner = { ...cueOnly, measures: [attrs(2) + GRACE + TWELVE_CUES.repeat(2) + GRACE + rest(4)] };
+            const parsed = parseMusicXmlString(scoreOf(winner, grandPiano));
+            expect(attacksOf(parsed)).toEqual(SOUNDING_ALTERNATIVE);
+        });
+
+        const fidelityCases: Array<[string, TestPart, TestPart, Array<{ t: number; p: number; h: number }>]> = [
+            ['grand staff', cueOnly, grandPiano, SOUNDING_ALTERNATIVE],
+            ['single staff below the density threshold', cueOnly, singleStaffPiano, SOUNDING_ALTERNATIVE],
+            [
+                'single-staff cue-only keyboard',
+                { name: 'Piano I', measures: [attrs(1) + TWELVE_CUES] },
+                singleStaffPiano,
+                SOUNDING_ALTERNATIVE,
+            ],
+            [
+                'equal pitch counts',
+                { name: 'Piano I', measures: [attrs(2) + pitched('B', 4, 12, { cue: true })] },
+                singleStaffPiano,
+                SOUNDING_ALTERNATIVE,
+            ],
+            [
+                'two measures with a cue and a rest before the entry',
+                { name: 'Piano I', measures: [attrs(2) + TWELVE_CUES, TWELVE_CUES] },
+                {
+                    name: 'Piano II',
+                    measures: [
+                        attrs(2) + pitched('B', 4, 4, { cue: true }) + rest(8),
+                        DOTTED_HALF +
+                            '<backup><duration>12</duration></backup>' +
+                            pitched('C', 3, 12, { extra: '<staff>2</staff>' }),
+                    ],
+                },
+                [
+                    { t: 1440, p: 67, h: 0 },
+                    { t: 1440, p: 48, h: 1 },
+                ],
+            ],
+            [
+                'sounding note printed at cue size',
+                cueOnly,
+                {
+                    name: 'Piano II',
+                    measures: [attrs(2) + pitched('G', 4, 12, { extra: '<type size="cue">half</type><dot/>' })],
+                },
+                SOUNDING_ALTERNATIVE,
+            ],
+        ];
+
+        describe.each(fidelityCases)('%s', (_label, cuePart, alternative, attacks) => {
+            describe.each([
+                ['cue-only part first', [cuePart, alternative]],
+                ['cue-only part second', [alternative, cuePart]],
+            ])('%s', (_order, parts) => {
+                it.each<[string, (xml: string) => Pick<MusicalScore, 'notes' | 'warnings'>]>([
+                    ['parseMusicXmlString', (xml) => parseMusicXmlString(xml)],
+                    ['parseMxlFiles', (xml) => parseMxlFiles([mxlOf(xml)])],
+                    [
+                        'buildScoreData with geometry',
+                        (xml) =>
+                            buildScoreData(
+                                parseMusicXmlString(xml),
+                                alternative.measures.length === 2 ? twoBarGeometry : syntheticGeometry,
+                            ),
+                    ],
+                ])('matches the alternative alone through %s', (_entry, run) => {
+                    const alone = run(scoreOf(alternative));
+                    const recovered = run(scoreOf(...parts));
+                    expect(recovered).toStrictEqual({
+                        ...alone,
+                        warnings: ['multi_part_collapsed', ...alone.warnings],
+                    });
+                    expect(attacksOf(recovered)).toEqual(attacks);
+                });
+            });
+        });
+
+        it.each<[string, TestPart]>([
+            ...[
+                '',
+                'Piano and Singer',
+                'Voice / Piano',
+                'Piano III',
+                'Piano 3',
+                'Piano2',
+                'Pno.2',
+                'Toy Piano',
+                'Piano Solo',
+                'Kbd',
+                'Violin',
+            ].map((name): [string, TestPart] => [`name "${name}"`, { ...grandPiano, name }]),
+            ['three staves', { name: 'Piano II', measures: [attrs(3) + DOTTED_HALF] }],
+            ['invalid pitch', { name: 'Piano II', measures: [attrs(2) + pitched('H', 4, 12)] }],
+            [
+                'unpitched note',
+                {
+                    name: 'Piano II',
+                    measures: [
+                        attrs(2) +
+                            '<note><unpitched><display-step>G</display-step><display-octave>4</display-octave></unpitched><duration>12</duration><voice>1</voice></note>',
+                    ],
+                },
+            ],
+            [
+                'missing duration',
+                { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF.replace('<duration>12</duration>', '')] },
+            ],
+            ['zero duration', { name: 'Piano II', measures: [attrs(2) + pitched('G', 4, 0)] }],
+            [
+                'duration that rounds to no ticks under divisions from an earlier measure',
+                { name: 'Piano II', measures: [attrs(2, 10000) + rest(30000), pitched('G', 4, 1)] },
+            ],
+            ['only rests', { name: 'Piano II', measures: [attrs(2) + rest(12)] }],
+            ['only cues', { name: 'Piano II', measures: [attrs(2) + pitched('G', 4, 12, { cue: true })] }],
+            ['only grace notes', { name: 'Piano II', measures: [attrs(2) + GRACE + rest(12)] }],
+        ])('still fails safely when the alternative has %s', (_label, alternative) => {
+            const parsed = parseMusicXmlString(scoreOf(cueOnly, alternative));
+            expect(parsed.notes).toEqual([]);
+            expect(parsed.warnings).toEqual(['multi_part_collapsed']);
+            expect(() => buildScoreData(parsed, syntheticGeometry)).toThrow(
+                new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
+            );
+        });
+
+        it.each<[string, TestPart[], Array<{ t: number; p: number; h: number }>]>([
+            ['three parts', [cueOnly, grandPiano, { name: 'Voice', measures: [attrs(1) + rest(12)] }], []],
+            [
+                'a winner with one real note among its cues',
+                [
+                    {
+                        name: 'Piano I',
+                        measures: [attrs(2) + pitched('B', 4, 1, { cue: true }).repeat(11) + pitched('C', 5, 1)],
+                    },
+                    grandPiano,
+                ],
+                [{ t: 1320, p: 72, h: 0 }],
+            ],
+            [
+                'a winner whose only real note is printed at cue size',
+                [
+                    {
+                        name: 'Piano I',
+                        measures: [
+                            attrs(2) +
+                                pitched('C', 5, 1, { extra: '<type size="cue">16th</type>' }) +
+                                pitched('B', 4, 1, { cue: true }).repeat(11),
+                        ],
+                    },
+                    grandPiano,
+                ],
+                [{ t: 0, p: 72, h: 0 }],
+            ],
+            [
+                'a grand staff with no counted pitches',
+                [
+                    { name: 'Piano I', measures: [attrs(2) + rest(12)] },
+                    { name: 'Violin', measures: [attrs(1) + DOTTED_HALF] },
+                ],
+                [],
+            ],
+            [
+                'an ordinary piano duo',
+                [{ name: 'Piano I', measures: [attrs(2) + pitched('C', 5, 6) + pitched('D', 5, 6)] }, grandPiano],
+                [
+                    { t: 0, p: 72, h: 0 },
+                    { t: 720, p: 74, h: 0 },
+                ],
+            ],
+            [
+                'paired single staves with a cue-only lead',
+                [
+                    { name: '', measures: [attrs(1) + pitched('B', 4, 6, { cue: true }).repeat(2)] },
+                    { name: '', measures: [attrs(1) + DOTTED_HALF] },
+                ],
+                [{ t: 0, p: 67, h: 1 }],
+            ],
+            [
+                'an unnamed single-staff cue part over a sparse piano',
+                [{ name: '', measures: [attrs(1) + TWELVE_CUES] }, singleStaffPiano],
+                [],
+            ],
+        ])('keeps the existing ranking for %s', (_label, parts, attacks) => {
+            expect(attacksOf(parseMusicXmlString(scoreOf(...parts)))).toEqual(attacks);
+        });
+    });
 });
