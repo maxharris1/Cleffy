@@ -40,6 +40,8 @@ export interface ScoreDataPart {
     movementTempos?: MovementTempoFacts[];
     /** One entry per printed bar of this part. A merge has no tempos without it. */
     tempoBars?: TempoBar[];
+    /** Printed measure indices (or -1 if unanchored) that emitted an uncertain timed note. */
+    uncertainTimedNoteMeasures?: number[];
 }
 
 const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
@@ -128,13 +130,13 @@ export const mergeScoreDataParts = (parts: ScoreDataPart[]): ScoreData => {
     for (const part of sorted) {
         const { sheets } = part;
         const score = withPdfPages(part);
-        for (const w of score.warnings) {
-            warnings.add(w);
-        }
         let working = score;
         if (prev && prev.sheets.to >= sheets.from) {
             working = dropPageFromScore(score, sheets.from - 1);
             warnings.add('merged_dropped_overlap_page');
+        }
+        for (const w of retainedPartWarnings(score, working, part)) {
+            warnings.add(w);
         }
 
         const inherited = maybeInheritAttributes(working, timeSignatures, keySignatures, clefs, tickOffset);
@@ -448,6 +450,24 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
         reasons.push(...tempoSeamReasons(earlier, later));
     }
     return { unsafe: reasons.length > 0, reasons };
+};
+
+const retainedPartWarnings = (score: ScoreData, working: ScoreData, part: ScoreDataPart): string[] => {
+    if (working === score || part.uncertainTimedNoteMeasures === undefined) {
+        return score.warnings;
+    }
+    const retainedSrc = new Set(
+        working.measures.map((m) => m.srcIndex).filter((index): index is number => index !== undefined),
+    );
+    const droppedSrc = new Set(
+        score.measures
+            .map((m) => m.srcIndex)
+            .filter((index): index is number => index !== undefined && !retainedSrc.has(index)),
+    );
+    if (droppedSrc.size === 0 || part.uncertainTimedNoteMeasures.some((index) => !droppedSrc.has(index))) {
+        return score.warnings;
+    }
+    return score.warnings.filter((w) => w !== 'uncertain_timed_note');
 };
 
 const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {

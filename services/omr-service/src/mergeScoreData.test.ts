@@ -355,6 +355,31 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
         bars[markedBar] = tempoBar({ rel, kind: 'abs', bpm: 200, src: 'metronome' });
         expect(mergeWith(twoSheets(0, { defaultBpm: 200 }), bars).defaultBpm).toBe(expected);
     });
+
+    it.each<[string, number[] | undefined, boolean]>([
+        ['drops uncertain_timed_note confined to the shared sheet', [0], false],
+        ['keeps uncertain_timed_note on a retained sheet', [1], true],
+        ['keeps uncertain_timed_note when present on both shared and retained sheets', [0, 1], true],
+        ['keeps uncertain_timed_note when unanchored past the lead measures', [-1], true],
+        ['keeps uncertain_timed_note when measure attribution is omitted', undefined, true],
+    ])('%s', (_label, uncertainTimedNoteMeasures, expected) => {
+        const merged = mergeScoreDataParts([
+            {
+                pages: 'shard',
+                score: twoSheets(0),
+                sheets: { from: 1, to: 2 },
+                tempoBars: [tempoBar(), tempoBar()],
+            },
+            {
+                pages: 'shard',
+                score: twoSheets(0, { warnings: ['uncertain_timed_note'] }),
+                sheets: { from: 2, to: 3 },
+                tempoBars: [tempoBar(), tempoBar()],
+                ...(uncertainTimedNoteMeasures === undefined ? {} : { uncertainTimedNoteMeasures }),
+            },
+        ]);
+        expect(merged.warnings.includes('uncertain_timed_note')).toBe(expected);
+    });
 });
 
 describe('seamIsUnsafe', () => {

@@ -367,6 +367,10 @@ describe('StudioBar review-before-play gate', () => {
         ['repeats_ignored', /first and second endings/i],
         ['measure_geometry_mismatch', /stopped lining up with the page/i],
         ['missing_duration', /skips notes with unreadable lengths/i],
+        [
+            'uncertain_timed_note',
+            /some pitches or note lengths were unclear\. check the notes and rhythm against the score\./i,
+        ],
     ])('renders ReviewBeforePlay, disables Play, and guards engine.play() for %s', async (code, reasonPattern) => {
         const { engine } = renderStudioBar({ score: scoreWithWarnings([code]) });
 
@@ -430,6 +434,18 @@ describe('StudioBar review-before-play gate', () => {
         expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
 
         rerender(<StudioBar {...props} score={scoreWithWarnings(['missing_duration'])} />);
+        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    });
+
+    it('previews an uncertain-note score from the keyboard and asks again for a different score', async () => {
+        const { props, rerender } = renderStudioBar({ score: scoreWithWarnings(['uncertain_timed_note']) });
+
+        screen.getByRole('button', { name: 'Preview anyway' }).focus();
+        await userEvent.keyboard(' ');
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        rerender(<StudioBar {...props} score={scoreWithWarnings(['uncertain_timed_note'])} />);
         expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
