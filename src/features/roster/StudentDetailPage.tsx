@@ -37,11 +37,12 @@ import {
     documentThumbRevs,
     fetchStudentTimeline,
     findRosterStudent,
-    listAssignmentsForStudent,
+    readAssignments,
     resetStudentAccess,
     restoreStudent,
     setAssignmentAccess,
     unassignScore,
+    withTitles,
     type RosterAssignment,
     type TeacherAttestation,
     type ThumbRevs,
@@ -153,12 +154,11 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
 const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
     try {
         const addedRead = fetchAddedOriginals(student.student_user_id).catch(() => new Map<string, string>());
-        const assignments = await listAssignmentsForStudent(student.student_user_id);
-        const [thumbs, copies, added] = await Promise.all([
-            documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
-                () => new Map<string, ThumbRevs>(),
-            ),
-            assignments.length === 0 ? null : fetchCopyIndex().catch(() => null),
+        const rows = await readAssignments(student.student_user_id);
+        const [assignments, thumbs, copies, added] = await Promise.all([
+            withTitles(rows),
+            documentThumbRevs(rows.map((row) => row.document_id)).catch(() => new Map<string, ThumbRevs>()),
+            rows.length === 0 ? null : fetchCopyIndex().catch(() => null),
             addedRead,
         ]);
         return { status: 'ready', assignments, thumbs, copies, added };

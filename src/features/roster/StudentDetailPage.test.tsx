@@ -11,10 +11,11 @@ import { RosterPage } from '@/features/roster/RosterPage';
 import type { RosterAssignment } from '@/features/roster/rosterService';
 import { StudentDetailPage } from '@/features/roster/StudentDetailPage';
 import { getDb } from '@/sync/db';
-import type { ManagedStudentRow } from '@/types/database';
+import type { AssignmentRow, ManagedStudentRow } from '@/types/database';
 
 const listRoster = vi.fn();
-const listAssignmentsForStudent = vi.fn();
+const readAssignments = vi.fn();
+const withTitles = vi.fn();
 const listAssignmentsForStudents = vi.fn();
 const documentThumbRevs = vi.fn();
 const setAssignmentAccess = vi.fn();
@@ -35,7 +36,8 @@ vi.mock('@/features/roster/rosterService', () => ({
     findRosterStudent: async (studentId: string) =>
         ((await listRoster()) as ManagedStudentRow[]).find((row) => row.id === studentId) ?? null,
     listRoster: (...args: unknown[]) => listRoster(...args),
-    listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
+    readAssignments: (...args: unknown[]) => readAssignments(...args),
+    withTitles: (...args: unknown[]) => withTitles(...args),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
     setAssignmentAccess: (...args: unknown[]) => setAssignmentAccess(...args),
@@ -99,6 +101,14 @@ const assigned = (
     copyOf: null,
 });
 
+/** Serves these scores as the two reads the page makes: the assignment rows, then their titles. */
+const serveAssignments = (scores: RosterAssignment[]) => {
+    readAssignments.mockResolvedValue(scores.map(({ assignment }) => assignment));
+    withTitles.mockImplementation(async (rows: AssignmentRow[]) =>
+        scores.filter(({ assignment }) => rows.includes(assignment)),
+    );
+};
+
 const inFuture = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString();
 
 const scoreItems = async () =>
@@ -148,7 +158,7 @@ const renderAt = (path: string) =>
 
 beforeEach(() => {
     listRoster.mockResolvedValue([student('s1', 'Leo Martin', { username: 'leo_plays', claimed_at: '2026-08-02' })]);
-    listAssignmentsForStudent.mockResolvedValue([
+    serveAssignments([
         assigned('doc-1', 'Für Elise', 's1-user', { due_at: inFuture(3), note: 'Start at bar 9.' }),
         assigned('doc-2', 'Minuet in G', 's1-user', { access: 'view' }),
     ]);
@@ -193,7 +203,7 @@ describe('StudentDetailPage', () => {
     });
 
     it('leaves out the parts of the line it has no data for', async () => {
-        listAssignmentsForStudent.mockResolvedValue([]);
+        serveAssignments([]);
         listRoster.mockResolvedValue([student('s1', 'Leo Martin')]);
         renderAt('/students/s1');
 
@@ -262,7 +272,7 @@ describe('StudentDetailPage', () => {
     });
 
     it('leaves out the copy line when nothing is assigned', async () => {
-        listAssignmentsForStudent.mockResolvedValue([]);
+        serveAssignments([]);
         renderAt('/students/s1');
 
         expect(
@@ -272,12 +282,47 @@ describe('StudentDetailPage', () => {
     });
 
     it('shows a student with nothing assigned without waiting on the studio’s copies', async () => {
-        listAssignmentsForStudent.mockResolvedValue([]);
+        serveAssignments([]);
         fetchCopyIndex.mockReturnValue(new Promise(() => undefined));
         renderAt('/students/s1');
 
         expect(await screen.findByText('Sign-in and details')).toBeInTheDocument();
         expect(fetchCopyIndex).not.toHaveBeenCalled();
+    });
+
+    it('starts the previews and the copies while the titles are still loading', async () => {
+        withTitles.mockReturnValue(new Promise(() => undefined));
+        renderAt('/students/s1');
+
+        await waitFor(() => expect(withTitles).toHaveBeenCalledTimes(1));
+        expect(documentThumbRevs).toHaveBeenCalledWith(['doc-1', 'doc-2']);
+        expect(fetchCopyIndex).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Loading student…')).toBeInTheDocument();
+    });
+
+    it('shows a failed title read, and a copy read that fails after it goes unnoticed', async () => {
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        let failCopies!: (reason: Error) => void;
+        fetchCopyIndex.mockReturnValue(
+            new Promise((_, reject) => {
+                failCopies = reject;
+            }),
+        );
+        withTitles.mockRejectedValue(new Error('Could not load score titles: offline'));
+        try {
+            renderAt('/students/s1');
+            const scores = await section('Leo Martin’s scores');
+            expect(scores.getByText('Could not load score titles: offline')).toBeInTheDocument();
+
+            failCopies(new Error('copies offline'));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(unhandled).not.toHaveBeenCalled();
+            expect(scores.getByText('Could not load score titles: offline')).toBeInTheDocument();
+        } finally {
+            process.off('unhandledRejection', unhandled);
+        }
     });
 
     it('flips access on the existing assignment', async () => {
@@ -318,7 +363,7 @@ describe('StudentDetailPage', () => {
 
     it('renders the not-found page for an absent id even when assignments cannot be read', async () => {
         listRoster.mockResolvedValue([]);
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments: offline'));
         renderAt('/students/s1');
 
         expect(await screen.findByRole('heading', { name: 'Tacet.' })).toBeInTheDocument();
@@ -329,7 +374,7 @@ describe('StudentDetailPage', () => {
         renderAt('/students/s1');
 
         await scoreItems();
-        expect(listAssignmentsForStudent).toHaveBeenCalledWith('s1-user');
+        expect(readAssignments).toHaveBeenCalledWith('s1-user');
     });
 
     it('drops an unassigned row even when the refresh after it fails', async () => {
@@ -351,7 +396,7 @@ describe('StudentDetailPage', () => {
         renderAt('/students/s1');
 
         const item = within((await scoreItems())[1]!);
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments: offline'));
         await user.click(item.getByRole('button', { name: 'Unassign' }));
 
         expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
@@ -366,7 +411,7 @@ describe('StudentDetailPage', () => {
         renderAt('/students/s1');
 
         const item = within((await scoreItems())[0]!);
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments: offline'));
         await user.click(item.getByRole('button', { name: 'View' }));
 
         expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
@@ -376,7 +421,7 @@ describe('StudentDetailPage', () => {
 
     it('keeps the scores on screen when the score read after a reset fails', async () => {
         resetStudentAccess.mockImplementation(async () => {
-            listAssignmentsForStudent.mockRejectedValue(new Error('score list unavailable'));
+            readAssignments.mockRejectedValue(new Error('score list unavailable'));
             return { loginCode: 'ABCD-EFGH', username: null };
         });
         const user = userEvent.setup();
@@ -442,12 +487,12 @@ describe('StudentDetailPage', () => {
             assignmentRevs: [['s1-user', 'prior-rev']],
             cachedAt: '2026-08-01T00:00:00Z',
         });
-        listAssignmentsForStudent.mockResolvedValue([assigned('doc-1', 'Für Elise', 's1-user')]);
+        serveAssignments([assigned('doc-1', 'Für Elise', 's1-user')]);
         const user = userEvent.setup();
         const { unmount } = renderAt('/students/s1');
 
         const item = within((await scoreItems())[0]!);
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments: offline'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments: offline'));
         await user.click(item.getByRole('button', { name: 'View' }));
         expect(await screen.findByText('Could not load assignments: offline')).toBeInTheDocument();
         await getDb().transaction('r', getDb().rosterCache, () => undefined);
@@ -633,7 +678,7 @@ describe('StudentDetailPage', () => {
             student('s1', 'Leo Martin', { archived_at: '2026-09-01T00:00:00Z', country: 'DE' }),
         ]);
         listAssignmentsForStudents.mockRejectedValue(new Error('Could not load assignments'));
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments'));
         restoreStudent.mockResolvedValue(undefined);
         const user = userEvent.setup();
         render(
@@ -670,7 +715,7 @@ describe('StudentDetailPage', () => {
     });
 
     it('keeps the account actions of a student who can sign in when their scores cannot be read', async () => {
-        listAssignmentsForStudent.mockRejectedValue(new Error('Could not load assignments'));
+        readAssignments.mockRejectedValue(new Error('Could not load assignments'));
         renderAt('/students/s1');
 
         const details = await section('Sign-in and details');
@@ -805,7 +850,7 @@ describe('StudentDetailPage', () => {
         listRoster.mockResolvedValue([claimed, other]);
         resetStudentAccess.mockImplementation(async () => {
             listRoster.mockResolvedValue([{ ...claimed, claimed_at: null }, other]);
-            listAssignmentsForStudent.mockRejectedValue(new Error('score list unavailable'));
+            readAssignments.mockRejectedValue(new Error('score list unavailable'));
             return { loginCode: 'ABCD-EFGH', username: null };
         });
         const user = userEvent.setup();
