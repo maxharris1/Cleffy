@@ -291,8 +291,17 @@ export class PlaybackEngine {
             this.watchStateChanges(ctx);
         }
         const ctx = this.ctx;
-        await ctx.resume().catch(() => undefined);
+        try {
+            await ctx.resume();
+        } catch {
+            // ctx.state decides: a redundant resume can reject while the clock runs.
+        }
         if (this.pendingPlay !== request) {
+            return;
+        }
+        if (ctx.state !== 'running') {
+            this.pendingPlay = null;
+            this.onWarning?.('audio_context_unavailable');
             return;
         }
         if (!this.buffers) {
