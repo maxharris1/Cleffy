@@ -134,6 +134,8 @@ const codeResult = (displayName: string) => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    // A snapshot an earlier test left saving must not land in this test's cache.
+    outletContext.userId = `teacher-${crypto.randomUUID()}`;
     listRoster.mockResolvedValue([]);
     listAssignmentsForStudents.mockResolvedValue(new Map());
 });
@@ -227,7 +229,7 @@ describe('RosterPage', () => {
 
     it('serves the cached roster with its counts when the network fails, error beside it', async () => {
         await getDb().rosterCache.put({
-            userId: 'teacher-1',
+            userId: outletContext.userId,
             students: [student('s1', 'Ada Lovelace', { claimed_at: '2026-08-02T00:00:00Z' })],
             assignmentCounts: [['s1-user', 3]],
             cachedAt: '2026-08-29T00:00:00Z',
@@ -445,7 +447,7 @@ describe('RosterPage', () => {
         const user = userEvent.setup();
         const existing = student('s0', 'Existing Student');
         await getDb().rosterCache.put({
-            userId: 'teacher-1',
+            userId: outletContext.userId,
             students: [existing],
             assignmentCounts: [['s0-user', 1]],
             cachedAt: '2026-08-29T00:00:00Z',
@@ -581,7 +583,7 @@ describe('RosterPage', () => {
         const user = userEvent.setup();
         const existing = student('s0', 'Existing Student');
         await getDb().rosterCache.put({
-            userId: 'teacher-1',
+            userId: outletContext.userId,
             students: [existing],
             assignmentCounts: [['s0-user', 2]],
             cachedAt: '2026-08-29T00:00:00Z',
@@ -603,13 +605,18 @@ describe('RosterPage', () => {
             const card = await screen.findByRole('dialog', { name: 'Setup card' });
             await user.click(within(card).getByRole('button', { name: 'Done' }));
             await screen.findByRole('link', { name: /Ada Lovelace/ });
-            await waitFor(async () => expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(2));
+            await waitFor(async () =>
+                expect((await getDb().rosterCache.get(outletContext.userId))?.students).toHaveLength(2),
+            );
 
             await act(async () => {
                 firstAssignments.resolve(new Map([['s0-user', [rosterAssignment('doc-1', 'Prelude', 's0-user')]]]));
             });
             await waitFor(async () =>
-                expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toContainEqual(['s0-user', 1]),
+                expect((await getDb().rosterCache.get(outletContext.userId))?.assignmentCounts).toContainEqual([
+                    's0-user',
+                    1,
+                ]),
             );
             unmount();
 
@@ -626,7 +633,7 @@ describe('RosterPage', () => {
     it('keeps known counts when the roster read lands before the cache and the assignment read fails', async () => {
         const ada = student('s1', 'Ada Lovelace');
         await getDb().rosterCache.put({
-            userId: 'teacher-1',
+            userId: outletContext.userId,
             students: [ada],
             assignmentCounts: [['s1-user', 3]],
             cachedAt: '2026-08-29T00:00:00Z',
@@ -657,7 +664,7 @@ describe('RosterPage', () => {
             const user = userEvent.setup();
             const existing = student('s0', 'Existing Student');
             await getDb().rosterCache.put({
-                userId: 'teacher-1',
+                userId: outletContext.userId,
                 students: [existing],
                 assignmentCounts: [['s0-user', seededCount]],
                 assignmentRevs: [['s0-user', 'prior-rev']],
@@ -681,16 +688,24 @@ describe('RosterPage', () => {
                 await user.click(within(card).getByRole('button', { name: 'Done' }));
                 await screen.findByRole('link', { name: /Ada Lovelace/ });
                 await waitFor(async () =>
-                    expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(2),
+                    expect((await getDb().rosterCache.get(outletContext.userId))?.students).toHaveLength(2),
                 );
 
-                await persistAssignmentChange('teacher-1', 's0-user', {
-                    basis: await readRosterCacheBasis('teacher-1'),
+                await persistAssignmentChange(outletContext.userId, 's0-user', {
+                    basis: await readRosterCacheBasis(outletContext.userId),
                     from: 2,
                     to: 1,
                 });
-                await persistAssignmentCount('teacher-1', 's0-user', 1, await readRosterCacheBasis('teacher-1'));
-                expect((await getDb().rosterCache.get('teacher-1'))?.assignmentCounts).toContainEqual(['s0-user', 1]);
+                await persistAssignmentCount(
+                    outletContext.userId,
+                    's0-user',
+                    1,
+                    await readRosterCacheBasis(outletContext.userId),
+                );
+                expect((await getDb().rosterCache.get(outletContext.userId))?.assignmentCounts).toContainEqual([
+                    's0-user',
+                    1,
+                ]);
 
                 await act(async () => {
                     firstAssignments.resolve(
@@ -722,7 +737,7 @@ describe('RosterPage', () => {
                     const secondCard = await screen.findByRole('dialog', { name: 'Setup card' });
                     await user.click(within(secondCard).getByRole('button', { name: 'Done' }));
                     await waitFor(async () =>
-                        expect((await getDb().rosterCache.get('teacher-1'))?.students).toHaveLength(3),
+                        expect((await getDb().rosterCache.get(outletContext.userId))?.students).toHaveLength(3),
                     );
                 }
                 unmount();

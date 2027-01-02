@@ -1,10 +1,12 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { type AddressInfo, createServer, type Server } from 'node:net';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { getClosedPort } from './closedPort';
 
 const ROOT = process.cwd();
 const BOOT = join(ROOT, 'scripts/qa/boot-lane.sh');
@@ -37,10 +39,7 @@ describe('scripts/qa/boot-lane.sh', () => {
     let appPort: number;
 
     beforeEach(async () => {
-        const probe = createServer();
-        await new Promise<void>((ready) => probe.listen(0, '127.0.0.1', ready));
-        appPort = (probe.address() as AddressInfo).port;
-        await new Promise<void>((done) => probe.close(() => done()));
+        appPort = await getClosedPort();
         dir = mkdtempSync(join(tmpdir(), 'boot-lane-'));
         lane = join(dir, 'lane');
         envFile = join(lane, 'supabase/functions/.env');
