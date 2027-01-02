@@ -1059,19 +1059,17 @@ const hasOneOrTwoStaves = (part: Elem): boolean =>
 /** A number as the score writes it, and as `childInt` reads it for playback: `12.75` plays as 12. */
 interface PlayedNumber {
     written: number;
+    exact: PositiveDecimal;
     played: number;
 }
 
 /** Null when the number is missing, repeated, damaged, too large or plays as less than 1. */
 const playedNumber = (parent: Elem, name: string): PlayedNumber | null => {
     const element = soleChild(parent, name);
+    const exact = element && exactPositiveDecimal(element);
     const played = childInt(parent, name);
-    return element &&
-        isWrittenAs(element, SIGNED_DECIMAL_RE) &&
-        played !== null &&
-        played > 0 &&
-        Number.isSafeInteger(played)
-        ? { written: Number(element.textContent), played }
+    return exact && played !== null && played > 0 && Number.isSafeInteger(played)
+        ? { written: Number(element.textContent), exact, played }
         : null;
 };
 
@@ -1083,6 +1081,20 @@ const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNu
     return ticks > 0 && ticks === ticksOf(duration.written, divisions.written);
 };
 
+interface WrittenLength {
+    duration: PlayedNumber;
+    divisions: PlayedNumber;
+}
+
+/** Exact, because ticks hide small differences and dividing decimals can make equal lengths differ. */
+const isLonger = (a: WrittenLength, b: WrittenLength): boolean => {
+    const crossed = (x: WrittenLength, y: WrittenLength): bigint =>
+        x.duration.exact.digits *
+        y.divisions.exact.digits *
+        10n ** BigInt(y.duration.exact.scale + x.divisions.exact.scale);
+    return crossed(a, b) > crossed(b, a);
+};
+
 /**
  * Whether scanPart would emit at least one main note whose pitch, staff and length are read whole.
  * scanPart also plays `12abc` as 12, which is too weak a reason to switch parts. Decimal divisions are
@@ -1092,10 +1104,10 @@ const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNu
 const hasUndamagedSoundingNote = (part: Elem): boolean => {
     let found = false;
     let staves = 1;
-    let divisions: PlayedNumber | null = { written: 1, played: 1 };
+    let divisions: PlayedNumber | null = { written: 1, exact: { digits: 1n, scale: 0 }, played: 1 };
     for (const measure of childElements(part, 'measure')) {
-        /** Written ticks of the note a chord tone would join; 0 when there is none. */
-        let joinedTicks = 0;
+        /** Length of the note a chord tone would join. */
+        let joined: WrittenLength | null = null;
         for (const child of childElements(measure)) {
             if (child.nodeName === 'attributes') {
                 staves = childInt(child, 'staves') ?? staves;
@@ -1108,14 +1120,15 @@ const hasUndamagedSoundingNote = (part: Elem): boolean => {
                 if (!keepsLength && divisions?.written !== divisions?.played && firstChild(child, 'duration')) {
                     return false;
                 }
-                const ticks =
+                const length: WrittenLength | null =
                     duration && divisions && child.nodeName === 'note' && isUndamagedTimedNote(child, staves)
-                        ? ticksOf(duration.written, divisions.written)
-                        : 0;
+                        ? { duration, divisions }
+                        : null;
                 if (!firstChild(child, 'chord')) {
-                    joinedTicks = ticks;
+                    joined = length;
                 }
-                found ||= keepsLength && ticks > 0 && ticks <= joinedTicks && isSounding(child);
+                found ||=
+                    keepsLength && isSounding(child) && length !== null && joined !== null && !isLonger(length, joined);
             }
         }
     }

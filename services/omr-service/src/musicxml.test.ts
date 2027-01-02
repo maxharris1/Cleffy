@@ -2860,6 +2860,21 @@ describe('explicit cue notes', () => {
                     ],
                     ['real chord tone shorter than its cue', attrs(2) + LONG_CUE + JOINED_G4.replace('>12<', '>8<')],
                     [
+                        'real chord tone exactly as long as its cue at fine divisions',
+                        attrs(2, 1024) + (LONG_CUE + JOINED_G4).replaceAll('>12<', '>3072<'),
+                    ],
+                    [
+                        'real chord tone one division shorter than its cue',
+                        attrs(2, 1024) + LONG_CUE.replace('>12<', '>3072<') + JOINED_G4.replace('>12<', '>3071<'),
+                    ],
+                    [
+                        'real chord tone as long as its cue in new decimal divisions',
+                        attrs(2) +
+                            LONG_CUE +
+                            '<attributes><divisions>4.1</divisions></attributes>' +
+                            JOINED_G4.replace('>12<', '>12.3<'),
+                    ],
+                    [
                         'real chord tone joined to a cue of fractional length',
                         attrs(2) + LONG_CUE.replace('>12<', '>12.5<') + JOINED_G4,
                     ],
@@ -3034,6 +3049,36 @@ describe('explicit cue notes', () => {
                 `a chord tone with ${label}`,
                 { name: 'Piano II', measures: [...measures] },
             ]),
+            [
+                'a longer chord tone rounded to the same tick',
+                {
+                    name: 'Piano II',
+                    measures: [
+                        attrs(2, 1024) +
+                            pitched('B', 4, 3071, { cue: true }) +
+                            pitched('G', 4, 3072).replace('<pitch>', '<chord/><pitch>'),
+                    ],
+                },
+            ],
+            [
+                'a longer chord tone rounded to the same tick in new divisions',
+                {
+                    name: 'Piano II',
+                    measures: [
+                        attrs(2, 1024) +
+                            LONG_CUE.replace('>12<', '>3071<') +
+                            '<attributes><divisions>2048</divisions></attributes>' +
+                            JOINED_G4.replace('>12<', '>6143<'),
+                    ],
+                },
+            ],
+            [
+                'a longer chord tone by less than a floating-point number can hold',
+                {
+                    name: 'Piano II',
+                    measures: [attrs(2) + LONG_CUE + JOINED_G4.replace('>12<', '>12.00000000000000000001<')],
+                },
+            ],
             ...(
                 [
                     [4.25, 12],
@@ -3061,13 +3106,18 @@ describe('explicit cue notes', () => {
             ['only cues', { name: 'Piano II', measures: [attrs(2) + pitched('G', 4, 12, { cue: true })] }],
             ['only grace notes', { name: 'Piano II', measures: [attrs(2) + GRACE + rest(12)] }],
         ])('still fails safely when the alternative has %s', (_label, alternative) => {
-            const xml = scoreOf(cueOnly, alternative);
-            for (const parsed of [parseMusicXmlString(xml), parseMxlFiles([mxlOf(xml)])]) {
-                expect(parsed.notes).toEqual([]);
-                expect(parsed.warnings).toEqual(['multi_part_collapsed']);
-                expect(() => buildScoreData(parsed, syntheticGeometry)).toThrow(
-                    new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
-                );
+            for (const parts of [
+                [cueOnly, alternative],
+                [alternative, cueOnly],
+            ]) {
+                const xml = scoreOf(...parts);
+                for (const parsed of [parseMusicXmlString(xml), parseMxlFiles([mxlOf(xml)])]) {
+                    expect(parsed.notes).toEqual([]);
+                    expect(parsed.warnings).toEqual(['multi_part_collapsed']);
+                    expect(() => buildScoreData(parsed, syntheticGeometry)).toThrow(
+                        new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
+                    );
+                }
             }
         });
 
