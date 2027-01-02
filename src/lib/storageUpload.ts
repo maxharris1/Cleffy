@@ -58,7 +58,7 @@ const failureFor = async (message: string): Promise<string> =>
     uploadFailureMessage(message, isQuotaRefusal(message) ? await fetchStorageUsage() : null);
 
 /** Above this size, use the resumable (TUS) endpoint per Supabase guidance. */
-const TUS_THRESHOLD_BYTES = 6 * 1024 * 1024;
+export const TUS_THRESHOLD_BYTES = 6 * 1024 * 1024;
 
 export interface UploadProgress {
     loaded: number;

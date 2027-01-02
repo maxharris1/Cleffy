@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getDb } from '@/sync/db';
 import type { CachedPdf } from '@/sync/db';
@@ -27,6 +27,7 @@ vi.mock('@/sync/inkRecovery', async (importOriginal) => {
     };
 });
 vi.mock('@/lib/storageUpload', () => ({
+    TUS_THRESHOLD_BYTES: 6 * 1024 * 1024,
     uploadPdfToStorage: vi.fn(async () => undefined),
 }));
 
@@ -41,6 +42,8 @@ const memEntitlements = vi.hoisted(() => new Map<string, unknown>());
 const libraryListClear = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 // Flipped on to simulate WebKit refusing an IndexedDB write (private browsing).
 const cacheFailure = vi.hoisted(() => ({ put: null as Error | null, get: null as Error | null }));
+// Holds the pdfCache write until it resolves.
+const cacheGate = vi.hoisted(() => ({ put: null as Promise<void> | null }));
 // The upload/replace paths kick off a thumbnail render; stubbed so these tests
 // never pull pdf.js in.
 vi.mock('@/features/library/thumbnailService', () => ({
@@ -62,12 +65,15 @@ vi.mock('@/sync/db', () => {
                                 : Promise.resolve(memCache.has(id) ? 1 : 0),
                     }),
                 }),
-                put: (row: { docId: string }) => {
+                put: async (row: { docId: string }) => {
                     if (cacheFailure.put) {
-                        return Promise.reject(cacheFailure.put);
+                        throw cacheFailure.put;
+                    }
+                    if (cacheGate.put) {
+                        await cacheGate.put;
                     }
                     memCache.set(row.docId, row);
-                    return Promise.resolve(row.docId);
+                    return row.docId;
                 },
                 delete: (id: string) => {
                     memCache.delete(id);
@@ -192,6 +198,7 @@ import { libraryMutationEpoch } from '@/features/library/libraryCache';
 import { importImslpPdfToStorage } from '@/features/imslp/imslpApi';
 import { uploadPdfToStorage } from '@/lib/storageUpload';
 import { getSupabase } from '@/lib/supabase';
+import { consumeViewerHandoff, resetViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { cancelBackgroundPdfCache, getCachedPdf, readCachedPdfBytes } from '@/sync/pdfCache';
 
 /**
@@ -234,6 +241,8 @@ interface StubOptions {
     insertDetails?: string | null;
     deleteError?: string;
     updateError?: string;
+    /** Holds the answer to a table update until it resolves. */
+    updateGate?: Promise<void>;
     /** Rows the documents delete reports; 0 is how RLS answers a refused delete. */
     deletedRows?: number;
     /** After a zero-row delete: whether the row is still visible to the caller. */
@@ -475,8 +484,9 @@ const makeStub = (options: StubOptions = {}) => {
                 return {
                     eq: () => {
                         const error = options.updateError ? { message: options.updateError } : null;
-                        return thenable(
-                            { data: null, error },
+                        const answer = { data: null, error };
+                        return Object.assign(
+                            options.updateGate ? options.updateGate.then(() => answer) : Promise.resolve(answer),
                             {
                                 select: () =>
                                     thenable(
@@ -2134,6 +2144,182 @@ describe('uploadDocument commit edge', () => {
         expect(calls.delete).toHaveBeenCalledWith('documents');
         expect(libraryMutationEpoch()).toBe(before + 2);
         expect(libraryListClear).not.toHaveBeenCalled();
+    });
+});
+
+describe('uploadDocument page count', () => {
+    const pdf = (size = 8) => new File([new Uint8Array(size)], 'sonata.pdf', { type: 'application/pdf' });
+    const overThreshold = 6 * 1024 * 1024 + 1;
+    const gate = () => {
+        let open: () => void = () => undefined;
+        const opened = new Promise<void>((resolve) => {
+            open = resolve;
+        });
+        return { open, opened };
+    };
+    /** Long enough for a count that was wrongly started to have reached pdf.js. */
+    const settle = async () => {
+        await Promise.all([import('pdfjs-dist'), import('@/features/viewer/pdf/pdfDocumentOptions')]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const countStarted = vi.fn();
+
+    beforeEach(() => {
+        countStarted.mockReset();
+        pdfjs.pages = 3;
+        pdfjs.gate = { opened: countStarted, release: Promise.resolve() };
+        resetViewerHandoff();
+    });
+    afterEach(() => {
+        pdfjs.pages = null;
+        pdfjs.gate = null;
+        cacheGate.put = null;
+        resetViewerHandoff();
+    });
+
+    it('counts a small file while it uploads, and writes the count only once the upload succeeds', async () => {
+        const calls = makeStub();
+        const upload = gate();
+        vi.mocked(uploadPdfToStorage).mockReturnValue(upload.opened);
+
+        const uploading = uploadDocument(pdf(), 'user-1');
+        await vi.waitFor(() => expect(countStarted).toHaveBeenCalledTimes(1));
+        await settle();
+        expect(calls.update).not.toHaveBeenCalled();
+        expect(memCache.size).toBe(0);
+
+        upload.open();
+        const { document } = await uploading;
+        expect(document.page_count).toBe(3);
+        expect(calls.update).toHaveBeenCalledExactlyOnceWith('documents', { page_count: 3 });
+        expect(countStarted).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read or count a large file until its upload has finished', async () => {
+        const calls = makeStub();
+        const upload = gate();
+        vi.mocked(uploadPdfToStorage).mockReturnValue(upload.opened);
+        const file = pdf(overThreshold);
+        const read = vi.spyOn(file, 'arrayBuffer');
+
+        const uploading = uploadDocument(file, 'user-1');
+        await vi.waitFor(() => expect(uploadPdfToStorage).toHaveBeenCalled());
+        await settle();
+        expect(read).not.toHaveBeenCalled();
+        expect(countStarted).not.toHaveBeenCalled();
+
+        upload.open();
+        await uploading;
+        expect(countStarted).toHaveBeenCalledTimes(1);
+        expect(calls.update).toHaveBeenCalledExactlyOnceWith('documents', { page_count: 3 });
+    });
+
+    it.each([
+        ['the count succeeds', false],
+        ['the file cannot be read', true],
+    ])('a failed upload removes the row and leaves nothing behind when %s', async (_name, readFails) => {
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        try {
+            const calls = makeStub();
+            const upload = gate();
+            vi.mocked(uploadPdfToStorage).mockReturnValue(
+                upload.opened.then(() => {
+                    throw new Error('storage down');
+                }),
+            );
+            const file = pdf();
+            const read = vi.spyOn(file, 'arrayBuffer');
+            if (readFails) {
+                read.mockRejectedValue(new Error('file gone'));
+            }
+
+            const uploading = uploadDocument(file, 'user-1');
+            const refused = expect(uploading).rejects.toThrow('storage down');
+            await vi.waitFor(() => expect(read).toHaveBeenCalled());
+            await settle();
+            upload.open();
+            await refused;
+            await settle();
+
+            expect(calls.delete).toHaveBeenCalledExactlyOnceWith('documents');
+            expect(calls.update).not.toHaveBeenCalled();
+            expect(memCache.size).toBe(0);
+            expect(unhandled).not.toHaveBeenCalled();
+        } finally {
+            process.off('unhandledRejection', unhandled);
+        }
+    });
+
+    it('still opens a score whose pages could not be counted', async () => {
+        const calls = makeStub();
+        pdfjs.pages = null;
+        const { document } = await uploadDocument(pdf(), 'user-1');
+        expect(document.page_count).toBeNull();
+        expect(calls.update).not.toHaveBeenCalled();
+        const handoff = consumeViewerHandoff(document.id);
+        expect(handoff?.doc.page_count).toBeNull();
+        expect(handoff?.bytes?.byteLength).toBe(8);
+        expect(memCache.has(document.id)).toBe(true);
+    });
+
+    it('never starts pdf.js for a refused insert', async () => {
+        makeStub({ insertError: 'limit_reached', insertDetails: null });
+        const file = pdf();
+        const read = vi.spyOn(file, 'arrayBuffer');
+        const err = await uploadDocument(file, 'user-1').catch((e: unknown) => e);
+        await settle();
+        expect(isLimitReachedError(err)).toBe(true);
+        expect(read).not.toHaveBeenCalled();
+        expect(countStarted).not.toHaveBeenCalled();
+        expect(uploadPdfToStorage).not.toHaveBeenCalled();
+    });
+
+    it('logs a refused page_count write, and still resolves and caches', async () => {
+        makeStub({ updateError: 'service unavailable' });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const { document } = await uploadDocument(pdf(), 'user-1');
+            expect(warn).toHaveBeenCalledWith('Could not persist page_count', 'service unavailable');
+            expect(memCache.has(document.id)).toBe(true);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('waits for both the page_count write and the offline copy, started together', async () => {
+        const update = gate();
+        const cache = gate();
+        const calls = makeStub({ updateGate: update.opened });
+        cacheGate.put = cache.opened;
+        const done = vi.fn();
+
+        const uploading = uploadDocument(pdf(), 'user-1');
+        void uploading.then(done);
+        await vi.waitFor(() => expect(calls.update).toHaveBeenCalled());
+        cache.open();
+        // The offline copy lands while the update is still unanswered.
+        await vi.waitFor(() => expect(memCache.size).toBe(1));
+        await settle();
+        expect(done).not.toHaveBeenCalled();
+        update.open();
+        await uploading;
+    });
+
+    it('does not return before the offline copy is written', async () => {
+        const cache = gate();
+        const calls = makeStub();
+        cacheGate.put = cache.opened;
+        const done = vi.fn();
+
+        const uploading = uploadDocument(pdf(), 'user-1');
+        void uploading.then(done);
+        await vi.waitFor(() => expect(calls.update).toHaveBeenCalled());
+        await settle();
+        expect(done).not.toHaveBeenCalled();
+        cache.open();
+        const { document } = await uploading;
+        expect(memCache.has(document.id)).toBe(true);
     });
 });
 
