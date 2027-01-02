@@ -58,6 +58,7 @@ class MockSource {
     readonly stopTimes: number[] = [];
     onended: (() => void) | null = null;
     output?: MockGain;
+    constructor(readonly createdAt = 0) {}
     connect(gain: MockGain): void {
         this.output = gain;
     }
@@ -97,7 +98,6 @@ class MockOscillator {
 
 class MockContext implements AudioContextLike {
     currentTime = 0;
-    readonly sampleRate = 48000;
     state = 'running';
     destination = {};
     readonly gains: MockGain[] = [];
@@ -105,13 +105,14 @@ class MockContext implements AudioContextLike {
     readonly oscillators: MockOscillator[] = [];
     onstatechange: (() => void) | null = null;
     resumeImpl: (() => Promise<void>) | null = null;
+    constructor(readonly sampleRate = 48000) {}
     createGain(): MockGain {
         const gain = new MockGain();
         this.gains.push(gain);
         return gain;
     }
     createBufferSource(): MockSource {
-        const source = new MockSource();
+        const source = new MockSource(this.currentTime);
         this.sources.push(source);
         return source;
     }
@@ -170,10 +171,57 @@ const paramValuesDuring = (param: MockParam, source: MockSource, sampleRate: num
     return [...values];
 };
 
+/** Like Chromium, a gain's automation advances only on the frames that are read. */
+const gainReader = (param: MockParam, sampleRate: number) => {
+    const upcoming = [...param.events];
+    let { value } = param;
+    let ramp: ParamEvent | undefined;
+    return (time: number): number => {
+        if (ramp) {
+            value += (ramp.target - value) * (1 - Math.exp(-1 / (sampleRate * (ramp.timeConstant ?? 0))));
+        }
+        for (let event = upcoming[0]; event && event.time <= time; event = upcoming[0]) {
+            upcoming.shift();
+            ramp = event.kind === 'target' ? event : undefined;
+            value = event.kind === 'set' ? event.target : value;
+        }
+        return value;
+    };
+};
+
+/** Chromium stops processing a bus that no source feeds. */
+const renderConstantSignal = (ctx: MockContext, bus: MockGain | undefined, seconds: number): Float64Array => {
+    if (!bus) {
+        throw new Error('expected a hand bus');
+    }
+    const { sampleRate } = ctx;
+    const samples = new Float64Array(Math.floor(seconds * sampleRate));
+    const readBus = gainReader(bus.gain, sampleRate);
+    const voices = ctx.sources.flatMap((source) =>
+        source.output?.output === bus ? [{ source, read: gainReader(source.output.gain, sampleRate) }] : [],
+    );
+    for (let quantum = 0; quantum < samples.length; quantum += RENDER_QUANTUM_FRAMES) {
+        const quantumAt = quantum / sampleRate;
+        const feeding = voices.filter(({ source }) => source.createdAt <= quantumAt && quantumAt < source.stoppedAt);
+        if (feeding.length === 0) {
+            continue;
+        }
+        for (let frame = quantum; frame < Math.min(quantum + RENDER_QUANTUM_FRAMES, samples.length); frame++) {
+            const time = frame / sampleRate;
+            const input = feeding
+                .filter(({ source }) => (source.startedAt ?? Infinity) <= time && time < source.stoppedAt)
+                .reduce((sum, { read }) => sum + read(time), 0);
+            samples[frame] = input * readBus(time);
+        }
+    }
+    return samples;
+};
+
 const makeEngine = (overrides?: {
     bpm?: number;
     score?: typeof tinyScore;
     attackLagSec?: number;
+    sampleRate?: number;
     buffers?: PianoBuffers;
     createContext?: () => AudioContextLike;
     loadBuffers?: (ctx: AudioContextLike) => Promise<PianoBuffers>;
@@ -182,7 +230,7 @@ const makeEngine = (overrides?: {
     onPositionJump?: () => void;
     onWarning?: (code: string) => void;
 }) => {
-    const ctx = new MockContext();
+    const ctx = new MockContext(overrides?.sampleRate);
     if (overrides?.resume) {
         ctx.resumeImpl = overrides.resume;
     }
@@ -4988,6 +5036,141 @@ describe.each([
     });
 });
 
+describe.each([44100, 48000])('hand levels on a reused graph at %i Hz', (sampleRate) => {
+    const hands = [
+        { name: 'RH', hand: 0, other: 1 },
+        { name: 'LH', hand: 1, other: 0 },
+    ] as const;
+    const SECOND_CHORD_TICK = 2880;
+    const LAG = 0.023;
+    const ATTACK_S = 0.1;
+
+    const chord = (t: number, d: number): typeof tinyScore.notes => [
+        { t, d, p: 72, h: 0, v: 1 },
+        { t, d, p: 48, h: 1, v: 1 },
+    ];
+
+    const playChords = async (notes: typeof tinyScore.notes, attackLagSec: number) => {
+        const { ctx, engine } = makeEngine({ sampleRate, attackLagSec, score: { ...silentScore(4), notes } });
+        await engine.play();
+        const advanceTo = async (time: number) => {
+            await advance(ctx, time - ctx.currentTime);
+            for (const source of ctx.sources) {
+                if (source.stoppedAt <= ctx.currentTime) {
+                    source.onended?.();
+                }
+            }
+        };
+        const render = (): [Float64Array, Float64Array] => [
+            renderConstantSignal(ctx, ctx.gains[BUS_RH], ctx.currentTime),
+            renderConstantSignal(ctx, ctx.gains[BUS_LH], ctx.currentTime),
+        ];
+        return { ctx, engine, advanceTo, render };
+    };
+
+    const attackAfter = (time: number, hand: 0 | 1, rendered: [Float64Array, Float64Array]) => {
+        const from = Math.ceil(time * sampleRate);
+        const reference = rendered[hand === 0 ? 1 : 0];
+        const first = reference.findIndex((sample, frame) => frame >= from && sample !== 0);
+        expect(first).toBeGreaterThan(from);
+        const during = (samples: Float64Array) => samples.subarray(first, first + Math.round(ATTACK_S * sampleRate));
+        return { selected: during(rendered[hand]), reference: during(reference) };
+    };
+
+    const expectLevel = (samples: Float64Array, level: number, tolerance = 0) => {
+        expect(samples.length).toBeGreaterThan(0);
+        expect(samples.reduce((worst, sample) => Math.max(worst, Math.abs(sample - level)), 0)).toBeLessThanOrEqual(
+            tolerance,
+        );
+    };
+
+    const editRapidly = (ctx: MockContext, engine: PlaybackEngine, hand: 0 | 1, endMuted: boolean) => {
+        const edits = [
+            () => engine.setHandMuted(hand, true),
+            () => engine.setHandMuted(hand, false),
+            () => engine.setHandVolume(hand, 0.35),
+            () => engine.setHandMuted(hand, true),
+            () => engine.setHandMuted(hand, false),
+            ...(endMuted ? [() => engine.setHandMuted(hand, true)] : []),
+        ];
+        for (const [i, edit] of edits.entries()) {
+            ctx.currentTime += i > 0 ? 0.009 : 0;
+            edit();
+        }
+    };
+
+    describe.each(hands)('$name', ({ hand, other }) => {
+        it.each(
+            [0, 0.011, LAG].flatMap((attackLagSec) => [
+                { setting: 'muted', level: 0, attackLagSec },
+                { setting: 'zero', level: 0, attackLagSec },
+                { setting: 'quarter', level: 0.25, attackLagSec },
+                { setting: 'untouched', level: 1, attackLagSec },
+            ]),
+        )('replays $setting from the first sample, $attackLagSec s lead', async ({ setting, level, attackLagSec }) => {
+            const { ctx, engine, advanceTo, render } = await playChords(chord(0, 960), attackLagSec);
+            await advanceTo(0.34);
+            engine.pause();
+            engine.seek(0);
+            await advanceTo(0.75);
+            if (setting === 'muted') {
+                engine.setHandMuted(hand, true);
+            } else if (setting !== 'untouched') {
+                engine.setHandVolume(hand, level);
+            }
+            await advanceTo(1.4);
+            const replayAt = ctx.currentTime;
+            await engine.play({ countIn: false });
+            await advanceTo(1.8);
+
+            const { selected, reference } = attackAfter(replayAt, hand, render());
+            expectLevel(selected, level);
+            expectLevel(reference, 1);
+        });
+
+        describe.each([
+            { ending: 'unmuted', endMuted: false, level: 0.35 },
+            { ending: 'muted', endMuted: true, level: 0 },
+        ])('rapid edits ending $ending', ({ endMuted, level }) => {
+            it('glide on a held note to the latest level and stay there', async () => {
+                const { ctx, engine, advanceTo, render } = await playChords(chord(0, 3840), 0);
+                await advanceTo(0.5);
+                const editedAt = ctx.currentTime;
+                editRapidly(ctx, engine, hand, endMuted);
+                await advanceTo(1.8);
+
+                const rendered = render();
+                const live = rendered[hand].subarray(Math.floor((editedAt - 0.1) * sampleRate));
+                const largestStep = live.reduce(
+                    (largest, sample, i) => Math.max(largest, Math.abs(sample - (live[i - 1] ?? sample))),
+                    0,
+                );
+                expect(largestStep).toBeGreaterThan(0);
+                expect(largestStep).toBeLessThanOrEqual(1 / (0.02 * sampleRate));
+                expectLevel(live.subarray(Math.ceil(0.5 * sampleRate)), level, 1e-4);
+                expectLevel(rendered[other].subarray(Math.ceil(0.1 * sampleRate)), 1);
+            });
+
+            it.each([
+                { when: 'during a rest', editAt: 0.9, seekAt: 1.3 },
+                { when: 'as the last note dies away', editAt: 0.605, seekAt: 0.69 },
+            ])('made $when hold from the first sample of the next attack', async ({ editAt, seekAt }) => {
+                const notes = [...chord(0, 240), ...chord(SECOND_CHORD_TICK, 480)];
+                const { ctx, engine, advanceTo, render } = await playChords(notes, LAG);
+                await advanceTo(editAt);
+                editRapidly(ctx, engine, hand, endMuted);
+                await advanceTo(seekAt);
+                engine.seek(SECOND_CHORD_TICK);
+                await advanceTo(seekAt + 0.4);
+
+                const { selected, reference } = attackAfter(seekAt, hand, render());
+                expectLevel(selected, level);
+                expectLevel(reference, 1);
+            });
+        });
+    });
+});
+
 describe('audio context creation failure recovery', () => {
     const study38: typeof tinyScore = {
         ...silentScore(4, 3, 8),
@@ -6039,8 +6222,8 @@ describe('a live seek before a late timer callback', () => {
 
         const lhBus = ctx.gains[BUS_LH]!;
         const rhBus = ctx.gains[BUS_RH]!;
-        expect(lhBus.gain.events).toContainEqual({ kind: 'target', target: 0, time: seekAt, timeConstant: 0.02 });
-        expect(paramValueAt(lhBus.gain, seekAt + 0.2)).toBeLessThan(0.001);
+        expect(paramValueAt(lhBus.gain, seekAt + 0.05)).toBe(0);
+        expect(paramValueAt(lhBus.gain, seekAt + 0.2)).toBe(0);
         expect(paramValueAt(rhBus.gain, seekAt + 0.05)).toBe(1);
 
         const chord = ctx.sources.slice(sourcesBefore);
