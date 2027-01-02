@@ -118,16 +118,17 @@ Test on a real iPad via a tunnel: `npm run dev -- --host` then `ngrok http 5173`
 
 ## Commands
 
-| Command              | What                                |
-| -------------------- | ----------------------------------- |
-| `npm run dev`        | Dev server                          |
-| `npm run dev:local`  | Dev server on :5173, all interfaces |
-| `npm run build`      | Typecheck + production build        |
-| `npm run preview`    | Serve the production build          |
-| `npm run test`       | Vitest (unit + integration)         |
-| `npm run lint`       | ESLint with autofix                 |
-| `npm run lint:check` | ESLint check only                   |
-| `npm run typecheck`  | TypeScript check                    |
+| Command                | What                                                      |
+| ---------------------- | --------------------------------------------------------- |
+| `npm run dev`          | Dev server                                                |
+| `npm run dev:local`    | Dev server on :5173, all interfaces                       |
+| `npm run build`        | Typecheck + production build                              |
+| `npm run preview`      | Serve the production build                                |
+| `npm run test`         | Vitest (unit + integration)                               |
+| `npm run test:changed` | Vitest, only what your work since `origin/dev` can affect |
+| `npm run lint`         | ESLint with autofix                                       |
+| `npm run lint:check`   | ESLint check only                                         |
+| `npm run typecheck`    | TypeScript check                                          |
 
 Database migrations live in `supabase/migrations/` and are applied with the Supabase CLI
 (`npx supabase link --project-ref <ref>` once, then `npx supabase db push`).
