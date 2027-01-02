@@ -1398,6 +1398,16 @@ describe('what counts as newer than a Generate request', () => {
         },
     );
 
+    it('shows a refusal when a poll after a Retry repeats the stale job already on screen', async () => {
+        const row = processingRow(4);
+        const { result, release } = await generateFrom({ ...row, updated_at: laterThan(row, -30 * 60_000) });
+        await poll();
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+    });
+
     it('shows a refusal when the first row a poll found is a stale job', async () => {
         hold<Row>('status');
         const { result } = renderAnalysis();
