@@ -2,7 +2,17 @@
 // Rebuilds the PDF with cleanup patches (and stripped, now-native PDF
 // annotations) off the main thread — same worker shape as exportWorker.
 
-import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, type PDFPage } from 'pdf-lib';
+import {
+    degrees,
+    PDFArray,
+    PDFDict,
+    PDFDocument,
+    PDFName,
+    PDFNumber,
+    PDFRef,
+    type PDFObject,
+    type PDFPage,
+} from 'pdf-lib';
 
 import { normalizeRotation } from '@/features/export/pdfMapping';
 import { computePatchPlacement, resolveVisibleBox, type PdfBox } from '@/features/import/rebuildPlacement';
@@ -74,9 +84,24 @@ const rectOfDict = (dict: PDFDict): [number, number, number, number] | null => {
 const rectsMatch = (a: [number, number, number, number], b: [number, number, number, number]): boolean =>
     a.every((v, i) => Math.abs(v - (b[i] ?? 0)) <= RECT_EPSILON);
 
+/**
+ * Nearest own or inherited page entry. An explicit null ends the search, as in
+ * PDF.js; pdf-lib's getInheritableAttribute skips it and returns the parent's value.
+ */
+const readInherited = (page: PDFPage, name: 'MediaBox' | 'CropBox' | 'Rotate'): PDFObject | undefined => {
+    const entries: PDFObject[] = [];
+    page.node.ascend((node) => {
+        const entry = node.get(PDFName.of(name), true);
+        if (entry) {
+            entries.push(entry);
+        }
+    });
+    return page.doc.context.lookup(entries[0]);
+};
+
 /** Own or inherited page box. pdf-lib's own box accessors throw on malformed entries, which PDF.js ignores. */
 const readPageBox = (page: PDFPage, name: 'MediaBox' | 'CropBox'): PdfBox | undefined => {
-    const box = page.doc.context.lookup(page.node.getInheritableAttribute(PDFName.of(name)));
+    const box = readInherited(page, name);
     if (!(box instanceof PDFArray) || box.size() !== 4) {
         return undefined;
     }
@@ -137,7 +162,8 @@ export const rebuild = async ({ bytes, patches, stripAnnots }: RebuildRequest): 
             continue;
         }
         const image = await doc.embedPng('png' in patch ? patch.png : await encodePatchPng(patch));
-        const rot = normalizeRotation(page.getRotation().angle);
+        const rotate = readInherited(page, 'Rotate');
+        const rot = normalizeRotation(rotate instanceof PDFNumber ? rotate.asNumber() : 0);
         const visibleBox = resolveVisibleBox(readPageBox(page, 'MediaBox'), readPageBox(page, 'CropBox'));
         const placement = computePatchPlacement(rot, visibleBox, patch.bboxNorm);
         page.drawImage(image, {

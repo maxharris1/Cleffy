@@ -1,4 +1,4 @@
-import { decodePDFRawStream, PDFArray, PDFDocument, PDFName, PDFRawStream, type PDFPage } from 'pdf-lib';
+import { decodePDFRawStream, PDFArray, PDFDocument, PDFName, PDFNull, PDFRawStream, type PDFPage } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 
 import { rotatedViewportDims, type PageRotation } from '@/features/export/pdfMapping';
@@ -229,6 +229,55 @@ describe('rebuild', () => {
         expect(node.get(PDFName.of('MediaBox'))).toBeUndefined();
         expect(node.get(PDFName.of('CropBox'))).toBeUndefined();
         expect(String(out.catalog.Pages().lookup(PDFName.of('CropBox')))).toBe('[ 40 0 400 320 ]');
+    });
+
+    // PDF.js stops at the nearest entry even when it is null, so the parent's value must not apply.
+    it.each<[string, unknown, Point]>([
+        ['CropBox', CROP, [100, 128]],
+        ['MediaBox', MEDIA, [153, 316.8]],
+        ['Rotate', 90, [100, 128]],
+    ])('does not inherit a %s the page sets to null', async (key, inherited, expected) => {
+        const out = await rebuildWithPatch(
+            await makePdf(({ doc, node }) => {
+                doc.catalog.Pages().set(PDFName.of(key), doc.context.obj(inherited as number));
+                node.set(PDFName.of(key), PDFNull);
+            }),
+        );
+
+        expectPointsClose([drawnImageOrigin(out)], [expected]);
+    });
+
+    it('does not inherit a root CropBox past a null on an intermediate Pages node', async () => {
+        const out = await rebuildWithPatch(
+            await makePdf(({ doc, node, ref }) => {
+                const root = doc.catalog.Pages();
+                root.set(PDFName.of('CropBox'), doc.context.obj(CROP));
+                const middle = doc.context.register(
+                    doc.context.obj({
+                        Type: 'Pages',
+                        Kids: [ref],
+                        Count: 1,
+                        CropBox: null,
+                        Parent: node.get(PDFName.of('Parent')),
+                    }),
+                );
+                root.set(PDFName.of('Kids'), doc.context.obj([middle]));
+                node.set(PDFName.of('Parent'), middle);
+            }),
+        );
+
+        expectPointsClose([drawnImageOrigin(out)], [[100, 128]]);
+    });
+
+    it('still applies an inherited Rotate the page does not override', async () => {
+        const out = await rebuildWithPatch(
+            await makePdf(({ doc, node }) => {
+                doc.catalog.Pages().set(PDFName.of('Rotate'), doc.context.obj(90));
+                node.set(PDFName.of('CropBox'), doc.context.obj(CROP));
+            }),
+        );
+
+        expectPointsClose([drawnImageOrigin(out)], [[256, 80]]);
     });
 
     it.each([
