@@ -3887,6 +3887,73 @@ describe('cancelled pending play', () => {
         expect(ctx.sources).toHaveLength(tinyScore.notes.length);
         expect(engine.getStatus()).toBe('ended');
     });
+
+    it.each(
+        (['resume (cold)', 'resume (cached)'] as const).flatMap((wait) =>
+            (['pause', 'stop', 'destroy'] as const).flatMap((action) =>
+                (['rejects', 'fulfills'] as const).map((outcome) => ({ wait, action, outcome })),
+            ),
+        ),
+    )(
+        'stays silent when $wait, superseded by $action, later $outcome on a stopped clock',
+        async ({ wait, action, outcome }) => {
+            const onWarning = vi.fn();
+            const { ctx, engine, statuses, loadBuffers, before, playPromise, resolvePending, rejectPending } =
+                await setupPending(wait, { onWarning });
+            const loads = loadBuffers.mock.calls.length;
+            ctx.state = 'suspended';
+
+            engine[action]();
+            const position = engine.getPositionTicks();
+            const status = engine.getStatus();
+            if (outcome === 'rejects') {
+                rejectPending(new DOMException('resume failed', 'InvalidStateError'));
+            } else {
+                resolvePending();
+            }
+            await expect(playPromise).resolves.toBeUndefined();
+            await advance(ctx, 1);
+
+            expect(onWarning).not.toHaveBeenCalled();
+            expect(loadBuffers).toHaveBeenCalledTimes(loads);
+            expect(ctx.sources).toHaveLength(before.sources);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(engine.getPositionTicks()).toBe(position);
+            expect(engine.getStatus()).toBe(status);
+            expect(statuses.slice(before.statuses)).not.toContain('playing');
+        },
+    );
+
+    it('a late resume rejection from a cancelled Play leaves a newer Play alone', async () => {
+        const staleResume = deferred<void>();
+        const onWarning = vi.fn();
+        const { ctx, engine, statuses } = makeEngine({ resume: () => staleResume.promise, onWarning });
+        ctx.state = 'suspended';
+
+        const stale = engine.play();
+        engine.pause();
+        ctx.resumeImpl = async () => {
+            ctx.state = 'running';
+        };
+        await engine.play();
+        await advance(ctx, 1);
+        const sources = ctx.sources.slice();
+        const stopTimes = sources.map((source) => [...source.stopTimes]);
+        const emitted = [...statuses];
+
+        staleResume.reject(new DOMException('resume failed', 'InvalidStateError'));
+        await stale;
+
+        expect(engine.getStatus()).toBe('playing');
+        expect(ctx.sources).toEqual(sources);
+        expect(sources.map((source) => source.stopTimes)).toEqual(stopTimes);
+        expect(statuses).toEqual(emitted);
+        expect(onWarning).not.toHaveBeenCalled();
+        const tick = engine.getPositionTicks();
+        await advance(ctx, 0.5);
+        expect(engine.getPositionTicks()).toBeGreaterThan(tick);
+        engine.destroy();
+    });
 });
 
 describe('the Studio guide against the notes sounding around a loop', () => {
@@ -5433,6 +5500,137 @@ describe('audio context creation failure recovery', () => {
         expect(engine.getStatus()).toBe('playing');
         expect(vi.getTimerCount()).toBe(1);
         engine.destroy();
+    });
+});
+
+describe('resume that leaves the clock stopped', () => {
+    const resumeFailed = () => new DOMException('resume failed', 'InvalidStateError');
+    const startClock = (ctx: MockContext) => {
+        ctx.resume = async () => {
+            ctx.state = 'running';
+        };
+    };
+
+    it.each([false, true])(
+        'keeps the paused place when resume rejects, then plays on the next Play (count-in %s)',
+        async (countIn) => {
+            const onWarning = vi.fn();
+            const { ctx, engine, statuses } = makeEngine({ onWarning });
+            const loop = { startTick: 480, endTick: 4320 };
+            engine.setLoop(loop);
+            engine.seek(480);
+            engine.setHandMuted(1, true);
+            engine.setHandVolume(0, 0.45);
+            engine.setMetronome(true);
+            await engine.play();
+            await advance(ctx, 1);
+            ctx.state = 'suspended';
+            ctx.onstatechange?.();
+            expect(engine.getStatus()).toBe('paused');
+            const pausedAt = engine.getPositionTicks();
+            expect(pausedAt).toBeGreaterThan(480);
+            const sources = ctx.sources.length;
+            const oscillators = ctx.oscillators.length;
+            const emitted = [...statuses];
+
+            ctx.resumeImpl = () => Promise.reject(resumeFailed());
+            await expect(engine.play({ countIn })).resolves.toBeUndefined();
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect(engine.getStatus()).toBe('paused');
+            expect(statuses).toEqual(emitted);
+            expect(engine.getPositionTicks()).toBe(pausedAt);
+            expect(engine.getLoop()).toEqual(loop);
+            expect(ctx.gains[BUS_LH]?.gain.value).toBe(0);
+            expect(ctx.gains[BUS_RH]?.gain.value).toBeCloseTo(0.45, 6);
+            expect(ctx.sources).toHaveLength(sources);
+            expect(ctx.oscillators).toHaveLength(oscillators);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(onWarning.mock.calls).toEqual([['audio_context_unavailable']]);
+
+            startClock(ctx);
+            await engine.play();
+            expect(engine.getStatus()).toBe('playing');
+            await advance(ctx, 0.5);
+            expect(engine.getPositionTicks()).toBeCloseTo(pausedAt + (0.5 - 0.08) / SPT_120, 3);
+            expect(ctx.sources.length).toBeGreaterThan(sources);
+            expect(ctx.oscillators.length).toBeGreaterThan(oscillators);
+            expect(onWarning).toHaveBeenCalledTimes(1);
+            engine.destroy();
+        },
+    );
+
+    const FAILURES: Record<string, (ctx: MockContext) => void> = {
+        rejects: (ctx) => {
+            ctx.state = 'suspended';
+            ctx.resume = () => Promise.reject(resumeFailed());
+        },
+        'throws synchronously': (ctx) => {
+            ctx.state = 'suspended';
+            ctx.resume = () => {
+                throw resumeFailed();
+            };
+        },
+        'fulfills while interrupted': (ctx) => {
+            ctx.state = 'interrupted';
+            ctx.resume = () => Promise.resolve();
+        },
+    };
+
+    it.each(
+        Object.keys(FAILURES).flatMap((failure) =>
+            [true, false].flatMap((cached) => [true, false].map((countIn) => ({ failure, cached, countIn }))),
+        ),
+    )(
+        'neither loads nor schedules when resume $failure (cached $cached, count-in $countIn)',
+        async ({ failure, cached, countIn }) => {
+            const onWarning = vi.fn();
+            const loadBuffers = vi.fn(async () => fakeBuffers());
+            const { ctx, engine, statuses } = makeEngine({ loadBuffers, onWarning });
+            if (cached) {
+                await engine.play();
+                await advance(ctx, 1);
+                engine.pause();
+            }
+            const status = engine.getStatus();
+            const position = engine.getPositionTicks();
+            const loads = loadBuffers.mock.calls.length;
+            const sources = ctx.sources.length;
+            const emitted = [...statuses];
+
+            FAILURES[failure]?.(ctx);
+            await expect(engine.play({ countIn })).resolves.toBeUndefined();
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect(engine.getStatus()).toBe(status);
+            expect(statuses).toEqual(emitted);
+            expect(engine.getPositionTicks()).toBe(position);
+            expect(loadBuffers).toHaveBeenCalledTimes(loads);
+            expect(ctx.sources).toHaveLength(sources);
+            expect(ctx.oscillators).toHaveLength(0);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(onWarning.mock.calls).toEqual([['audio_context_unavailable']]);
+
+            startClock(ctx);
+            await engine.play({ countIn });
+            expect(engine.getStatus()).toBe(countIn ? 'counting' : 'playing');
+            expect(loadBuffers).toHaveBeenCalledTimes(1);
+            await advance(ctx, countIn ? 4.5 : 0.5);
+            expect(engine.getPositionTicks()).toBeGreaterThan(position);
+            expect(onWarning).toHaveBeenCalledTimes(1);
+            engine.destroy();
+        },
+    );
+
+    it('plays normally when a redundant resume rejects on a running context', async () => {
+        const onWarning = vi.fn();
+        const { ctx, engine } = makeEngine({ resume: () => Promise.reject(resumeFailed()), onWarning });
+        await engine.play();
+        expect(engine.getStatus()).toBe('playing');
+        await advance(ctx, 16);
+        expect(ctx.sources).toHaveLength(tinyScore.notes.length);
+        expect(engine.getStatus()).toBe('ended');
+        expect(onWarning).not.toHaveBeenCalled();
     });
 });
 
