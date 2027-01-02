@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAudiveris } from './audiveris.js';
 import { buildScoreData } from './buildScoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
-import { parseMusicXmlString } from './musicxml.js';
+import { parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
 import { scoreDataSchema, TICKS_PER_QUARTER } from './scoreData.js';
 import { buildVerifiedScoreData } from './verifiedScore.js';
@@ -1887,5 +1887,31 @@ describe('buildVerifiedScoreData', () => {
             expect(optical.measures.map((measure) => measure.srcIndex)).toEqual([0, 1, 2, 3, 4]);
             expect(optical.notes.map((note) => note.p)).toEqual([60, 62, 64, 65, 67]);
         });
+    });
+
+    it('matches the optical parser on a synthetic single-part score with an explicit cue', () => {
+        const xml = `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions><time><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><cue/><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <backup><duration>6</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>6</duration><voice>2</voice><type>half</type><dot/><staff>2</staff></note>
+    </measure>
+  </part>
+</score-partwise>`;
+        const mxl = mxlOf(xml);
+        const verifiedXml = buildVerifiedScoreData({ format: 'musicxml', xml });
+        const verifiedMxl = buildVerifiedScoreData({ format: 'mxl', bytes: mxl });
+        const opticalXml = buildScoreData(parseMusicXmlString(xml), null);
+        const opticalMxl = buildScoreData(parseMxlFiles([mxl]), null);
+
+        expect(verifiedMxl).toEqual(verifiedXml);
+        expect(opticalXml).toEqual(verifiedXml);
+        expect(opticalMxl).toEqual(verifiedXml);
     });
 });
