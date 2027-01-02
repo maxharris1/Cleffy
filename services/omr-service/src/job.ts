@@ -28,7 +28,7 @@ import {
     splitSheetRangesOverlapping,
 } from './mergeScoreData.js';
 import type { MovementTempoFacts } from './mergeScoreData.js';
-import { parseMxlFiles } from './musicxml.js';
+import { parseMxlFiles, type NoteWarningMeasures } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
 import type { TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';
@@ -45,7 +45,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-35';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-36';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -366,7 +366,7 @@ const transcribeRangeDetailed = async (
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
     tempoBars?: TempoBar[];
-    uncertainTimedNoteMeasures?: number[];
+    noteWarningMeasures?: NoteWarningMeasures;
 }> => {
     await mkdir(outDir, { recursive: true });
     const result = await runAudiveris(pdfPath, outDir, {
@@ -403,9 +403,7 @@ const transcribeRangeDetailed = async (
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
         movementTempos: musical.movementTempos,
         tempoBars: musical.tempoBars,
-        ...(musical.uncertainTimedNoteMeasures
-            ? { uncertainTimedNoteMeasures: musical.uncertainTimedNoteMeasures }
-            : {}),
+        ...(musical.noteWarningMeasures ? { noteWarningMeasures: musical.noteWarningMeasures } : {}),
     };
 };
 
