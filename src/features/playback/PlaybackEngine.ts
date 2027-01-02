@@ -461,7 +461,8 @@ export class PlaybackEngine {
             const now = this.ctx.currentTime;
             const positionNow = this.getPositionTicks();
             this.strikeOverdueNotes(now);
-            this.cancelClicks();
+            this.cancelClicks('count-in');
+            this.cancelClicks('metronome', now);
             const pending = this.pendingAnchor;
             this.pendingAnchor = null;
             // A fermata holds the playhead on a beat that already sounded on the old map.
