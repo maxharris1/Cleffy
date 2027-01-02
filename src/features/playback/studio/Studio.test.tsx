@@ -795,35 +795,42 @@ describe('Studio', () => {
             vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
         });
 
+        const lazyStudio = (props: Partial<StudioProps>) => (
+            <HostBoundary>
+                <Suspense fallback={null}>
+                    <PdfContext.Provider value={TWO_PAGES}>
+                        <LazyStudio
+                            score={tinyScore}
+                            title="Study"
+                            getEngine={() => null}
+                            onClose={vi.fn()}
+                            {...props}
+                        />
+                    </PdfContext.Provider>
+                </Suspense>
+            </HostBoundary>
+        );
+
         const openStudio = async (props: Partial<StudioProps> = {}) => {
-            const view = render(
-                <HostBoundary>
-                    <Suspense fallback={null}>
-                        <PdfContext.Provider value={TWO_PAGES}>
-                            <LazyStudio
-                                score={tinyScore}
-                                title="Study"
-                                getEngine={() => null}
-                                onClose={vi.fn()}
-                                {...props}
-                            />
-                        </PdfContext.Provider>
-                    </Suspense>
-                </HostBoundary>,
-            );
+            const view = render(lazyStudio(props));
             await screen.findByRole('region', { name: 'Studio' });
             return view;
         };
 
-        const fakePiano = () => {
+        const lazyPiano = (name = 'Fake piano') => {
             const Fake = vi.fn(({ snapshot }: StudioGuideProps) => (
-                <div role="region" aria-label="Fake piano">
+                <div role="region" aria-label={name}>
                     {snapshot.tick}
                 </div>
             ));
             const load = vi.fn(async () => ({ default: Fake as StudioGuideRenderer }));
-            setLocalPiano(lazy(load));
-            return { Fake, load };
+            return { Fake, load, guide: lazy(load) };
+        };
+
+        const fakePiano = () => {
+            const fake = lazyPiano();
+            setLocalPiano(fake.guide);
+            return fake;
         };
 
         const toggle = () => screen.getByRole('button', { name: 'Piano' });
@@ -1051,14 +1058,7 @@ describe('Studio', () => {
             expect(useViewerStore.getState().playbackStatus).toBe('playing');
         });
 
-        it.each<[string, () => Partial<StudioProps>]>([
-            [
-                'no piano is installed',
-                () => {
-                    setLocalPiano(null);
-                    return {};
-                },
-            ],
+        const unavailable: [string, () => Partial<StudioProps>][] = [
             [
                 'reduced motion is on',
                 () => {
@@ -1074,12 +1074,38 @@ describe('Studio', () => {
                     return {};
                 },
             ],
+        ];
+
+        const expectNoToggle = () => {
+            expect(guideArea()).toContainElement(hands());
+            expect(piano()).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+            expect(headerStatuses()).toHaveLength(1);
+        };
+
+        it.each([
+            [
+                'no piano is installed',
+                () => {
+                    setLocalPiano(null);
+                    return {};
+                },
+            ],
+            ...unavailable,
         ])('offers no toggle when %s', async (_case, arrange) => {
             const { load } = fakePiano();
             await openStudio(arrange());
-            expect(hands()).toBeVisible();
-            expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+            expectNoToggle();
             expect(load).not.toHaveBeenCalled();
+        });
+
+        it.each(unavailable)('ignores both a host piano and an installed one when %s', async (_case, arrange) => {
+            const installed = fakePiano();
+            const offered = lazyPiano();
+            await openStudio({ ...arrange(), piano: offered.guide });
+            expectNoToggle();
+            expect(installed.load).not.toHaveBeenCalled();
+            expect(offered.load).not.toHaveBeenCalled();
         });
 
         it('drops an open piano when reduced motion turns on at rest', async () => {
@@ -1118,6 +1144,138 @@ describe('Studio', () => {
             await setReducedMotion(false);
             expectHands();
             expect(Fake).not.toHaveBeenCalled();
+        });
+
+        describe('offered by the host', () => {
+            const openStrict = async (props: Partial<StudioProps>) => {
+                const transport = { play: vi.fn(), pause: vi.fn(), seek: vi.fn() };
+                const engine = Object.assign(engineAt(2400).engine, transport);
+                const host = (next: Partial<StudioProps>) => (
+                    <StrictMode>{lazyStudio({ getEngine: () => engine, ...next })}</StrictMode>
+                );
+                const { rerender } = render(host(props));
+                await screen.findByRole('region', { name: 'Studio' });
+                return { transport, change: (next: Partial<StudioProps>) => act(async () => rerender(host(next))) };
+            };
+
+            it('uses the installed piano when the host says nothing, and loads it only on request', async () => {
+                const { load } = fakePiano();
+                await openStrict({});
+                expectHands();
+                expect(load).not.toHaveBeenCalled();
+                await press();
+                expect(piano()).toBeVisible();
+            });
+
+            it('takes a late offer over an explicit none, and asks again after a queued withdrawal', async () => {
+                const installed = fakePiano();
+                const { load, guide } = lazyPiano();
+                const { change } = await openStrict({ piano: null });
+                expectNoToggle();
+
+                await change({ piano: guide });
+                expectHands();
+                await setStatus('playing');
+                await press();
+                expect(toggle()).toHaveTextContent(/^Piano on pause$/);
+
+                await change({ piano: null });
+                expectNoToggle();
+                await setStatus('paused');
+                expectNoToggle();
+
+                await change({ piano: guide });
+                expectHands();
+                await setStatus('playing');
+                await setStatus('paused');
+                expectHands();
+                expect(load).not.toHaveBeenCalled();
+
+                await press();
+                expect(piano()).toBeVisible();
+                expect(load).toHaveBeenCalledTimes(1);
+                expect(installed.load).not.toHaveBeenCalled();
+            });
+
+            it('never mounts a piano that resolves after it was withdrawn', async () => {
+                const pending = Promise.withResolvers<{ default: StudioGuideRenderer }>();
+                const { Fake } = lazyPiano();
+                const guide = lazy(() => pending.promise);
+                const { change } = await openStrict({ piano: guide });
+                await press();
+                expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+
+                await change({ piano: null });
+                await act(async () => pending.resolve({ default: Fake }));
+                expectNoToggle();
+                await change({ piano: guide });
+                expectHands();
+                expect(Fake).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['renderer', 'open'],
+                ['renderer', 'queued'],
+                ['score', 'open'],
+                ['score', 'queued'],
+            ])('asks again when the %s is replaced while the piano is %s', async (replaced, choice) => {
+                const first = lazyPiano('First piano');
+                const next = replaced === 'renderer' ? lazyPiano() : first;
+                const { transport, change } = await openStrict({ piano: first.guide });
+                const rail = seekRail();
+                fireEvent.click(screen.getByRole('button', { name: 'Mute left hand' }));
+                await setStatus(choice === 'open' ? 'paused' : 'playing');
+                await press();
+                await setStatus('playing');
+                expect(toggle()).toHaveTextContent(choice === 'open' ? /^Piano$/ : /^Piano on pause$/);
+                expect(screen.queryAllByRole('region', { name: 'First piano' })).toHaveLength(
+                    choice === 'open' ? 1 : 0,
+                );
+                first.load.mockClear();
+
+                await change({ piano: next.guide, score: replaced === 'score' ? unplaced(3) : tinyScore });
+                expectHands();
+                expect(useViewerStore.getState().playbackStatus).toBe('playing');
+                expect(seekRail()).toBe(rail);
+                expect(seekRail()).toHaveValue('2400');
+                expect(screen.getByRole('button', { name: 'Mute left hand' })).toHaveAttribute('aria-pressed', 'true');
+                await setStatus('paused');
+                expectHands();
+                expect(next.load).not.toHaveBeenCalled();
+                for (const control of Object.values(transport)) expect(control).not.toHaveBeenCalled();
+                expect(PlaybackEngine).not.toHaveBeenCalled();
+
+                await press();
+                expect(
+                    screen.getByRole('region', { name: replaced === 'renderer' ? 'Fake piano' : 'First piano' }),
+                ).toBeVisible();
+            });
+
+            it('gives way to an explicit guide and asks again once the guide is gone', async () => {
+                const { guide } = lazyPiano();
+                const { change } = await openStrict({ piano: guide });
+                await press();
+                expect(piano()).toBeVisible();
+
+                await change({ piano: guide, guide: () => <p>Supplied guide</p> });
+                expect(guideArea()).toHaveTextContent(/^Supplied guide$/);
+                expect(screen.queryByRole('button', { name: 'Piano' })).toBeNull();
+                await change({ piano: guide });
+                expectHands();
+            });
+
+            it('falls back to the hands when its import fails, and can offer another', async () => {
+                vi.spyOn(console, 'error').mockImplementation(() => undefined);
+                const { change } = await openStrict({ piano: lazy(async () => failure()) });
+                await press();
+                expectHands();
+                expect(screen.queryByText('Host crashed')).toBeNull();
+
+                await change({ piano: lazyPiano().guide });
+                expectHands();
+                await press();
+                expect(piano()).toBeVisible();
+            });
         });
     });
 
