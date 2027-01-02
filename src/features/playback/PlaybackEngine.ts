@@ -36,6 +36,7 @@ const END_ROUNDING_S = 1e-9;
 const TICK_ROUNDING = 1e-7;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
+const FADE_STOP_S = 0.08;
 const RENDER_BLOCK_FRAMES = 128;
 const MAX_ACTIVE_SOURCES = 64;
 
@@ -151,6 +152,7 @@ const earliestOf = (attacks: StartedAttack[]): number => Math.min(...attacks.map
 interface ActiveNote {
     source: AudioBufferSourceLike;
     gain: GainNodeLike;
+    hand: 0 | 1;
     noteIndex: number;
     loopPass: number;
     soundAt: number;
@@ -189,6 +191,8 @@ export class PlaybackEngine {
     private master: GainNodeLike | null = null;
     private handBuses: [GainNodeLike, GainNodeLike] | null = null;
     private clickBus: GainNodeLike | null = null;
+    private readonly handRamping: [boolean, boolean] = [false, false];
+    private readonly handFadingUntil: [number, number] = [0, 0];
 
     private status: PlaybackStatus = 'idle';
     /** The score's tempo map, scaled to the practice tempo. */
@@ -696,7 +700,29 @@ export class PlaybackEngine {
         if (!bus || !this.ctx) {
             return;
         }
-        bus.gain.setTargetAtTime(this.busLevel(hand), this.ctx.currentTime, 0.02);
+        const now = this.ctx.currentTime;
+        const sounding = this.isHandSounding(hand, now);
+        this.handRamping[hand] = sounding;
+        if (sounding) {
+            bus.gain.setTargetAtTime(this.busLevel(hand), now, 0.02);
+        } else {
+            // Chromium suspends a ramp while no source feeds the bus, then resumes it under the next attack.
+            bus.gain.cancelScheduledValues?.(now);
+            bus.gain.setValueAtTime(this.busLevel(hand), now);
+        }
+    }
+
+    private settleIdleRamp(hand: 0 | 1, now: number): void {
+        if (this.handRamping[hand] && !this.isHandSounding(hand, now)) {
+            this.applyBusGain(hand);
+        }
+    }
+
+    private isHandSounding(hand: 0 | 1, now: number): boolean {
+        return (
+            now < this.handFadingUntil[hand] ||
+            [...this.active].some((entry) => entry.hand === hand && entry.soundAt <= now && now < entry.stopAt)
+        );
     }
 
     private startScheduler(): void {
@@ -1140,6 +1166,7 @@ export class PlaybackEngine {
         // trails the click, which reads as the click rushing (pianoSampler:
         // detectAttackLagSec). Never schedule into the past.
         const at = Math.max(ctx.currentTime, beatAt - voice.attackLagSec);
+        this.settleIdleRamp(note.h, ctx.currentTime);
         const source = ctx.createBufferSource();
         source.buffer = voice.buffer;
         source.playbackRate.value = playbackRateFor(note.p, anchor);
@@ -1165,6 +1192,7 @@ export class PlaybackEngine {
         const entry: ActiveNote = {
             source,
             gain,
+            hand: note.h,
             noteIndex,
             loopPass: this.schedulingPass,
             soundAt: at,
@@ -1297,7 +1325,10 @@ export class PlaybackEngine {
         this.active.delete(entry);
         entry.gain.gain.cancelScheduledValues?.(now);
         entry.gain.gain.setTargetAtTime(0, now, 0.02); // declick
-        this.replaceStop(entry.source, now + 0.08);
+        if (now < entry.stopAt) {
+            this.handFadingUntil[entry.hand] = now + FADE_STOP_S;
+        }
+        this.replaceStop(entry.source, now + FADE_STOP_S);
     }
 
     private replaceStop(source: AudioBufferSourceLike, at: number): void {
