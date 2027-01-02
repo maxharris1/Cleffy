@@ -3208,10 +3208,11 @@ describe('played notes read from a damaged pitch or duration', () => {
         return zip.toBuffer();
     };
     const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
-    const unflagged = <T extends { warnings: string[] }>(score: T): T => ({
-        ...score,
-        warnings: score.warnings.filter((code) => code !== CODE),
-    });
+    const unflagged = <T extends { warnings: string[]; uncertainTimedNoteMeasures?: number[] }>(score: T): T => {
+        const copy = { ...score, warnings: score.warnings.filter((code) => code !== CODE) };
+        delete copy.uncertainTimedNoteMeasures;
+        return copy;
+    };
     const readers: [string, (xml: string) => MusicalScore][] = [
         ['raw', parseMusicXmlString],
         ['compressed', (xml) => parseMxlFiles([mxl(xml)])],
@@ -3347,14 +3348,39 @@ describe('played notes read from a damaged pitch or duration', () => {
             tone(pitchOf('C', 4), lasting(3)),
         ],
         [
+            'numeric prefix with trailing BOM in duration',
+            tone(pitchOf('C', 4), lasting('3&#xFEFF;')),
+            tone(pitchOf('C', 4), lasting(3)),
+        ],
+        [
+            'numeric prefix with trailing non-breaking space in duration',
+            tone(pitchOf('C', 4), lasting('2&#160;')),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
             'numeric prefix with trailing junk in octave',
             tone(pitchOf('C', '4x'), lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing non-breaking space in octave',
+            tone(pitchOf('C', '4&#160;'), lasting(2)),
             tone(pitchOf('C', 4), lasting(2)),
         ],
         [
             'numeric prefix with trailing junk in alter',
             tone(pitchOf('F', 4, '<alter>1x</alter>'), lasting(2)),
             tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing BOM in alter',
+            tone(pitchOf('F', 4, '<alter>1&#xFEFF;</alter>'), lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'non-XML space in step',
+            tone('<pitch><step>C&#160;</step><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
         ],
         [
             'retained fractional duration truncated',
@@ -3412,7 +3438,9 @@ describe('played notes read from a damaged pitch or duration', () => {
 
         const damagedMxl = mxl(damagedXml);
         const cleanMxl = mxl(twinXml);
-        expect(flags(parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]).warnings)).toEqual([CODE]);
+        const multiMovement = parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]);
+        expect(flags(multiMovement.warnings)).toEqual([CODE]);
+        expect(multiMovement.uncertainTimedNoteMeasures).toEqual([0, 2]);
 
         const section = (file: Buffer, page: number) => ({
             pages: 'pdf' as const,

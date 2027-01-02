@@ -366,6 +366,7 @@ const transcribeRangeDetailed = async (
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
     tempoBars?: TempoBar[];
+    uncertainTimedNoteMeasures?: number[];
 }> => {
     await mkdir(outDir, { recursive: true });
     const result = await runAudiveris(pdfPath, outDir, {
@@ -402,6 +403,9 @@ const transcribeRangeDetailed = async (
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
         movementTempos: musical.movementTempos,
         tempoBars: musical.tempoBars,
+        ...(musical.uncertainTimedNoteMeasures
+            ? { uncertainTimedNoteMeasures: musical.uncertainTimedNoteMeasures }
+            : {}),
     };
 };
 
