@@ -1353,12 +1353,18 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm === null) {
-                        const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
-                        const perMinute = metronome ? childText(metronome, 'per-minute') : null;
-                        const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
-                        if (Number.isFinite(parsed) && parsed > 0) {
-                            qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                        const tied = tiedMetronomeBpm(child);
+                        if (tied !== null) {
+                            qbpm = tied;
                             tempoSrc = 'metronome';
+                        } else {
+                            const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
+                            const perMinute = metronome ? childText(metronome, 'per-minute') : null;
+                            const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                                qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                                tempoSrc = 'metronome';
+                            }
                         }
                     }
                     if (qbpm !== null) {
@@ -2594,6 +2600,130 @@ const beatUnitToQuarters = (metronome: Elem | null): number => {
         add /= 2;
     }
     return factor;
+};
+
+const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
+
+type DyadicQuarters = { num: bigint; shift: number };
+type PositiveDecimal = { digits: bigint; scale: number };
+
+const addDyadic = (a: DyadicQuarters, b: DyadicQuarters): DyadicQuarters =>
+    a.shift >= b.shift
+        ? { num: a.num + (b.num << BigInt(a.shift - b.shift)), shift: a.shift }
+        : { num: (a.num << BigInt(b.shift - a.shift)) + b.num, shift: b.shift };
+
+const hasNonWhitespaceText = (parent: Elem): boolean => {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+        const node = parent.childNodes[i];
+        if (node && (node.nodeType === 3 || node.nodeType === 4) && !XML_WHITESPACE_RE.test(node.nodeValue ?? '')) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): DyadicQuarters | null => {
+    const raw = unitEl.textContent ?? '';
+    if (childElements(unitEl).length > 0 || NON_XML_SPACE_RE.test(raw)) {
+        return null;
+    }
+    const unit = raw.trim().toLowerCase();
+    const base = Object.hasOwn(BEAT_UNIT_QUARTERS, unit) ? BEAT_UNIT_QUARTERS[unit] : undefined;
+    if (base === undefined) {
+        return null;
+    }
+    for (const dot of dots) {
+        if (childElements(dot).length > 0 || (dot.textContent ?? '') !== '') {
+            return null;
+        }
+    }
+    const dotCount = dots.length;
+    return {
+        num: BigInt(base * 32) * ((1n << BigInt(dotCount + 1)) - 1n),
+        shift: 5 + dotCount,
+    };
+};
+
+const beatUnitTiedGroupQuarters = (group: Elem): DyadicQuarters | null => {
+    if (hasNonWhitespaceText(group)) {
+        return null;
+    }
+    const [unitEl, ...dots] = childElements(group);
+    if (!unitEl || unitEl.nodeName !== 'beat-unit' || dots.some((el) => el.nodeName !== 'beat-unit-dot')) {
+        return null;
+    }
+    return dottedBeatUnitQuarters(unitEl, dots);
+};
+
+const exactPositiveDecimal = (element: Elem): PositiveDecimal | null => {
+    const text = element.textContent ?? '';
+    if (childElements(element).length > 0 || !STANDALONE_SOUND_TEMPO_RE.test(text) || NON_XML_SPACE_RE.test(text)) {
+        return null;
+    }
+    const value = Number(text);
+    if (!Number.isFinite(value) || value <= 0) {
+        return null;
+    }
+    const normalized = text.trim().replace(/^\+/, '');
+    const dot = normalized.indexOf('.');
+    if (dot === -1) {
+        return { digits: BigInt(normalized), scale: 0 };
+    }
+    const frac = normalized.slice(dot + 1).replace(/0+$/, '');
+    return { digits: BigInt(normalized.slice(0, dot) + frac), scale: frac.length };
+};
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/beat-unit-tied/ */
+const tiedMetronomeBpm = (direction: Elem): number | null => {
+    const allMetronomes = direction.getElementsByTagName('metronome');
+    if (allMetronomes.length !== 1) {
+        return null;
+    }
+    const metronome = allMetronomes.item(0) as Elem | null;
+    if (
+        !metronome ||
+        metronome.parentNode?.nodeName !== 'direction-type' ||
+        metronome.parentNode.parentNode !== direction ||
+        hasNonWhitespaceText(metronome)
+    ) {
+        return null;
+    }
+    const children = childElements(metronome);
+    const primaryUnit = children[0];
+    if (!primaryUnit || primaryUnit.nodeName !== 'beat-unit') {
+        return null;
+    }
+    let index = 1;
+    const primaryDots: Elem[] = [];
+    for (let el = children[index]; el?.nodeName === 'beat-unit-dot'; el = children[++index]) {
+        primaryDots.push(el);
+    }
+    const primaryQuarters = dottedBeatUnitQuarters(primaryUnit, primaryDots);
+    if (primaryQuarters === null) {
+        return null;
+    }
+    let totalQuarters = primaryQuarters;
+    let tiedCount = 0;
+    for (let el = children[index]; el?.nodeName === 'beat-unit-tied'; el = children[++index]) {
+        const tiedQuarters = beatUnitTiedGroupQuarters(el);
+        if (tiedQuarters === null) {
+            return null;
+        }
+        totalQuarters = addDyadic(totalQuarters, tiedQuarters);
+        tiedCount++;
+    }
+    const perMinuteEl = children[index];
+    if (tiedCount === 0 || !perMinuteEl || perMinuteEl.nodeName !== 'per-minute' || index !== children.length - 1) {
+        return null;
+    }
+    const rate = exactPositiveDecimal(perMinuteEl);
+    if (rate === null) {
+        return null;
+    }
+    const numerator = rate.digits * totalQuarters.num;
+    const denominator = (10n ** BigInt(rate.scale)) << BigInt(totalQuarters.shift);
+    const qbpm = Number((numerator * 2n + denominator) / (denominator * 2n));
+    return Number.isFinite(qbpm) ? qbpm : null;
 };
 
 /**

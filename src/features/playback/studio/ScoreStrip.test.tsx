@@ -1028,6 +1028,233 @@ describe('bounded high-density preview', () => {
             expect(size(freed)).toEqual([0, 0]);
         }
     });
+
+    describe('races and recovery', () => {
+        const FULL = [3456, 956];
+        const RESIZED = { width: 1700, height: 500 };
+        const RESIZED_FULL = [3396, 939];
+
+        const mountHighDensity = async (props = at(6240), options?: { reactStrictMode?: boolean }) => {
+            box = HIGH_DENSITY_BOX;
+            vi.stubGlobal('devicePixelRatio', 2);
+            const { rasters, value } = fakePdf({}, WIDE_PAGE);
+            const view = await mount(value, props, options);
+            await rasters[0]!.finish();
+            expect(rasters).toHaveLength(2);
+            return { rasters, view, preview: rasters[1]! };
+        };
+        type View = Awaited<ReturnType<typeof mountHighDensity>>['view'];
+
+        const expectShown = (view: View, page: number, dims: number[]) => {
+            expect(view.canvas()).toBeVisible();
+            expect(view.canvas().dataset.stripPage).toBe(String(page - 1));
+            expect(pixelsOn(view.canvas())).toBe(page);
+            expect(size(view.canvas())).toEqual(dims);
+        };
+
+        const expectBlank = (view: View, page: number) => {
+            expect(view.canvas()).not.toBeVisible();
+            expect(view.canvas().dataset.stripPage).toBe(String(page - 1));
+            expect(bitmapOn(view.canvas())).toBeUndefined();
+        };
+
+        const finishesLate = (raster: Raster) => raster.cancel.mockImplementation(() => undefined);
+
+        const pagesOf = (rasters: Raster[]) => rasters.map((raster) => raster.pageNumber);
+
+        it.each(['before', 'after'])('drops a preview when a seek comes %s it settles', async (when) => {
+            const { rasters, view, preview } = await mountHighDensity();
+            if (when === 'after') {
+                await preview.finish();
+            }
+            await view.show(at(4320));
+            expect(preview.cancel).toHaveBeenCalledTimes(1);
+            expect(size(preview.canvas)).toEqual([0, 0]);
+            expectShown(view, 1, FULL);
+
+            view.showNow(at(8160));
+            expectBlank(view, 2);
+            await act(async () => undefined);
+            expect(pagesOf(rasters)).toEqual([1, 2, 2]);
+            expect(size(rasters[2]!.canvas)).toEqual(FULL);
+            await rasters[2]!.finish();
+            expectShown(view, 2, FULL);
+        });
+
+        it('drops a settled preview when the strip is resized before the turn', async () => {
+            const { rasters, view, preview } = await mountHighDensity();
+            await preview.finish();
+            await resize(RESIZED);
+            expect(size(preview.canvas)).toEqual([0, 0]);
+
+            view.showNow(at(8160));
+            expectBlank(view, 2);
+            await act(async () => undefined);
+            expect(pagesOf(rasters)).toEqual([1, 2, 1, 2]);
+            expect(size(rasters[3]!.canvas)).toEqual(RESIZED_FULL);
+            await rasters[3]!.finish();
+            expectShown(view, 2, RESIZED_FULL);
+        });
+
+        it('drops a settled preview when the screen density changes before the turn', async () => {
+            const { rasters, view, preview } = await mountHighDensity();
+            await preview.finish();
+            vi.stubGlobal('devicePixelRatio', 1);
+
+            view.showNow(at(8160));
+            expectBlank(view, 2);
+            await act(async () => undefined);
+            expect(size(preview.canvas)).toEqual([0, 0]);
+            expect(pagesOf(rasters)).toEqual([1, 2, 2]);
+            expect(size(rasters[2]!.canvas)).toEqual([1728, 478]);
+            await rasters[2]!.finish();
+            expectShown(view, 2, [1728, 478]);
+        });
+
+        it.each(['settled', 'pending'])('never shows a %s preview of a replaced document', async (state) => {
+            const { rasters, view, preview } = await mountHighDensity();
+            finishesLate(preview);
+            if (state === 'settled') {
+                await preview.finish();
+            }
+            const opened = fakePdf({}, WIDE_PAGE);
+
+            view.showNow(at(8160), opened.value);
+            expectBlank(view, 2);
+            await act(async () => undefined);
+            expect(size(preview.canvas)).toEqual([0, 0]);
+            if (state === 'pending') {
+                expect(preview.cancel).toHaveBeenCalledTimes(1);
+                await preview.finish();
+                expectBlank(view, 2);
+            }
+
+            expect(pagesOf(opened.rasters)).toEqual([2]);
+            expect(size(opened.rasters[0]!.canvas)).toEqual(FULL);
+            await opened.rasters[0]!.finish();
+            expectShown(view, 2, FULL);
+            expect(bitmapOn(view.canvas())).toEqual({ doc: opened.value.doc, pageNumber: 2 });
+            expect(rasters).toHaveLength(2);
+        });
+
+        it('ignores a preview cancelled by a seek that finishes late', async () => {
+            const { rasters, view, preview } = await mountHighDensity();
+            finishesLate(preview);
+            await view.show(at(4320));
+            expect(preview.cancel).toHaveBeenCalledTimes(1);
+            await preview.finish();
+            expectShown(view, 1, FULL);
+            expect(rasters).toHaveLength(2);
+        });
+
+        it('ignores a preview cancelled by the turn that finishes late', async () => {
+            const { rasters, view, preview } = await mountHighDensity();
+            finishesLate(preview);
+            await view.show(at(8160));
+            expect(preview.cancel).toHaveBeenCalledTimes(1);
+            await preview.finish();
+            expectBlank(view, 2);
+            await rasters[2]!.finish();
+            expectShown(view, 2, FULL);
+            expect(rasters).toHaveLength(3);
+        });
+
+        it('ignores an upgrade cancelled by seeking back that finishes late', async () => {
+            const { rasters, view, preview } = await mountHighDensity();
+            await preview.finish();
+            await view.show(at(8160));
+            const upgrade = rasters[2]!;
+            finishesLate(upgrade);
+
+            await view.show(at(6240));
+            expect(upgrade.cancel).toHaveBeenCalledTimes(1);
+            expectBlank(view, 1);
+            await upgrade.finish();
+            expectBlank(view, 1);
+            expect(pagesOf(rasters)).toEqual([1, 2, 2, 1]);
+            await rasters[3]!.finish();
+            expectShown(view, 1, FULL);
+        });
+
+        it.each([
+            ['ordinary mode', false],
+            ['StrictMode', true],
+        ])('draws the page on demand when the turn outruns its preview in %s', async (_mode, reactStrictMode) => {
+            const { rasters, view, preview } = await mountHighDensity(at(6240), { reactStrictMode });
+            await view.show(at(8160));
+            expectBlank(view, 2);
+            expect(preview.cancel).toHaveBeenCalledTimes(1);
+            expect(size(preview.canvas)).toEqual([0, 0]);
+            expect(size(rasters[2]!.canvas)).toEqual(FULL);
+
+            await rasters[2]!.finish();
+            expectShown(view, 2, FULL);
+            expect(pagesOf(rasters)).toEqual([1, 2, 2]);
+        });
+
+        it('draws the page on demand, without an alert, when its preview failed', async () => {
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            const { rasters, view, preview } = await mountHighDensity();
+            await preview.fail(new Error('preview failed'));
+            expect(view.queryByRole('alert')).toBeNull();
+            expectShown(view, 1, FULL);
+            await view.show(at(6300));
+            expect(rasters).toHaveLength(2);
+
+            await view.show(at(8160));
+            expectBlank(view, 2);
+            expect(view.queryByRole('alert')).toBeNull();
+            expect(pagesOf(rasters)).toEqual([1, 2, 2]);
+            expect(size(rasters[2]!.canvas)).toEqual(FULL);
+            await rasters[2]!.finish();
+            expectShown(view, 2, FULL);
+            expect(view.queryByRole('alert')).toBeNull();
+        });
+
+        it.each(['finished', 'failed', 'still pending'])(
+            'reports a failed full draw after a resize with the preview upgrade %s',
+            async (upgrade) => {
+                vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+                const { rasters, view, preview } = await mountHighDensity();
+                await preview.finish();
+                await view.show(at(8160));
+                if (upgrade === 'finished') {
+                    await rasters[2]!.finish();
+                } else if (upgrade === 'failed') {
+                    await rasters[2]!.fail(new Error('upgrade failed'));
+                }
+                expect(view.canvas()).toBeVisible();
+                expect(view.queryByRole('alert')).toBeNull();
+
+                await resize(RESIZED);
+                expect(pagesOf(rasters)).toEqual([1, 2, 2, 2]);
+                expect(size(rasters[3]!.canvas)).toEqual(RESIZED_FULL);
+                await rasters[3]!.fail(new Error('unreadable page'));
+                for (const tick of [8160, 8200]) {
+                    await view.show(at(tick));
+                    expectBlank(view, 2);
+                    expect(size(view.canvas())).toEqual([0, 0]);
+                    expect(view.getByRole('alert')).toHaveTextContent("Page 2 couldn't render");
+                }
+                expect(rasters).toHaveLength(4);
+            },
+        );
+
+        it('reports a failed full draw of the page sought after a promoted preview', async () => {
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            const { rasters, view, preview } = await mountHighDensity();
+            await preview.finish();
+            await view.show(at(8160));
+            expect(pixelsOn(view.canvas())).toBe(2);
+
+            await view.show(at(6240));
+            await rasters[3]!.fail(new Error('unreadable page'));
+            expectBlank(view, 1);
+            expect(size(view.canvas())).toEqual([0, 0]);
+            expect(view.getByRole('alert')).toHaveTextContent("Page 1 couldn't render");
+            expect(pagesOf(rasters)).toEqual([1, 2, 2, 1]);
+        });
+    });
 });
 
 describe('whole page', () => {
