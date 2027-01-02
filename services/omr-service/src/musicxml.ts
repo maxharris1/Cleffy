@@ -2228,6 +2228,37 @@ interface MeasurePlacement {
     pad: number;
 }
 
+const fillOneBar = (a: RawMeasure, b: RawMeasure, expected: number): boolean =>
+    a.contentTicks > 0 && b.contentTicks > 0 && a.contentTicks + b.contentTicks === expected;
+
+const isBarSplitByRepeat = (a: RawMeasure, b: RawMeasure, expectedA: number, expectedB: number): boolean =>
+    a.repeat.repeatBackward &&
+    (b.repeat.repeatForward || b.isPickup) &&
+    expectedA === expectedB &&
+    fillOneBar(a, b, expectedA);
+
+const complementaryShortBars = (
+    raws: readonly RawMeasure[],
+    sigs: ReadonlyArray<{ num: number; den: number }>,
+): Set<number> => {
+    const keep = new Set<number>();
+    const expectedAt = (pos: number, raw: RawMeasure): number => barTicksOf(sigs[pos] ?? raw.sig);
+
+    const first = raws[0];
+    const last = raws.length - 1;
+    const closing = raws[last];
+    if (last > 0 && first?.isPickup && closing && fillOneBar(first, closing, expectedAt(last, closing))) {
+        keep.add(last);
+    }
+    raws.forEach((raw, pos) => {
+        const next = raws[pos + 1];
+        if (next && isBarSplitByRepeat(raw, next, expectedAt(pos, raw), expectedAt(pos + 1, next))) {
+            keep.add(pos).add(pos + 1);
+        }
+    });
+    return keep;
+};
+
 /**
  * Pad and lay out measures. Pure with respect to notes, so absolute ticks are
  * known before velocities are resolved — which is what lets dynamics be looked
@@ -2239,6 +2270,7 @@ const placeMeasures = (
     ctx: PartContext,
 ): MeasurePlacement[] => {
     const out: MeasurePlacement[] = [];
+    const keptShort = complementaryShortBars(raws, sigs);
     let measureStart = ctx.tickOffset;
 
     for (let pos = 0; pos < raws.length; pos++) {
@@ -2268,7 +2300,7 @@ const placeMeasures = (
             }
         } else if (length <= 0) {
             length = expected;
-        } else if (!raw.isPickup && length < expected) {
+        } else if (!raw.isPickup && length < expected && !keptShort.has(pos)) {
             pad = expected - length;
             ctx.warnings.add('measure_underfull');
             length = expected;

@@ -2082,6 +2082,113 @@ describe('repeat structure', () => {
     });
 });
 
+describe('complementary short bars', () => {
+    const attrs = (num: number, den: number): string =>
+        `<attributes><divisions>4</divisions><time><beats>${num}</beats><beat-type>${den}</beat-type></time></attributes>`;
+    const FORWARD = '<barline location="left"><repeat direction="forward"/></barline>';
+    const BACKWARD = '<barline location="right"><repeat direction="backward"/></barline>';
+
+    interface Bar {
+        ticks: number;
+        implicit?: boolean;
+        forward?: boolean;
+        backward?: boolean;
+    }
+
+    const movement = (bars: Bar[], num = 4, den = 4): string =>
+        wrap(
+            bars
+                .map(
+                    ({ ticks, implicit, forward, backward }, i) =>
+                        `<measure number="${i + 1}"${implicit ? ' implicit="yes"' : ''}>${i === 0 ? attrs(num, den) : ''}` +
+                        `${forward ? FORWARD : ''}${note('C', 4, ticks / 120)}${backward ? BACKWARD : ''}</measure>`,
+                )
+                .join(''),
+        );
+
+    const lengths = (score: { measures: Array<{ dTicks: number }> }): number[] => score.measures.map((m) => m.dTicks);
+    const sum = (ticks: number[]): number => ticks.reduce((total, t) => total + t, 0);
+
+    it.each([
+        { meter: [4, 4] as const, ticks: [480, 1920, 1920, 1440] },
+        { meter: [6, 8] as const, ticks: [240, 1440, 1200] },
+    ])('keeps a closing bar that completes the opening pickup in $meter', ({ meter, ticks }) => {
+        const score = parseMusicXmlString(
+            movement(
+                ticks.map((t, i) => ({ ticks: t, implicit: i === 0 })),
+                ...meter,
+            ),
+        );
+        expect(lengths(score)).toEqual(ticks);
+        expect(score.totalTicks).toBe(sum(ticks));
+        expect(score.warnings).not.toContain('measure_underfull');
+    });
+
+    it.each([
+        { opening: 'a forward repeat', second: { ticks: 480, forward: true } },
+        { opening: 'an implicit pickup', second: { ticks: 480, implicit: true } },
+    ])('keeps both halves of a split-measure repeat when the second opens with $opening', ({ second }) => {
+        const score = parseMusicXmlString(
+            movement([{ ticks: 1920 }, { ticks: 1440, backward: true }, second, { ticks: 1920 }]),
+        );
+        expect(lengths(score)).toEqual([1920, 1440, 480, 1920]);
+        expect(score.totalTicks).toBe(5760);
+        expect(score.warnings).not.toContain('measure_underfull');
+
+        const built = buildScoreData(score, null);
+        expect(lengths(built)).toEqual([1920, 1440, 1920, 1440, 480, 1920]);
+        expect(built.totalTicks).toBe(9120);
+        expect(built.warnings).not.toContain('measure_underfull');
+    });
+
+    it.each([
+        {
+            name: 'an interior bar',
+            bars: [{ ticks: 1920 }, { ticks: 1440 }, { ticks: 1920 }],
+            expected: [1920, 1920, 1920],
+        },
+        {
+            name: 'a closing bar that does not complete the pickup',
+            bars: [{ ticks: 480, implicit: true }, { ticks: 1920 }, { ticks: 960 }],
+            expected: [480, 1920, 1920],
+        },
+        {
+            name: 'a closing bar with no opening pickup',
+            bars: [{ ticks: 1920 }, { ticks: 1920 }, { ticks: 1440 }],
+            expected: [1920, 1920, 1920],
+        },
+        {
+            name: 'a closing bar whose complement is a short first bar that is not a pickup',
+            bars: [{ ticks: 480 }, { ticks: 1920 }, { ticks: 1440 }],
+            expected: [1920, 1920, 1920],
+        },
+        {
+            name: 'an interior bar that completes the pickup',
+            bars: [{ ticks: 480, implicit: true }, { ticks: 1440 }, { ticks: 1920 }],
+            expected: [480, 1920, 1920],
+        },
+        {
+            name: 'a split repeat whose halves overshoot one bar',
+            bars: [{ ticks: 1920 }, { ticks: 1440, backward: true }, { ticks: 960, forward: true }, { ticks: 1920 }],
+            expected: [1920, 1920, 1920, 1920],
+        },
+        {
+            name: 'complementary neighbours with no repeat between them',
+            bars: [{ ticks: 1920 }, { ticks: 1440 }, { ticks: 480 }, { ticks: 1920 }],
+            expected: [1920, 1920, 1920, 1920],
+        },
+        {
+            name: 'a backward repeat followed by a plain short bar',
+            bars: [{ ticks: 1920 }, { ticks: 1440, backward: true }, { ticks: 480 }, { ticks: 1920 }],
+            expected: [1920, 1920, 1920, 1920],
+        },
+    ])('still pads $name', ({ bars, expected }) => {
+        const score = parseMusicXmlString(movement(bars));
+        expect(lengths(score)).toEqual(expected);
+        expect(score.warnings).toContain('measure_underfull');
+    });
+});
+
 describe('explicit ties across overfull bars', () => {
     const START = '<tie type="start"/>';
     const STOP = '<tie type="stop"/>';
