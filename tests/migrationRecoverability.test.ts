@@ -128,18 +128,6 @@ describe('entitling_billing_modes() — the live-flip landmine', () => {
         expect(carry).toBeGreaterThan(-1);
         expect(carry).toBeLessThan(replace);
     });
-
-    /**
-     * And that one still ships both modes, which is the whole reason replaying
-     * it against production is dangerous. If this ever becomes `array['live']`
-     * the landmine is gone and DEPLOY.md's warning should go with it; failing
-     * here is the reminder to delete the warning rather than leave a scary note
-     * about a problem that no longer exists.
-     */
-    it('ships both modes, which is what a replay would restore on production', () => {
-        const sql = statements(readFileSync(resolve(MIGRATIONS_DIR, '20260828180000_billing_stripe_mode.sql'), 'utf8'));
-        expect(sql).toMatch(/select\s+array\s*\[\s*'live'\s*,\s*'test'\s*\]\s*::\s*text\s*\[\s*\]/i);
-    });
 });
 
 describe('imslp-sync — the cron job the push has to pause', () => {

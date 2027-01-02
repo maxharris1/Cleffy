@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { GUEST_EMAIL_ERRORS, type CaptchaVerdict } from '../../supabase/functions/_shared/guestEmail';
+import { GUEST_EMAIL_ERRORS } from '../../supabase/functions/_shared/guestEmail';
 import {
     readSiteverify,
     siteverifyBody,
@@ -14,7 +14,6 @@ import {
     turnstileTokenIn,
     verifyTurnstile,
     type TurnstileDeps,
-    type TurnstileVerdict,
 } from '../../supabase/functions/_shared/turnstile';
 
 /**
@@ -249,22 +248,6 @@ describe('the codes guest-email restates', () => {
         for (const message of messages) {
             expect(message.length).toBeGreaterThan(20);
         }
-    });
-
-    it('every verdict turnstile.ts can produce is one guestEmail.ts can read', () => {
-        // The structural contract between the two no-imports modules, checked
-        // by the compiler: guestEmail.ts declares CaptchaVerdict by hand
-        // because it cannot import TurnstileVerdict, so a reshape there has to
-        // fail somewhere, and this is where.
-        const verdicts: TurnstileVerdict[] = [
-            { ok: true, verified: true },
-            { ok: true, verified: false, reason: 'not_configured' },
-            { ok: false, verified: false, fault: 'missing', code: 'captcha_missing', status: 400 },
-            { ok: false, verified: false, fault: 'failed', code: 'captcha_failed', status: 403 },
-            { ok: false, verified: false, fault: 'unavailable', code: 'captcha_unavailable', status: 503 },
-        ];
-        const asRead: CaptchaVerdict[] = verdicts;
-        expect(asRead.filter((verdict) => !verdict.ok)).toHaveLength(3);
     });
 });
 

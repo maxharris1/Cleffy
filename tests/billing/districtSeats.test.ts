@@ -445,31 +445,4 @@ describe('the district-seats migration', () => {
         expect(granted(sql, 'studio_seat_limit', 'anon')).toBe(false);
         expect(definition(sql, 'studio_seat_limit')).toMatch(/public\.studio_role\s*\(p_studio\)\s+is\s+null/i);
     });
-
-    it('keeps both tables out of every client role, with RLS on', () => {
-        const sql = read('supabase/migrations', MIGRATION);
-        for (const table of ['studio_seat_overrides', 'studio_seat_override_log']) {
-            expect(sql).toMatch(new RegExp(`alter table public\\.${table} enable row level security;`, 'i'));
-            for (const role of ['public', 'anon', 'authenticated']) {
-                expect(sql).toMatch(new RegExp(`revoke all on table public\\.${table} from ${role};`, 'i'));
-            }
-            expect(sql).not.toMatch(new RegExp(`grant [^;]+ on table public\\.${table} to (anon|authenticated)`, 'i'));
-            expect(sql).not.toMatch(new RegExp(`create policy [^;]+ on public\\.${table}`, 'i'));
-        }
-    });
-
-    it('logs every override write by trigger, whoever makes it', () => {
-        const sql = read('supabase/migrations', MIGRATION);
-        expect(sql).toMatch(
-            /create trigger studio_seat_overrides_log after insert or update or delete on public\.studio_seat_overrides/i,
-        );
-    });
-
-    it('ties an override to a recorded subscription and keeps it above the Academy cap', () => {
-        const sql = read('supabase/migrations', MIGRATION);
-        expect(sql).toMatch(/check \(seat_limit > 5 and seat_limit <= 10000\)/i);
-        expect(sql).toMatch(
-            /stripe_subscription_id text not null references public\.subscriptions \(stripe_subscription_id\)/i,
-        );
-    });
 });

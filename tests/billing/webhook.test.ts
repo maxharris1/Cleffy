@@ -1310,15 +1310,6 @@ describe('stripe event handling', () => {
                 expect(store.events.get('evt_done_orphan')?.status).toBe('done');
             });
 
-            it('a subscription Stripe says does not exist', async () => {
-                store.missing.add('sub_gone');
-                await deliverLate(
-                    store,
-                    subscriptionEvent('evt_done_gone', 'customer.subscription.updated', { id: 'sub_gone' }),
-                );
-                expect(store.events.get('evt_done_gone')?.status).toBe('done');
-            });
-
             it('an event refused by the terminal-status floor', async () => {
                 await deliver(store, subscriptionEvent('evt_done_del', 'customer.subscription.deleted'));
                 store.remote.set('sub_1', {

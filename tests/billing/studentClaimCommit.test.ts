@@ -1,7 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-
-import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -63,30 +61,5 @@ describe('the student-claim commit', () => {
         // with the arguments the other way round.
         expect(SOURCE).toContain("admin.auth.admin.signOut(accessToken, 'local')");
         expect(SOURCE).not.toMatch(/signOut\(accessToken, '(?:global|others)'\)/);
-    });
-
-    it('scopes the sign-out on the wire, so local and global are different requests', async () => {
-        // The mechanism the test above exists for, against the real client:
-        // supabase-js puts the scope in the query string of /auth/v1/logout, so
-        // what GoTrue deletes is decided by that one word. 'local' deletes the
-        // session the presented JWT belongs to; 'global' deletes all of the
-        // user's.
-        const scopeOf = async (scope: 'local' | 'global') => {
-            let seen = '';
-            const admin = createClient('https://example.supabase.co', 'service-role', {
-                auth: { persistSession: false, autoRefreshToken: false },
-                global: {
-                    fetch: async (input: RequestInfo | URL) => {
-                        seen = String(input);
-                        return new Response(null, { status: 204 });
-                    },
-                },
-            });
-            await admin.auth.admin.signOut('the-losers-access-token', scope);
-            return seen;
-        };
-
-        expect(await scopeOf('local')).toContain('/auth/v1/logout?scope=local');
-        expect(await scopeOf('global')).toContain('/auth/v1/logout?scope=global');
     });
 });

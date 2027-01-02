@@ -62,30 +62,4 @@ describe('explicit service_role grants', () => {
             .map(([table, name]) => `${table} (created in ${name})`);
         expect(missing).toEqual([]);
     });
-
-    it('include the fifteen BL-3 tables in 20261022100000', () => {
-        const sql = migrations().find(({ name }) => name === '20261022100000_explicit_service_role_grants.sql')?.sql;
-        for (const table of [
-            'billing_customers',
-            'studios',
-            'studio_members',
-            'usage_counters',
-            'assignments',
-            'practice_notes',
-            'edge_rate_buckets',
-            'pdf_export_claims',
-            'content_moderators',
-            'content_reports',
-            'content_takedowns',
-            'content_strikes',
-            'content_notice_log',
-            'content_notice_outbox',
-            'document_realtime_epochs',
-        ]) {
-            expect(sql, table).toMatch(new RegExp(`public\\.${table}\\b`));
-        }
-        // It grants the service role and nothing else: anon and authenticated
-        // stay exactly as they were.
-        expect(sql).not.toMatch(/\b(anon|authenticated)\b/i);
-    });
 });

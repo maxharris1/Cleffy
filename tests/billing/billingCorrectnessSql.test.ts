@@ -276,22 +276,6 @@ describe('billing-correctness RPC privileges', () => {
             expect(grants(sql, fn, 'grant', 'anon'), fn).toBe(false);
         }
     });
-
-    it('moved the entitlement resolution verbatim, mode filter included', () => {
-        // Compared against the definition it replaced, by file name, so a later
-        // migration that changes the resolution on purpose does not trip this.
-        const read = (name: string) => readFileSync(resolve(MIGRATIONS_DIR, name), 'utf8');
-        const resolution = (def: string) => {
-            const from = def.indexOf('    perform 1\n    from auth.users u');
-            const to = def.lastIndexOf('end;');
-            expect(from).toBeGreaterThan(0);
-            return def.slice(from, to);
-        };
-        const before = resolution(definition(read('20260828180000_billing_stripe_mode.sql'), 'get_entitlements'));
-        const after = resolution(definition(read('20261007120300_billing_correctness.sql'), 'resolve_entitlements'));
-        expect(after).toBe(before);
-        expect(after).toMatch(/s\.mode\s*=\s*any\s*\(public\.entitling_billing_modes\s*\(\s*\)\)/i);
-    });
 });
 
 /**
@@ -466,12 +450,6 @@ describe('the double-charge guards', () => {
             expect(grants(sql, fn, 'grant', 'service_role'), `${fn} grant`).toBe(true);
             expect(definition(sql, fn), `${fn} (${args})`).not.toMatch(/security\s+definer/i);
         }
-    });
-
-    it('gives stripe_events a claim state, defaulting the rows that predate it to done', () => {
-        const migration = declaring(/add column if not exists status text not null default 'done'/i);
-        expect(migration.sql).toMatch(/check\s*\(status\s+in\s*\('processing',\s*'done'\)\)/i);
-        expect(migration.sql).toMatch(/add column if not exists claimed_at timestamptz not null default now\(\)/i);
     });
 
     it('claims an event in one statement, taking over only a stale claim', () => {

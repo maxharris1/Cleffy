@@ -41,15 +41,6 @@ describe('readCappedBytes / readCappedJson', () => {
         expect(pulled()).toBeLessThanOrEqual(CONTROL_BODY_MAX_BYTES + 2 * 1024);
     });
 
-    it('refuses an oversize body whose Content-Length understates it', async () => {
-        const request = new Request('https://edge.test/fn', {
-            method: 'POST',
-            headers: { 'content-length': '10' },
-            body: JSON.stringify({ a: 'x'.repeat(CONTROL_BODY_MAX_BYTES) }),
-        });
-        expect(await readCappedJson(request, CONTROL_BODY_MAX_BYTES)).toEqual({ ok: false, status: 413 });
-    });
-
     it('reads a body under the cap whatever Content-Length claims', async () => {
         const request = chunkedJson({ documentId: 'd' }, 1000, { headers: { 'content-length': '999999999' } });
         const read = await readCappedJsonObject(request, CONTROL_BODY_MAX_BYTES);

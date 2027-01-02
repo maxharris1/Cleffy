@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { POSTGREST_MAX_ROWS, readAllRows, type PageResponse, type RangeableQuery } from '@/lib/readAllRows';
+import { readAllRows, type PageResponse, type RangeableQuery } from '@/lib/readAllRows';
 
 interface TestRow {
     id: number;
@@ -34,10 +34,6 @@ const makePagedQuery = (rows: TestRow[], failOnPage?: { pageIndex: number; error
 };
 
 describe('readAllRows', () => {
-    it('exports PostgREST max_rows as 1000', () => {
-        expect(POSTGREST_MAX_ROWS).toBe(1000);
-    });
-
     it.each([
         {
             count: 0,

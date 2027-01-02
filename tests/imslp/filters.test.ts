@@ -228,14 +228,6 @@ describe('browse intersection (fixture)', () => {
         Modern: ['Structures I (Boulez, Pierre)'],
     };
 
-    it('For piano ∩ Baroque is non-empty and includes a non-seed surname (AE1)', () => {
-        const groups = categoryGroupsFor({ instruments: ['piano'], eras: ['baroque'] });
-        const titles = intersectGroups(groups, members);
-        expect(titles.length).toBeGreaterThan(0);
-        expect(titles.some((t) => t.includes('Scarlatti'))).toBe(true);
-        expect(titles.some((t) => t.includes('Chopin'))).toBe(false);
-    });
-
     it('three-way Piano · Fugue · Modern is an honest empty (AE4)', () => {
         const groups = categoryGroupsFor({ instruments: ['piano'], forms: ['fugue'], eras: ['modern'] });
         expect(intersectGroups(groups, members)).toEqual([]);

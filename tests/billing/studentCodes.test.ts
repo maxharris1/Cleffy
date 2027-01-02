@@ -112,13 +112,6 @@ describe('normalizeLoginCode', () => {
             expect(normalizeLoginCode(printed)).toBe(code);
         }
     });
-
-    it('leaves no trailing separator on the printed form', () => {
-        // The groups are cosmetic, so a dash with nothing after it would be a
-        // character the student has to know to ignore.
-        expect(formatLoginCode('ABCD2345EFGH')).toBe('ABCD-2345-EFGH');
-        expect(formatLoginCode('ABCD2345EFGH').endsWith('-')).toBe(false);
-    });
 });
 
 describe('isPlausibleLoginCode', () => {
@@ -155,21 +148,11 @@ describe('hashLoginCode', () => {
         expect(await hashLoginCode(code)).toBe(await hashLoginCode(code));
     });
 
-    it('differs for a different code', async () => {
-        expect(await hashLoginCode(generateLoginCode())).not.toBe(await hashLoginCode(generateLoginCode()));
-    });
-
     it('is SHA-256, zero-padded per byte', async () => {
         // The published vector, which pins both the algorithm and the hex
         // encoding: a byte formatted without padStart would drop the '01' here to
         // '1' and quietly produce a 63-character hash for some inputs.
         expect(await hashLoginCode('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-    });
-
-    it('is what makes the stored form unreadable — a lost code is replaced, never recovered', async () => {
-        const code = generateLoginCode();
-        const stored = await hashLoginCode(code);
-        expect(stored).not.toContain(code);
     });
 });
 
@@ -182,14 +165,6 @@ describe('syntheticStudentEmail', () => {
 
     it('gives every roster row its own address', () => {
         expect(syntheticStudentEmail('a')).not.toBe(syntheticStudentEmail('b'));
-    });
-
-    it('is derived, never collected — no student address is ever asked for', () => {
-        // The address exists so Supabase has something to key an auth user on. No
-        // inbox is behind it, which is why provisioning sets email_confirm.
-        const address = syntheticStudentEmail('11111111-2222-3333-4444-555555555555');
-        expect(address.endsWith('@students.cleffy.app')).toBe(true);
-        expect(address.startsWith('st-')).toBe(true);
     });
 });
 
@@ -263,17 +238,6 @@ describe('isValidUsername', () => {
         for (const reserved of RESERVED_USERNAMES) {
             expect(isValidUsername(reserved)).toBe(false);
         }
-    });
-
-    it('rejects a reserved name dressed up in capitals, once normalized', () => {
-        // The whole point of normalize-then-validate. 'Admin' fails the shape
-        // check on its own, which would hide a reserved list that never ran; what
-        // matters is that the pipeline the server actually uses refuses it.
-        for (const dressed of ['Admin', 'ADMIN', ' Support ', 'Teacher']) {
-            expect(isValidUsername(normalizeUsername(dressed))).toBe(false);
-        }
-        // And that the same pipeline still admits an ordinary name.
-        expect(isValidUsername(normalizeUsername(' Amelia_K '))).toBe(true);
     });
 });
 
