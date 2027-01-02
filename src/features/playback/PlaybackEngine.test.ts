@@ -5421,3 +5421,199 @@ describe('startup status listener interruptions', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 });
+
+describe('listener interruptions as the count-in hands over to short notes', () => {
+    type Interruption = 'pause' | 'stop' | 'destroy';
+    const STEP_S = 0.025;
+    const STEPS_IN_400_MS = 16;
+    const NOTE_LENGTH = 105;
+    const noteTicks = Array.from({ length: 9 }, (_, i) => i * 120);
+
+    const shortNotesScore = (num: number): typeof tinyScore => ({
+        ...silentScore(3, num),
+        notes: noteTicks.map((t) => ({ t, d: NOTE_LENGTH, p: 60, h: 0 })),
+    });
+    const beatTicks = (num: number) => Array.from({ length: 3 * num }, (_, i) => i * 480);
+
+    const cases = [
+        { meter: '3/4', num: 3, entryAt: 1.58 },
+        { meter: '4/4', num: 4, entryAt: 2.08 },
+    ].flatMap((meter) => [
+        { ...meter, click: 'off' },
+        { ...meter, click: 'on' },
+    ]);
+
+    const step = async (ctx: MockContext, steps: number) => {
+        for (let i = 0; i < steps; i++) {
+            await advance(ctx, STEP_S);
+            expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+        }
+    };
+
+    const stepToEnd = (ctx: MockContext, num: number) => step(ctx, (3 * num * 0.5 + 0.2) / STEP_S);
+
+    const expectStarts = (nodes: Array<{ startedAt: number | null }>, expected: number[]) => {
+        const starts = nodes.map(({ startedAt }) => startedAt ?? NaN).sort((a, b) => a - b);
+        expect(starts).toHaveLength(expected.length);
+        for (const [i, time] of expected.entries()) {
+            expect(starts[i]).toBeCloseTo(time, 6);
+        }
+    };
+
+    const downbeats = (clicks: MockOscillator[]) => clicks.filter((osc) => osc.frequency.value === 1800);
+
+    const interruptHandover = async (num: number, click: string, action: Interruption, loop?: LoopRegion) => {
+        const handovers: Array<{ time: number; sources: number; clicks: number }> = [];
+        const onPositionJump = vi.fn();
+        const { ctx, engine, statuses } = makeEngine({
+            score: shortNotesScore(num),
+            onPositionJump,
+            onStatus: (status) => {
+                if (status === 'playing' && handovers.length === 0) {
+                    onPositionJump.mockClear();
+                    engine[action]();
+                    handovers.push({
+                        time: ctx.currentTime,
+                        sources: ctx.sources.length,
+                        clicks: ctx.oscillators.length,
+                    });
+                }
+            },
+        });
+        engine.setMetronome(click === 'on');
+        engine.setLoop(loop ?? null);
+        await engine.play({ countIn: true });
+        for (let i = 0; i < 200 && handovers.length === 0; i++) {
+            await step(ctx, 1);
+        }
+        const [handover] = handovers;
+        if (!handover) {
+            throw new Error('the count-in never handed over to playing');
+        }
+        const expectSilentSince = () => {
+            expect(vi.getTimerCount()).toBe(0);
+            expect(ctx.sources).toHaveLength(handover.sources);
+            expect(ctx.oscillators).toHaveLength(handover.clicks);
+        };
+        return { ctx, engine, statuses, handover, onPositionJump, expectSilentSince };
+    };
+
+    it.each(
+        cases.flatMap((c) => [
+            { ...c, action: 'pause', held: 'paused', tick: 0.02 / SPT_120 } as const,
+            { ...c, action: 'stop', held: 'paused', tick: 0 } as const,
+            { ...c, action: 'destroy', held: 'idle', tick: 0 } as const,
+        ]),
+    )(
+        '$action in $meter with the click $click starts nothing more',
+        async ({ num, click, entryAt, action, held, tick }) => {
+            const { ctx, engine, statuses, handover, expectSilentSince } = await interruptHandover(num, click, action);
+            expect(handover.time).toBeCloseTo(entryAt + 0.02, 6);
+
+            for (const steps of [0, STEPS_IN_400_MS]) {
+                await step(ctx, steps);
+                expectSilentSince();
+                expect(engine.getStatus()).toBe(held);
+                expect(engine.getPositionTicks()).toBeCloseTo(tick, 6);
+            }
+            expect(statuses).toEqual(['loading', 'counting', 'playing', held]);
+
+            const [sounding, queued] = ctx.sources;
+            expectStarts(ctx.sources, [entryAt, entryAt + 0.125]);
+            expect(sounding?.stoppedAt).toBeCloseTo(handover.time + 0.08, 6);
+            expect(sounding?.output?.gain.targets.at(-1)).toEqual({ kind: 'target', target: 0, time: handover.time });
+            expect(queued?.stoppedAt).toBe(handover.time);
+            expect(queued?.output?.disconnected).toBe(true);
+            for (const osc of ctx.oscillators) {
+                expect(osc.stoppedAt).toBeLessThanOrEqual(handover.time);
+            }
+        },
+    );
+
+    it.each(
+        cases.flatMap((c) => [
+            { ...c, action: 'pause', tick: 0.02 / SPT_120, bars: 2 } as const,
+            { ...c, action: 'stop', tick: 0, bars: 3 } as const,
+        ]),
+    )(
+        'a later Play after $action in $meter with the click $click sounds everything once',
+        async ({ num, click, action, tick, bars }) => {
+            const { ctx, engine, handover } = await interruptHandover(num, click, action);
+            await step(ctx, STEPS_IN_400_MS);
+            const entryAt = ctx.currentTime + 0.08;
+
+            await engine.play();
+            expect(engine.getStatus()).toBe('playing');
+            expect(vi.getTimerCount()).toBe(1);
+            await stepToEnd(ctx, num);
+
+            expect(engine.getStatus()).toBe('ended');
+            expect(vi.getTimerCount()).toBe(0);
+            const timeOf = (t: number) => entryAt + Math.max(0, t - tick) * SPT_120;
+            expectStarts(ctx.sources.slice(handover.sources), noteTicks.map(timeOf));
+            const clicks = ctx.oscillators.slice(handover.clicks);
+            const beats = beatTicks(num).filter((t) => t >= tick);
+            expectStarts(clicks, click === 'on' ? beats.map(timeOf) : []);
+            expect(downbeats(clicks)).toHaveLength(click === 'on' ? bars : 0);
+        },
+    );
+
+    it.each(cases)(
+        'stop in a $meter loop with the click $click rewinds to the loop start in silence',
+        async ({ num, click }) => {
+            const loop = { startTick: 480, endTick: 1440 };
+            const { ctx, engine, onPositionJump, expectSilentSince } = await interruptHandover(
+                num,
+                click,
+                'stop',
+                loop,
+            );
+            await step(ctx, STEPS_IN_400_MS);
+
+            expectSilentSince();
+            expect(engine.getStatus()).toBe('paused');
+            expect(engine.getPositionTicks()).toBe(loop.startTick);
+            expect(onPositionJump).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each(cases)('destroy in $meter with the click $click ignores a later Play', async ({ num, click }) => {
+        const { ctx, engine, expectSilentSince } = await interruptHandover(num, click, 'destroy');
+
+        await engine.play();
+        await engine.play({ countIn: true });
+        await step(ctx, STEPS_IN_400_MS);
+
+        expect(engine.getStatus()).toBe('idle');
+        expectSilentSince();
+    });
+
+    it.each(
+        cases.flatMap((c) => [
+            { ...c, start: 'count-in', countIn: true },
+            { ...c, start: 'direct', countIn: false },
+        ]),
+    )(
+        'an uninterrupted $start start in $meter with the click $click sounds everything once',
+        async ({ num, click, entryAt: countedEntryAt, countIn }) => {
+            const { ctx, engine, statuses } = makeEngine({ score: shortNotesScore(num) });
+            const entryAt = countIn ? countedEntryAt : 0.08;
+            engine.setMetronome(click === 'on');
+            await engine.play({ countIn });
+            expect(vi.getTimerCount()).toBe(1);
+            await step(ctx, Math.ceil(entryAt / STEP_S));
+            expect(engine.getStatus()).toBe('playing');
+            expect(vi.getTimerCount()).toBe(1);
+            await stepToEnd(ctx, num);
+
+            expect(statuses).toEqual(['loading', ...(countIn ? ['counting'] : []), 'playing', 'ended']);
+            expect(vi.getTimerCount()).toBe(0);
+            const timeOf = (t: number) => entryAt + t * SPT_120;
+            expectStarts(ctx.sources, noteTicks.map(timeOf));
+            const countInTimes = countIn ? Array.from({ length: num }, (_, i) => 0.08 + i * 0.5) : [];
+            const beatTimes = click === 'on' ? beatTicks(num).map(timeOf) : [];
+            expectStarts(ctx.oscillators, [...countInTimes, ...beatTimes]);
+            expect(downbeats(ctx.oscillators)).toHaveLength((countIn ? 1 : 0) + (click === 'on' ? 3 : 0));
+        },
+    );
+});
