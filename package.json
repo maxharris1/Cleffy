@@ -19,7 +19,7 @@
         "imslp:export-catalog": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/imslp-export-catalog.mjs",
         "build": "tsc --noEmit && vite build && node scripts/ci/check-bundle.mjs",
         "preview": "vite preview",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc.tsbuildinfo",
         "lint": "eslint . --fix",
         "lint:check": "eslint .",
         "format": "prettier --write .",
