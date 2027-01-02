@@ -23,6 +23,7 @@ import {
     type AssignedScore,
 } from '@/features/student/studentApi';
 import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/useEndedSignInInkPrompt';
+import { stageViewerHandoff } from '@/features/viewer/viewerHandoff';
 import { prefetchWhenIdle } from '@/lib/idlePrefetch';
 import { getDb } from '@/sync/db';
 import { Badge } from '@/ui/Badge';
@@ -392,6 +393,10 @@ const AssignmentRow = ({
         <li className="border-b border-hairline">
             <Link
                 to={`/doc/${assignment.document_id}`}
+                // Only the row: it names the file, so the viewer signs the right
+                // one at once. Bytes or a signed URL would paint before the
+                // server confirms this student's access.
+                onClick={() => stageViewerHandoff(doc.id, { doc })}
                 className="flex items-start gap-3.5 py-4 text-ink sm:flex-wrap sm:items-center sm:gap-x-7 sm:gap-y-4 sm:px-1 sm:py-6"
             >
                 <ScoreThumb
