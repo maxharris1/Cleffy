@@ -4,7 +4,9 @@ import { Component, createRef, lazy, StrictMode, Suspense, useLayoutEffect, type
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
-import { PlaybackEngine, type LoopRegion } from '@/features/playback/PlaybackEngine';
+import { PIANO_ANCHORS } from '@/features/playback/pianoSampler';
+import { PlaybackEngine, type AudioContextLike, type LoopRegion } from '@/features/playback/PlaybackEngine';
+import { buildTempoMap, measureEndTick, measureStartTick, tickAtSeconds } from '@/features/playback/scoreTime';
 import { setLocalPiano } from '@/features/playback/studio/localPiano';
 import {
     PitchHandReadout,
@@ -31,11 +33,14 @@ const inViewer = (props: Partial<StudioProps> = {}) => (
     <PdfContext.Provider value={LOADING_VALUE}>{studio(props)}</PdfContext.Provider>
 );
 
+const positionAt = (tick: number) => ({ tick, seconds: tick / 960, bpm: 120 });
+
 const engineAt = (tick: number, loop: LoopRegion | null = null, audibleFromTick = loop?.startTick ?? 0) => {
     let current = tick;
     const getPositionTicks = vi.fn(() => current);
     const engine = {
         getPositionTicks,
+        getPosition: () => positionAt(getPositionTicks()),
         getLoop: () => loop,
         getAudibleFromTick: () => audibleFromTick,
     } as unknown as PlaybackEngine;
@@ -259,6 +264,8 @@ describe('Studio', () => {
         render(
             <PitchHandReadout
                 snapshot={snapshot}
+                elapsedSeconds={0}
+                bpm={120}
                 pitchRange={null}
                 muteRH={false}
                 muteLH={false}
@@ -434,7 +441,7 @@ describe('Studio', () => {
         let loop: LoopRegion | null = null;
         let audibleFrom = 0;
         const engine = {
-            getPositionTicks: () => tick,
+            getPosition: () => positionAt(tick),
             getLoop: () => loop,
             getAudibleFromTick: () => audibleFrom,
         } as unknown as PlaybackEngine;
@@ -537,7 +544,7 @@ describe('Studio', () => {
         const score: ScoreData = { ...base, notes: mounted.proxy };
         let tick = 0;
         const engine = {
-            getPositionTicks: () => tick,
+            getPosition: () => positionAt(tick),
             getLoop: () => null,
             getAudibleFromTick: () => 0,
         } as unknown as PlaybackEngine;
@@ -563,6 +570,284 @@ describe('Studio', () => {
             expect(guide.mock.lastCall?.[0].pitchRange).toBe(initialRange);
         }
         expect(totalFrameReads).toBeLessThan(count / 10);
+    });
+
+    describe('passing elapsed time and practice BPM to the guide', () => {
+        const START = 0.08;
+        const score: ScoreData = {
+            ...tinyScore,
+            defaultBpm: 120,
+            timeSignatures: [{ tick: 0, num: 4, den: 4 }],
+            totalTicks: 3840,
+            holds: [{ tick: 960, beats: 3 }],
+            notes: [0, 960, 1440].map((t) => ({ t, d: 240, p: 60, h: t === 0 ? HAND_LH : HAND_RH })),
+            measures: [
+                { n: 1, tick: 0, dTicks: 1920, page: 0, sys: 0, x0: 0.1, x1: 0.5 },
+                { n: 2, tick: 1920, dTicks: 1920, page: 0, sys: 0, x0: 0.5, x1: 0.9 },
+            ],
+        };
+
+        const silentAudio = () => {
+            const starts: number[] = [];
+            const param = () => ({ value: 1, setValueAtTime: vi.fn(), setTargetAtTime: vi.fn() });
+            const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), stop: vi.fn(), onended: null });
+            const ctx = {
+                currentTime: 0,
+                sampleRate: 48000,
+                state: 'running',
+                destination: {},
+                createGain: () => ({ ...node(), gain: param() }),
+                createBufferSource: () => ({
+                    ...node(),
+                    buffer: null,
+                    playbackRate: param(),
+                    start: (when = 0) => starts.push(when),
+                }),
+                createOscillator: () => ({ ...node(), frequency: param(), start: vi.fn() }),
+                decodeAudioData: async () => ({}) as AudioBuffer,
+                resume: async () => undefined,
+                close: async () => undefined,
+            } satisfies AudioContextLike;
+            return { ctx, starts };
+        };
+
+        const teardown: Array<() => void> = [];
+
+        beforeEach(() => {
+            vi.useFakeTimers({
+                toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setInterval', 'clearInterval'],
+            });
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+            useViewerStore.getState().setBpm(120);
+        });
+
+        afterEach(() => {
+            cleanup();
+            teardown.splice(0).forEach((undo) => undo());
+        });
+
+        const realEngine = async () => {
+            const { PlaybackEngine: RealEngine } = await vi.importActual<{ PlaybackEngine: typeof PlaybackEngine }>(
+                '@/features/playback/PlaybackEngine',
+            );
+            const { ctx, starts } = silentAudio();
+            const store = useViewerStore.getState();
+            const engine = new RealEngine({
+                score,
+                bpm: 120,
+                onStatus: store.setPlaybackStatus,
+                onPositionJump: store.notePlayheadJump,
+                createContext: () => ctx,
+                loadBuffers: async () =>
+                    new Map(
+                        PIANO_ANCHORS.map((midi) => [
+                            midi,
+                            { buffer: {} as AudioBuffer, onsetSec: 0, attackLagSec: 0 },
+                        ]),
+                    ),
+            });
+            const unsubscribe = useViewerStore.subscribe((state, prev) => {
+                if (state.bpm !== prev.bpm) engine.setBpm(state.bpm);
+                if (state.loopRange !== prev.loopRange) {
+                    engine.setLoop(
+                        state.loopRange && {
+                            startTick: measureStartTick(score.measures, state.loopRange.a),
+                            endTick: measureEndTick(score.measures, state.loopRange.b),
+                        },
+                    );
+                }
+            });
+            teardown.push(unsubscribe, () => engine.destroy());
+
+            const play = () => act(async () => engine.play());
+            const frame = () => act(async () => vi.advanceTimersToNextFrame());
+            const frameAt = async (time: number) => {
+                while (time - ctx.currentTime > 1 / 60) {
+                    ctx.currentTime += 1 / 60;
+                    await frame();
+                }
+                ctx.currentTime = time;
+                await frame();
+            };
+            return { engine, ctx, starts, play, frame, frameAt };
+        };
+
+        const spyGuide = () => vi.fn((_props: StudioGuideProps) => null);
+        type GuideSpy = ReturnType<typeof spyGuide>;
+
+        const open = async (guide: GuideSpy, engine: PlaybackEngine | null, onClose = vi.fn()) => {
+            const view = render(inHost({ score, guide, getEngine: () => engine, onClose }));
+            await act(async () => undefined);
+            return view;
+        };
+
+        const latest = (guide: GuideSpy) => guide.mock.lastCall![0];
+
+        const sampled = (tick: number, elapsedSeconds: number, bpm: number) =>
+            expect.objectContaining({
+                snapshot: expect.objectContaining({ tick: expect.closeTo(tick, 6) }),
+                elapsedSeconds: expect.closeTo(elapsedSeconds, 6),
+                bpm,
+            });
+
+        const expectAllCoherent = (guide: GuideSpy) => {
+            for (const [{ snapshot, elapsedSeconds, bpm }] of guide.mock.calls) {
+                const map = buildTempoMap(score, bpm / 120, bpm);
+                expect(tickAtSeconds(map, elapsedSeconds)).toBeCloseTo(snapshot.tick, 4);
+            }
+        };
+
+        const setBpm = (bpm: number) => act(() => useViewerStore.getState().setBpm(bpm));
+        const mute = (name: 'left' | 'right') =>
+            fireEvent.click(screen.getByRole('button', { name: `Mute ${name} hand` }));
+        const playheadX = () =>
+            parseFloat(document.querySelector<HTMLElement>('[data-strip-playhead]')!.style.left) / 100;
+
+        it('tells two frames of one hold apart while the strip stays on the held beat', async () => {
+            const { engine, play, frame, frameAt } = await realEngine();
+            const guide = spyGuide();
+            await open(guide, engine);
+            await play();
+            for (const seconds of [1.125, 2.375]) {
+                await frameAt(START + seconds);
+                expect(latest(guide)).toEqual(sampled(960, seconds, 120));
+                expect(latest(guide).snapshot).toEqual(studioSnapshotAt(score, 960, 1920));
+                expect(playheadX()).toBeCloseTo(latest(guide).snapshot.pageAnchor!.x);
+            }
+
+            const request = vi.spyOn(window, 'requestAnimationFrame');
+            await frame();
+            expect(request).toHaveBeenCalledTimes(1);
+            expectAllCoherent(guide);
+        });
+
+        it.each([
+            { place: 'on a normal beat', tick: 480, seconds: 0.5 },
+            { place: 'halfway through a hold', tick: 960, seconds: 1.75 },
+        ])('keeps the prior sample through a mute render after a tempo change $place', async ({ tick, seconds }) => {
+            stubReducedMotion(true);
+            const { engine, play, frame, frameAt } = await realEngine();
+            const guide = spyGuide();
+            await open(guide, engine);
+            await play();
+            await frameAt(START + seconds);
+            const prior = latest(guide);
+            expect(prior).toEqual(sampled(tick, seconds, 120));
+
+            guide.mockClear();
+            setBpm(60);
+            mute('left');
+            mute('right');
+            expect(engine.getBpm()).toBe(60);
+            expect(latest(guide)).toEqual({ ...prior, muteLH: true, muteRH: true });
+            expect(latest(guide).snapshot).toBe(prior.snapshot);
+
+            await frame();
+            expect(latest(guide)).toEqual(sampled(tick, seconds * 2, 60));
+            expect(latest(guide)).toMatchObject({ muteLH: true, muteRH: true, reducedMotion: true });
+            expectAllCoherent(guide);
+        });
+
+        it('rests at zero with the practice BPM while there is no engine', async () => {
+            const guide = spyGuide();
+            await open(guide, null);
+            act(() => vi.advanceTimersToNextFrame());
+            expect(latest(guide)).toEqual(sampled(0, 0, 120));
+
+            setBpm(60);
+            mute('left');
+            expect(latest(guide)).toEqual(sampled(0, 0, 120));
+            act(() => vi.advanceTimersToNextFrame());
+            expect(latest(guide)).toEqual(sampled(0, 0, 60));
+        });
+
+        it('refreshes once for a tempo change at rest, then stops scheduling', async () => {
+            const { engine, frame } = await realEngine();
+            engine.seek(960);
+            const guide = spyGuide();
+            await open(guide, engine);
+            await frame();
+            expect(latest(guide)).toEqual(sampled(960, 1, 120));
+
+            const request = vi.spyOn(window, 'requestAnimationFrame');
+            const getPosition = vi.spyOn(engine, 'getPosition');
+            guide.mockClear();
+            setBpm(60);
+            for (let i = 0; i < 5; i++) await frame();
+            expect(guide.mock.calls).toEqual([[sampled(960, 2, 60), undefined]]);
+            expect(request).toHaveBeenCalledTimes(1);
+            expect(getPosition).toHaveBeenCalledTimes(1);
+        });
+
+        it('reopens on a half-finished hold after a slowdown and plays only what remains', async () => {
+            const { engine, ctx, starts, play, frame, frameAt } = await realEngine();
+            const first = spyGuide();
+            const view = await open(
+                first,
+                engine,
+                vi.fn(() => view.unmount()),
+            );
+            await play();
+            await frameAt(START + 1.75);
+            act(() => engine.pause());
+            expect(latest(first)).toEqual(sampled(960, 1.75, 120));
+            setBpm(60);
+            await frame();
+            expect(latest(first)).toEqual(sampled(960, 3.5, 60));
+            fireEvent.click(back());
+            expect(screen.queryByRole('region', { name: 'Studio' })).toBeNull();
+
+            const reopened = spyGuide();
+            await open(reopened, engine);
+            expect(reopened.mock.calls[0]?.[0]).toEqual(sampled(960, 3.5, 60));
+
+            ctx.currentTime = 10;
+            starts.length = 0;
+            await play();
+            await frameAt(10 + START + 1.49);
+            expect(latest(reopened)).toEqual(sampled(960, 4.99, 60));
+            await frameAt(10 + START + 1.55);
+            expect(latest(reopened)).toEqual(sampled(984, 5.05, 60));
+            await frameAt(10 + START + 2.5);
+            expect(starts.at(-1)).toBeCloseTo(10 + START + 2.5, 6);
+            expectAllCoherent(first);
+            expectAllCoherent(reopened);
+        });
+
+        it('keeps the elapsed fraction and the next attack in time through a live slowdown', async () => {
+            const { engine, starts, play, frame, frameAt } = await realEngine();
+            const guide = spyGuide();
+            await open(guide, engine);
+            await play();
+            await frameAt(START + 1.75);
+            setBpm(60);
+            await frame();
+            expect(latest(guide)).toEqual(sampled(960, 3.5, 60));
+            await frameAt(START + 1.75 + 2.5);
+            expect(latest(guide)).toEqual(sampled(1440, 6, 60));
+            expect(starts).toEqual([0, 1, 4.25].map((at) => expect.closeTo(START + at, 6)));
+            expectAllCoherent(guide);
+        });
+
+        it('restarts the hold on a seek and the clock on a loop return', async () => {
+            const { engine, starts, play, frame, frameAt } = await realEngine();
+            const guide = spyGuide();
+            await open(guide, engine);
+            act(() => useViewerStore.getState().setLoopRange({ a: 0, b: 0 }));
+            await play();
+            await frameAt(START + 3.4);
+            expect(latest(guide)).toEqual(sampled(1824, 3.4, 120));
+            await frameAt(START + 3.6);
+            expect(latest(guide)).toEqual(sampled(96, 0.1, 120));
+            await frameAt(START + 3.5 + 1.75);
+            expect(latest(guide)).toEqual(sampled(960, 1.75, 120));
+            expect(starts).toEqual([0, 1, 3, 3.5, 4.5].map((at) => expect.closeTo(START + at, 6)));
+
+            act(() => engine.seek(960));
+            await frame();
+            expect(latest(guide)).toEqual(sampled(960, 1, 120));
+            expectAllCoherent(guide);
+        });
     });
 
     describe('with an optional guide that is not ready', () => {
@@ -607,6 +892,8 @@ describe('Studio', () => {
             expect(guideArea()).toHaveTextContent(/^Loaded guide$/);
             expect(guide.mock.lastCall?.[0]).toEqual({
                 snapshot: studioSnapshotAt(tinyScore, 8160, 1920, null),
+                elapsedSeconds: 8.5,
+                bpm: 120,
                 pitchRange: studioPitchRange(tinyScore),
                 muteLH: true,
                 muteRH: false,
@@ -867,6 +1154,8 @@ describe('Studio', () => {
             expect(toggle()).toHaveAttribute('aria-pressed', 'true');
             expect(Fake.mock.lastCall?.[0]).toEqual({
                 snapshot: studioSnapshotAt(tinyScore, 2400, 1920, null),
+                elapsedSeconds: 2.5,
+                bpm: 120,
                 pitchRange: studioPitchRange(tinyScore),
                 muteLH: true,
                 muteRH: false,
@@ -1371,14 +1660,16 @@ describe('Studio', () => {
                 const commits: Array<{
                     status: PlaybackStatus;
                     snapshot: StudioGuideProps['snapshot'];
+                    elapsedSeconds: number;
                     stripPage: string | null | undefined;
                 }> = [];
 
-                const ProbeGuide: StudioGuideRenderer = ({ snapshot }) => {
+                const ProbeGuide: StudioGuideRenderer = ({ snapshot, elapsedSeconds }) => {
                     useLayoutEffect(() => {
                         commits.push({
                             status: useViewerStore.getState().playbackStatus,
                             snapshot,
+                            elapsedSeconds,
                             stripPage: shownStripPage(),
                         });
                     });
@@ -1425,6 +1716,7 @@ describe('Studio', () => {
                 expect(pausedCommits().length).toBeGreaterThanOrEqual(1);
                 for (const entry of pausedCommits()) {
                     expect(entry.snapshot).toEqual(expected);
+                    expect(entry.elapsedSeconds).toBe(heldTick / 960);
                     expect(entry.stripPage).toBe(expectedPage);
                 }
                 expect(seekRail()).toHaveValue(String(Math.round(heldTick)));
@@ -1442,6 +1734,7 @@ describe('Studio', () => {
                 expect(request).not.toHaveBeenCalled();
                 for (const entry of pausedCommits()) {
                     expect(entry.snapshot).toEqual(expected);
+                    expect(entry.elapsedSeconds).toBe(heldTick / 960);
                     expect(entry.stripPage).toBe(expectedPage);
                 }
                 expect(seekRail()).toHaveValue(String(Math.round(heldTick)));
