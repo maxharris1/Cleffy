@@ -43,10 +43,7 @@ const normalizeBox = (box: PdfBox | null | undefined): PdfBox | null => {
  * normalized against: CropBox ∩ MediaBox, or the MediaBox when the crop is
  * missing, invalid or outside it. PDF.js reads a missing MediaBox as US Letter.
  */
-export const resolveVisibleBox = (
-    mediaBox: PdfBox | null | undefined,
-    cropBox: PdfBox | null | undefined,
-): PdfBox => {
+export const resolveVisibleBox = (mediaBox: PdfBox | null | undefined, cropBox: PdfBox | null | undefined): PdfBox => {
     const media = normalizeBox(mediaBox) ?? US_LETTER;
     const crop = normalizeBox(cropBox);
     if (!crop) {

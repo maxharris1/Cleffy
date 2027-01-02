@@ -74,7 +74,12 @@ describe('resolveVisibleBox', () => {
             fromCorners(-10, 100, 300, 500),
             fromCorners(20, 100, 300, 350),
         ],
-        ['a reversed media box', fromCorners(400, 320, 0, 0), fromCorners(40, 0, 400, 320), fromCorners(40, 0, 400, 320)],
+        [
+            'a reversed media box',
+            fromCorners(400, 320, 0, 0),
+            fromCorners(40, 0, 400, 320),
+            fromCorners(40, 0, 400, 320),
+        ],
         ['a reversed crop', media, fromCorners(390, 290, 40, 15), fromCorners(40, 15, 390, 290)],
         [
             'both boxes reversed',
@@ -166,7 +171,8 @@ describe('rebuild', () => {
 
     const drawnImageOrigin = (doc: PDFDocument): Point => {
         const contents = doc.getPage(0).node.Contents();
-        const streams = contents instanceof PDFArray ? contents.asArray().map((ref) => doc.context.lookup(ref)) : [contents];
+        const streams =
+            contents instanceof PDFArray ? contents.asArray().map((ref) => doc.context.lookup(ref)) : [contents];
         const text = streams
             .filter((stream) => stream instanceof PDFRawStream)
             .map((stream) => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1'))

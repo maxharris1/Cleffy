@@ -165,7 +165,10 @@ if (typeof self !== 'undefined') {
                 const response: RebuildResponse = { ok: true, bytes };
                 (self as unknown as Worker).postMessage(response, [bytes.buffer as ArrayBuffer]);
             } catch (err) {
-                const response: RebuildResponse = { ok: false, error: err instanceof Error ? err.message : String(err) };
+                const response: RebuildResponse = {
+                    ok: false,
+                    error: err instanceof Error ? err.message : String(err),
+                };
                 (self as unknown as Worker).postMessage(response);
             }
         })();
