@@ -275,6 +275,9 @@ export class PlaybackEngine {
         }
         if (!this.buffers) {
             this.setStatus('loading');
+            if (this.pendingPlay !== request) {
+                return;
+            }
             try {
                 this.bufferLoad ??= this.loadBuffers(ctx).then(
                     (buffers) => {
@@ -310,28 +313,27 @@ export class PlaybackEngine {
         const now = ctx.currentTime;
         const startAt = now + START_DELAY_S;
 
-        if (options?.countIn) {
-            // One full bar plus the entry bar's lead-in beats, so pickups and
-            // mid-bar entries land on the right count (see countInClicks).
-            const clicks = countInClicks(this.score, startTick);
-            const lead = clicks[0]?.offsetTicks ?? 0;
-            // Count-in ticks run BEFORE the entry point, so the map extrapolates
-            // back past zero; counting into a slow coda then counts slowly.
-            const leadStart = secondsAtTick(this.map, startTick - lead);
-            const leadSeconds = secondsAtTick(this.map, startTick) - leadStart;
+        // One full bar plus the entry bar's lead-in beats, so pickups and
+        // mid-bar entries land on the right count (see countInClicks).
+        const clicks = options?.countIn ? countInClicks(this.score, startTick) : [];
+        const lead = clicks[0]?.offsetTicks ?? 0;
+        // Count-in ticks run BEFORE the entry point, so the map extrapolates
+        // back past zero; counting into a slow coda then counts slowly.
+        const leadStart = secondsAtTick(this.map, startTick - lead);
+        const leadSeconds = secondsAtTick(this.map, startTick) - leadStart;
+        const anchor = this.anchorAt(startTick, startAt + leadSeconds, held);
+        this.anchor = anchor;
+        this.pendingAnchor = null;
+        this.setStatus(leadSeconds > 0 ? 'counting' : 'playing');
+        const listenerRescheduled = this.anchor !== anchor;
+        if (this.isRunning && !listenerRescheduled) {
             for (const click of clicks) {
                 const before = secondsAtTick(this.map, startTick - click.offsetTicks);
                 this.scheduleClick(startAt + (before - leadStart), click.accent, 'count-in');
             }
-            this.anchor = this.anchorAt(startTick, startAt + leadSeconds, held);
-            this.setStatus(leadSeconds > 0 ? 'counting' : 'playing');
-        } else {
-            this.anchor = this.anchorAt(startTick, startAt, held);
-            this.setStatus('playing');
+            this.resetCursors(anchor);
+            this.scheduleSustainingNotesAt(anchor);
         }
-        this.pendingAnchor = null;
-        this.resetCursors(this.anchor);
-        this.scheduleSustainingNotesAt(this.anchor);
         this.startScheduler();
     }
 
@@ -347,10 +349,7 @@ export class PlaybackEngine {
         // Clock rounding can land a hair past a beat, and resuming there would drop its click.
         this.pausedTick = Math.abs(position - wholeTick) < TICK_ROUNDING ? wholeTick : position;
         this.pausedHoldFraction = this.holdFraction(this.pausedTick, this.ctx.currentTime);
-        this.stopScheduler();
-        this.cancelActiveNotes();
-        this.cancelClicks();
-        this.setStatus('paused');
+        this.halt();
     }
 
     /** Stop = rewind to the start (of the loop when one is active) and hold. */
@@ -359,11 +358,13 @@ export class PlaybackEngine {
             this.cancelPendingPlay(this.pendingPlay.restore === 'idle' ? 'idle' : 'paused');
         }
         const target = this.loop ? this.loop.startTick : 0;
-        this.seek(target);
-        if (this.status === 'playing' || this.status === 'counting') {
-            this.pause();
+        if (this.isRunning) {
             this.pausedTick = target;
+            this.pausedHoldFraction = 0;
+            this.audibleFromTick = this.audibleFrom(target);
+            this.halt();
         } else {
+            this.seek(target);
             this.setStatus(this.status === 'idle' ? 'idle' : 'paused');
         }
         this.onPositionJump?.();
@@ -543,6 +544,17 @@ export class PlaybackEngine {
 
     // ----- internals -------------------------------------------------------
 
+    private get isRunning(): boolean {
+        return this.status === 'playing' || this.status === 'counting';
+    }
+
+    private halt(): void {
+        this.stopScheduler();
+        this.cancelActiveNotes();
+        this.cancelClicks();
+        this.setStatus('paused');
+    }
+
     private cancelPendingPlay(status?: PlaybackStatus): boolean {
         const pending = this.pendingPlay;
         if (!pending) {
@@ -625,6 +637,9 @@ export class PlaybackEngine {
 
     private startScheduler(): void {
         this.stopScheduler();
+        if (!this.isRunning) {
+            return;
+        }
         this.timer = setInterval(() => this.schedulerTick(), SCHEDULER_INTERVAL_MS);
         this.schedulerTick();
     }
@@ -808,6 +823,9 @@ export class PlaybackEngine {
         this.advanceAnchor(now);
         if (this.status === 'counting' && !this.isBeforeEntry(now)) {
             this.setStatus('playing');
+            if (!this.isRunning) {
+                return;
+            }
         }
         const horizon = now + HORIZON_S;
         const clickHorizon = this.loop ? horizon : now + LINEAR_CLICK_HORIZON_S;
