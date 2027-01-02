@@ -2682,6 +2682,8 @@ describe('explicit cue notes', () => {
         const GRACE = '<note><grace/><pitch><step>A</step><octave>4</octave></pitch><voice>1</voice></note>';
 
         const DOTTED_HALF = pitched('G', 4, 12);
+        const JOINED_G4 = DOTTED_HALF.replace('<pitch>', '<chord/><pitch>');
+        const LONG_CUE = pitched('B', 4, 12, { cue: true });
         const TWELVE_CUES = pitched('B', 4, 1, { cue: true }).repeat(12);
         const cueOnly: TestPart = { name: 'Piano I', measures: [attrs(2) + TWELVE_CUES] };
         const grandPiano: TestPart = { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF] };
@@ -2840,6 +2842,44 @@ describe('explicit cue notes', () => {
                     { t: 480, p: 67, h: 0 },
                 ],
             ],
+            ...(
+                [
+                    ['joined real chord tone', attrs(2) + LONG_CUE + JOINED_G4],
+                    ['real chord tone joined to a rest', attrs(2) + rest(12) + JOINED_G4],
+                    [
+                        'real chord tone after a cue chord tone',
+                        attrs(2) + LONG_CUE + LONG_CUE.replace('<pitch>', '<chord/><pitch>') + JOINED_G4,
+                    ],
+                    [
+                        'real chord tone after a direction and new divisions',
+                        attrs(2) +
+                            LONG_CUE +
+                            '<direction><direction-type><words>dolce</words></direction-type></direction>' +
+                            '<attributes><divisions>8</divisions></attributes>' +
+                            JOINED_G4.replace('>12<', '>24<'),
+                    ],
+                    ['real chord tone shorter than its cue', attrs(2) + LONG_CUE + JOINED_G4.replace('>12<', '>8<')],
+                    [
+                        'real chord tone joined to a cue of fractional length',
+                        attrs(2) + LONG_CUE.replace('>12<', '>12.5<') + JOINED_G4,
+                    ],
+                    [
+                        'real chord tone with decimal timing',
+                        attrs(2, 4.25) + (LONG_CUE + JOINED_G4).replaceAll('>12<', '>12.75<'),
+                    ],
+                    [
+                        'decimal timing beside a figured bass length that is never played',
+                        attrs(2, 4.25) +
+                            '<figured-bass><figure><figure-number>6</figure-number></figure><duration>3.5</duration></figured-bass>' +
+                            pitched('G', 4, 12.75),
+                    ],
+                ] as const
+            ).map(([label, measure]): [string, TestPart, TestPart, typeof SOUNDING_ALTERNATIVE] => [
+                label,
+                cueOnly,
+                { name: 'Piano II', measures: [measure] },
+                SOUNDING_ALTERNATIVE,
+            ]),
         ];
 
         describe.each(fidelityCases)('%s', (_label, cuePart, alternative, attacks) => {
@@ -2954,7 +2994,46 @@ describe('explicit cue notes', () => {
                     measures: [attrs(2) + rest(12), attrs(1) + pitched('G', 4, 12, { extra: '<staff>2</staff>' })],
                 },
             ],
-            ['a chord tone with no note to join', withDamage('<pitch>', '<chord/><pitch>')],
+            ...(
+                [
+                    ['no note to join', [attrs(2) + JOINED_G4]],
+                    ['only another orphan to join', [attrs(2) + JOINED_G4 + JOINED_G4]],
+                    ['only a note in the previous measure to join', [attrs(2) + LONG_CUE, JOINED_G4]],
+                    [
+                        'a backup before it',
+                        [attrs(2) + LONG_CUE + '<backup><duration>12</duration></backup>' + JOINED_G4],
+                    ],
+                    [
+                        'a forward before it',
+                        [
+                            attrs(2) +
+                                pitched('B', 4, 4, { cue: true }) +
+                                '<forward><duration>4</duration></forward>' +
+                                JOINED_G4.replace('>12<', '>4<'),
+                        ],
+                    ],
+                    ['a grace note before it', [attrs(2) + LONG_CUE + GRACE + JOINED_G4]],
+                    ['a shorter note to join', [attrs(2) + LONG_CUE.replace('>12<', '>8<') + JOINED_G4]],
+                    ...(
+                        [
+                            ['duration', '>12<', '>12abc<'],
+                            ['step', '>B<', '>H<'],
+                            ['staff', '</note>', '<staff>3</staff></note>'],
+                            ['pitch kind', '<pitch>', '<unpitched/><pitch>'],
+                        ] as const
+                    ).map(
+                        ([field, valid, damaged]) =>
+                            [
+                                `a note with a damaged ${field} to join`,
+                                [attrs(2) + LONG_CUE.replace(valid, damaged) + JOINED_G4],
+                            ] as const,
+                    ),
+                    ['a damaged pitch of its own', [attrs(2) + LONG_CUE + JOINED_G4.replace('<step>G<', '<step>H<')]],
+                ] as const
+            ).map(([label, measures]): [string, TestPart] => [
+                `a chord tone with ${label}`,
+                { name: 'Piano II', measures: [...measures] },
+            ]),
             ...(
                 [
                     [4.25, 12],

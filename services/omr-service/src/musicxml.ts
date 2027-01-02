@@ -1087,36 +1087,52 @@ const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNu
  * Whether scanPart would emit at least one main note whose pitch, staff and length are read whole.
  * scanPart also plays `12abc` as 12, which is too weak a reason to switch parts. Decimal divisions are
  * the unit of every length after them, so there each one must survive being read as whole numbers.
+ * A chord tone counts when it joins an undamaged note at least as long, as verified scores require.
  */
 const hasUndamagedSoundingNote = (part: Elem): boolean => {
     let found = false;
     let staves = 1;
     let divisions: PlayedNumber | null = { written: 1, played: 1 };
-    for (const child of childElements(part, 'measure').flatMap((measure) => childElements(measure))) {
-        if (child.nodeName === 'attributes') {
-            staves = childInt(child, 'staves') ?? staves;
-            if (firstChild(child, 'divisions')) {
-                divisions = playedNumber(child, 'divisions');
-            }
-        } else if (divisions && firstChild(child, 'duration')) {
-            if (playsAtWrittenLength(playedNumber(child, 'duration'), divisions)) {
-                found ||= child.nodeName === 'note' && isUndamagedMainNote(child, staves);
-            } else if (divisions.written !== divisions.played) {
-                return false;
+    for (const measure of childElements(part, 'measure')) {
+        /** Written ticks of the note a chord tone would join; 0 when there is none. */
+        let joinedTicks = 0;
+        for (const child of childElements(measure)) {
+            if (child.nodeName === 'attributes') {
+                staves = childInt(child, 'staves') ?? staves;
+                if (firstChild(child, 'divisions')) {
+                    divisions = playedNumber(child, 'divisions');
+                }
+            } else if (['note', 'backup', 'forward'].includes(child.nodeName)) {
+                const duration = playedNumber(child, 'duration');
+                const keepsLength = divisions !== null && playsAtWrittenLength(duration, divisions);
+                if (!keepsLength && divisions?.written !== divisions?.played && firstChild(child, 'duration')) {
+                    return false;
+                }
+                const ticks =
+                    duration && divisions && child.nodeName === 'note' && isUndamagedTimedNote(child, staves)
+                        ? ticksOf(duration.written, divisions.written)
+                        : 0;
+                if (!firstChild(child, 'chord')) {
+                    joinedTicks = ticks;
+                }
+                found ||= keepsLength && ticks > 0 && ticks <= joinedTicks && isSounding(child);
             }
         }
     }
     return found;
 };
 
-/** A chord tone does not count: its onset is that of the note it joins. */
-const isUndamagedMainNote = (note: Elem, staves: number): boolean => {
-    const pitch = soleChild(note, 'pitch');
+const isSounding = (note: Elem): boolean => firstChild(note, 'pitch') !== null && firstChild(note, 'cue') === null;
+
+/** A cue or rest can pass too: a chord tone may join one. */
+const isUndamagedTimedNote = (note: Elem, staves: number): boolean => {
+    const [kind, ...rivals] = ['pitch', 'rest', 'unpitched'].flatMap((name) => childElements(note, name));
     return (
-        ['rest', 'unpitched', 'grace', 'cue', 'chord'].every((name) => firstChild(note, name) === null) &&
+        kind !== undefined &&
+        rivals.length === 0 &&
+        firstChild(note, 'grace') === null &&
         (firstChild(note, 'staff') === null || isIntegerWithin(soleChild(note, 'staff'), 1, staves)) &&
-        pitch !== null &&
-        isUndamagedPitch(pitch)
+        (kind.nodeName !== 'pitch' || isUndamagedPitch(kind))
     );
 };
 
