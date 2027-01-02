@@ -815,6 +815,238 @@ describe('buildVerifiedScoreData', () => {
         expect(standalone).toEqual(directed);
     });
 
+    const importBoth = (xml: string) => {
+        const score = buildVerifiedScoreData({ format: 'musicxml', xml });
+        expect(buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) })).toEqual(score);
+        expect(scoreDataSchema.safeParse(score).success).toBe(true);
+        return score;
+    };
+
+    const secondsAt = (tempos: ReadonlyArray<{ tick: number; bpm: number }> | undefined, tick: number): number =>
+        (tempos ?? []).reduce((seconds, tempo, i, all) => {
+            const end = Math.min(tick, all[i + 1]?.tick ?? tick);
+            return seconds + (Math.max(0, end - tempo.tick) * 60) / (tempo.bpm * TICKS_PER_QUARTER);
+        }, 0);
+
+    describe('tempo changes offset within a direction', () => {
+        const START = '<direction><sound tempo="120"/></direction>';
+        const WORDS = '<direction-type><words>Meno mosso</words></direction-type>';
+        const SLOWER = '<sound tempo="60"/>';
+        const placed = `<direction>${WORDS}${SLOWER}</direction>`;
+        const offsetBy = (divisions: string, sound = SLOWER): string =>
+            `<direction>${WORDS}<offset sound="yes">${divisions}</offset>${sound}</direction>`;
+
+        type MarksBeforeBeat = Partial<Record<0 | 1 | 2 | 3, string>>;
+        const bar = (number: number, divisions: number, lastStaff: MarksBeforeBeat = {}, staves = 1): string => {
+            const line = (staff: number): string =>
+                ([0, 1, 2, 3] as const)
+                    .map((beat) => {
+                        const mark = staff === staves ? (lastStaff[beat] ?? '') : '';
+                        return mark + tiedNote(`C${6 - staff}`, divisions, staff as 1 | 2);
+                    })
+                    .join('');
+            const lines = Array.from({ length: staves }, (_, i) => line(i + 1));
+            const attributes = `<attributes><divisions>${divisions}</divisions>${timeSignature('4')}<staves>${staves}</staves></attributes>`;
+            return `<measure number="${number}">${attributes}${lines.join(`<backup><duration>${divisions * 4}</duration></backup>`)}</measure>`;
+        };
+        const threeBars = (second: MarksBeforeBeat, staves = 1): string =>
+            singlePart(bar(1, 8, { 0: START }, staves) + bar(2, 8, second, staves) + bar(3, 8, {}, staves));
+
+        const parsed = (xml: string) => buildScoreData(parseMusicXmlString(xml), null);
+        const expectTwins = (xml: string, twin: string) => {
+            expect(parsed(xml)).toEqual(parsed(twin));
+            const score = importBoth(xml);
+            expect(score).toEqual(importBoth(twin));
+            return score;
+        };
+        const changesAt = (...ticks: number[]) => [
+            { tick: 0, bpm: 120, src: 'sound' },
+            ...ticks.map((tick) => ({ tick, bpm: 60, src: 'sound' })),
+        ];
+
+        it('slows from 120 to 60 on beat three of bar two, ending at nine seconds', () => {
+            const xml = threeBars({ 0: offsetBy('16') });
+
+            for (const score of [parsed(xml), importBoth(xml)]) {
+                expect(score.tempos).toEqual(changesAt(2880));
+                expect(score.totalTicks).toBe(5760);
+                expect(secondsAt(score.tempos, score.totalTicks)).toBeCloseTo(9, 9);
+            }
+        });
+
+        it.each<[string, string, string, number[]]>([
+            ['later in the bar', threeBars({ 0: offsetBy('16') }), threeBars({ 2: placed }), [2880]],
+            ['earlier in the bar', threeBars({ 3: offsetBy('-16') }), threeBars({ 1: placed }), [2400]],
+            ['back to the downbeat', threeBars({ 2: offsetBy('-16') }), threeBars({ 0: placed }), [1920]],
+            ['on the second staff', threeBars({ 1: offsetBy('+8') }, 2), threeBars({ 2: placed }, 2), [2880]],
+            [
+                'after the divisions change',
+                singlePart(bar(1, 4, { 0: START }) + bar(2, 12, { 0: offsetBy('24') }) + bar(3, 8)),
+                singlePart(bar(1, 4, { 0: START }) + bar(2, 12, { 2: placed }) + bar(3, 8)),
+                [2880],
+            ],
+            [
+                'onto a later mark that restores the rate',
+                threeBars({ 0: offsetBy('16'), 2: START }),
+                threeBars({ 2: placed + START }),
+                [],
+            ],
+            [
+                'back onto an earlier mark, restoring the rate',
+                threeBars({ 1: placed, 3: offsetBy('-16', '<sound tempo="120"/>') }),
+                threeBars({ 1: placed + START }),
+                [],
+            ],
+        ])('plays like the same mark written there: %s', (_name, xml, twin, ticks) => {
+            expect(expectTwins(xml, twin).tempos).toEqual(changesAt(...ticks));
+        });
+
+        it.each([20_000_000_000_000, 15 * 2 ** 49])('keeps an exact one-beat offset at %d divisions', (divisions) => {
+            const xml = singlePart(bar(1, divisions, { 0: START + offsetBy(String(divisions)) }));
+            const twin = singlePart(bar(1, divisions, { 0: START, 1: placed }));
+            expect(expectTwins(xml, twin).tempos).toEqual(changesAt(480));
+        });
+
+        const declaring = (divisions: string, second: MarksBeforeBeat): string =>
+            threeBars(second).replace(/(?<=<measure number="2"><attributes>)<divisions>8<\/divisions>/, divisions);
+
+        it.each(['8.0', '+8', '08', ' \n8\t'])("moves by divisions declared as '%s'", (text) => {
+            const divisions = `<divisions>${text}</divisions>`;
+            const xml = declaring(divisions, { 1: offsetBy(' \n8\t') });
+            expect(expectTwins(xml, declaring(divisions, { 2: placed })).tempos).toEqual(changesAt(2880));
+        });
+
+        it.each([
+            '<divisions>8?</divisions>',
+            '<divisions>8.5</divisions>',
+            '<divisions>8 8</divisions>',
+            '<divisions>&#160;8</divisions>',
+            '<divisions><b>8</b></divisions>',
+            '<divisions>?</divisions>',
+            '<divisions>0</divisions>',
+            '<divisions>-8</divisions>',
+            '<divisions/>',
+            '<divisions>8</divisions><divisions>8</divisions>',
+        ])('leaves the tempo where it is written after %s, until divisions are declared again', (divisions) => {
+            expect(parsed(declaring(divisions, { 1: offsetBy('8') })).tempos).toEqual(changesAt(2400));
+
+            const restated = '<attributes><divisions>8</divisions></attributes>';
+            expect(parsed(declaring(divisions, { 1: restated + offsetBy('8') })).tempos).toEqual(changesAt(2880));
+        });
+
+        it('leaves the tempo where it is written in every bar that relies on damaged divisions', () => {
+            const xml = declaring('<divisions>8?</divisions>', {}).replace(
+                /(?<=<measure number="3"><attributes>)<divisions>8<\/divisions>(.*?<\/attributes>)/,
+                `$1${offsetBy('8')}`,
+            );
+            expect(parsed(xml).tempos).toEqual(changesAt(3840));
+        });
+
+        it('moves only the tempo of a direction, and only the tempo of a score with page geometry', () => {
+            const effects =
+                '<direction-type><words>rit.</words></direction-type><direction-type><dynamics><p/></dynamics></direction-type><direction-type><wedge type="crescendo"/></direction-type>';
+            expectTwins(
+                threeBars({ 0: `<direction>${effects}<offset sound="yes">16</offset>${SLOWER}</direction>` }),
+                threeBars({ 0: `<direction>${effects}</direction>`, 2: placed }),
+            );
+            expectTwins(
+                threeBars({ 0: offsetBy('16', '<sound tempo="60" dynamics="40"/>') }),
+                threeBars({ 0: '<direction><sound dynamics="40"/></direction>', 2: placed }),
+            );
+
+            const geometry = parseOmrGeometry(fixture('tiny.omr'));
+            const tinyWith = (mark: string) =>
+                buildScoreData(parseMusicXmlString(tinyXml.replace('<measure number="2">', `$&${mark}`)), geometry);
+            const { tempos, ...moved } = tinyWith(offsetBy('4'));
+            const { tempos: unmoved, ...rest } = tinyWith(placed);
+            expect(moved).toEqual(rest);
+            expect(tempos?.at(-1)?.tick).toBe((unmoved?.at(-1)?.tick ?? 0) + TICKS_PER_QUARTER);
+        });
+
+        it.each(['\u0085', '\u2028', '\u2029'])(
+            'treats a literal %j as padding everywhere but in an offset',
+            (space) => {
+                const marked = (mark: string): string =>
+                    threeBars({ 1: mark }).replaceAll('<duration>8<', `<duration>${space}8${space}<`);
+                expectTwins(marked(offsetBy(`${space}8`)), threeBars({ 1: placed }));
+                expectTwins(marked(offsetBy('8')), threeBars({ 2: placed }));
+            },
+        );
+
+        const direction = (...children: string[]): string => `<direction>${WORDS}${children.join('')}</direction>`;
+        const YES = '<offset sound="yes">16</offset>';
+        const metronomeMark = `<direction-type>${metronome(60)}</direction-type>`;
+
+        it.each<[string, string, string]>([
+            ['no sound flag', direction('<offset>16</offset>', SLOWER), placed],
+            ['sound="no"', direction('<offset sound="no">16</offset>', SLOWER), placed],
+            ['an unknown sound flag', direction('<offset sound="YES">16</offset>', SLOWER), placed],
+            ...['0', '+0', '-0', '16.5', '16.0', '.5', 'abc', '16px', '1e1', '', '9'.repeat(400)].map(
+                (text): [string, string, string] => [`the offset '${text.slice(0, 8)}'`, offsetBy(text), placed],
+            ),
+            ...['&#160;8', '8&#160;', '&#x2003;8', '&#xFEFF;8'].map((text): [string, string, string] => [
+                `the offset '${text}', padded with a space XML does not allow`,
+                offsetBy(text),
+                placed,
+            ]),
+            [
+                'a tempo padded with a space XML does not allow',
+                offsetBy('8', '<sound tempo="&#160;60"/>'),
+                direction('<sound tempo="&#160;60"/>'),
+            ],
+            ['an offset before the barline', offsetBy('-9'), placed],
+            ['an offset onto the next downbeat', offsetBy('24'), placed],
+            ['an offset past the next downbeat', offsetBy('25'), placed],
+            ['an element inside the offset', offsetBy('<b>16</b>'), placed],
+            ['two offsets', direction(YES, YES, SLOWER), placed],
+            ['a time-only sound', offsetBy('16', '<sound tempo="60" time-only="2"/>'), placed],
+            ['a nested offset', direction('<sound tempo="60"><offset>4</offset></sound>'), placed],
+            ['a nested and a direct offset', offsetBy('16', '<sound tempo="60"><offset>4</offset></sound>'), placed],
+            ['a standalone sound with an offset', `<sound tempo="60">${YES}</sound>`, ''],
+            ['a metronome mark', direction(metronomeMark, YES), direction(metronomeMark)],
+            [
+                'a metronome mark with a sound that has no tempo',
+                direction(metronomeMark, YES, '<sound dynamics="80"/>'),
+                direction(metronomeMark, '<sound dynamics="80"/>'),
+            ],
+        ])('leaves the tempo where it is written with %s', (_name, mark, unmoved) => {
+            expectTwins(threeBars({ 1: mark }), threeBars({ 1: unmoved }));
+        });
+
+        it.each([
+            ['direction', 8],
+            ['direction', 20_000_000_000_000],
+            ['offset', 8],
+            ['offset', 20_000_000_000_000],
+        ])('leaves the tempo where it is written with time-only on its %s at %d divisions', (element, divisions) => {
+            const withMark = (mark: string): string => singlePart(bar(1, divisions, { 0: START, 1: mark }));
+            const mark = offsetBy(String(divisions));
+            const limited = mark.replace(`<${element}`, `$& time-only="2"`);
+
+            expect(expectTwins(withMark(limited), withMark(placed)).tempos).toEqual(changesAt(480));
+            expect(importBoth(withMark(mark)).tempos).toEqual(changesAt(960));
+        });
+
+        it.each<[string, string, string]>([
+            ['two sounds', offsetBy('16', SLOWER + SLOWER), direction(SLOWER, SLOWER)],
+            ...['0', '-60', '60abc', '1e2'].map((tempo): [string, string, string] => {
+                const sound = `<sound tempo="${tempo}"/>`;
+                return [`tempo="${tempo}"`, offsetBy('16', sound), direction(sound)];
+            }),
+        ])('never promotes input that import rejects: %s', (_name, mark, unmoved) => {
+            const xml = threeBars({ 1: mark });
+            expect(parsed(xml)).toEqual(parsed(threeBars({ 1: unmoved })));
+            for (const input of [
+                { format: 'musicxml', xml },
+                { format: 'mxl', bytes: mxlOf(xml) },
+            ] satisfies VerifiedScoreInput[]) {
+                expect(() => buildVerifiedScoreData(input)).toThrow(
+                    expect.objectContaining({ code: ERROR_CODES.musicXmlParseFailed }),
+                );
+            }
+        });
+    });
+
     describe('tempo marks that cancel out on one beat', () => {
         const BAR_TICKS = 4 * TICKS_PER_QUARTER;
         const directed = (...rates: number[]): string => rates.map((rate) => soundMark(rate, 'direction')).join('');
@@ -830,18 +1062,6 @@ describe('buildVerifiedScoreData', () => {
                 }).join(''),
             );
 
-        const importBoth = (xml: string) => {
-            const score = buildVerifiedScoreData({ format: 'musicxml', xml });
-            expect(buildVerifiedScoreData({ format: 'mxl', bytes: mxlOf(xml) })).toEqual(score);
-            expect(scoreDataSchema.safeParse(score).success).toBe(true);
-            return score;
-        };
-
-        const secondsAt = (tempos: ReadonlyArray<{ tick: number; bpm: number }> | undefined, tick: number): number =>
-            (tempos ?? []).reduce((seconds, tempo, i, all) => {
-                const end = Math.min(tick, all[i + 1]?.tick ?? tick);
-                return seconds + (Math.max(0, end - tempo.tick) * 60) / (tempo.bpm * TICKS_PER_QUARTER);
-            }, 0);
         const secondsOf = (rates: readonly number[]): number => rates.reduce((seconds, bpm) => seconds + 60 / bpm, 0);
 
         const THREE_RATES = Array.from({ length: 512 }, (_, q) => 82 + (q % 3));
