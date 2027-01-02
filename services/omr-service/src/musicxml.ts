@@ -6,8 +6,8 @@ import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTim
 import { ERROR_CODES, JobError } from './errors.js';
 import { NOTE_WARNING_CODES } from './mergeScoreData.js';
 import type { MovementTempoFacts, NoteWarningCode, NoteWarningMeasures } from './mergeScoreData.js';
-import { barTicksOf, resolveTempos } from './timeline.js';
-import type { TempoBar } from './timeline.js';
+import { barTicksOf, resolveTempos, underfullBars } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 
 /** Musical content extracted from MusicXML — geometry-free (that comes from the .omr). */
 export interface MusicalScore {
@@ -25,6 +25,8 @@ export interface MusicalScore {
     movementTempos?: MovementTempoFacts[];
     /** Tempo marks per measure before they become rates, aligned with `measures`. Never enters ScoreData. */
     tempoBars?: TempoBar[];
+    /** What decides each measure's padding, aligned with `measures`. Never enters ScoreData. */
+    barFills?: BarFill[];
     /** Repeat structure per measure, aligned with `measures`. Never enters ScoreData. */
     repeats: MeasureRepeatMarks[];
     /** Notes per measure before ties are merged, aligned with `measures`. Never enters ScoreData. */
@@ -1115,6 +1117,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         restHolds: leadResult.restHolds,
         movementTempos: [leadResult.tempoFacts],
         tempoBars: leadResult.tempoBars,
+        barFills: leadResult.barFills,
         repeats: leadResult.repeats,
         measureTies: leadResult.measureTies,
         defaultBpm: leadResult.defaultBpm,
@@ -1466,6 +1469,7 @@ interface PartResult {
     restHolds: ScoreHold[];
     tempoFacts: MovementTempoFacts;
     tempoBars: TempoBar[];
+    barFills: BarFill[];
     repeats: MeasureRepeatMarks[];
     measureTies: MeasureTieData[];
     defaultBpm: number | null;
@@ -2228,37 +2232,6 @@ interface MeasurePlacement {
     pad: number;
 }
 
-const fillOneBar = (a: RawMeasure, b: RawMeasure, expected: number): boolean =>
-    a.contentTicks > 0 && b.contentTicks > 0 && a.contentTicks + b.contentTicks === expected;
-
-const isBarSplitByRepeat = (a: RawMeasure, b: RawMeasure, expectedA: number, expectedB: number): boolean =>
-    a.repeat.repeatBackward &&
-    (b.repeat.repeatForward || b.isPickup) &&
-    expectedA === expectedB &&
-    fillOneBar(a, b, expectedA);
-
-const complementaryShortBars = (
-    raws: readonly RawMeasure[],
-    sigs: ReadonlyArray<{ num: number; den: number }>,
-): Set<number> => {
-    const keep = new Set<number>();
-    const expectedAt = (pos: number, raw: RawMeasure): number => barTicksOf(sigs[pos] ?? raw.sig);
-
-    const first = raws[0];
-    const last = raws.length - 1;
-    const closing = raws[last];
-    if (last > 0 && first?.isPickup && closing && fillOneBar(first, closing, expectedAt(last, closing))) {
-        keep.add(last);
-    }
-    raws.forEach((raw, pos) => {
-        const next = raws[pos + 1];
-        if (next && isBarSplitByRepeat(raw, next, expectedAt(pos, raw), expectedAt(pos + 1, next))) {
-            keep.add(pos).add(pos + 1);
-        }
-    });
-    return keep;
-};
-
 /**
  * Pad and lay out measures. Pure with respect to notes, so absolute ticks are
  * known before velocities are resolved — which is what lets dynamics be looked
@@ -2267,10 +2240,11 @@ const complementaryShortBars = (
 const placeMeasures = (
     raws: readonly RawMeasure[],
     sigs: ReadonlyArray<{ num: number; den: number }>,
+    fills: readonly BarFill[],
     ctx: PartContext,
 ): MeasurePlacement[] => {
     const out: MeasurePlacement[] = [];
-    const keptShort = complementaryShortBars(raws, sigs);
+    const underfull = underfullBars(fills);
     let measureStart = ctx.tickOffset;
 
     for (let pos = 0; pos < raws.length; pos++) {
@@ -2300,7 +2274,7 @@ const placeMeasures = (
             }
         } else if (length <= 0) {
             length = expected;
-        } else if (!raw.isPickup && length < expected && !keptShort.has(pos)) {
+        } else if (underfull.has(pos)) {
             pad = expected - length;
             ctx.warnings.add('measure_underfull');
             length = expected;
@@ -2835,7 +2809,15 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     // signatures are worth second-guessing.
     const verdicts = ctx.timeline ? [] : reconcileMeter(raws, ctx.warnings);
     const sigs = effectiveSigs(raws, verdicts);
-    const placements = placeMeasures(raws, sigs, ctx);
+    const barFills = raws.map((raw, pos): BarFill => ({
+        opensMovement: pos === 0,
+        contentTicks: raw.contentTicks,
+        expectedTicks: barTicksOf(sigs[pos] ?? raw.sig),
+        isPickup: raw.isPickup,
+        repeatForward: raw.repeat.repeatForward,
+        repeatBackward: raw.repeat.repeatBackward,
+    }));
+    const placements = placeMeasures(raws, sigs, barFills, ctx);
 
     let staffCount = 1;
     for (const raw of raws) {
@@ -3052,6 +3034,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         restHolds: longestHoldPerTick(restHolds),
         tempoFacts,
         tempoBars,
+        barFills,
         repeats: raws.map((raw) => raw.repeat),
         measureTies,
         defaultBpm: tempos[0]?.bpm ?? null,
@@ -3226,6 +3209,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     const measureTies: MeasureTieData[] = [];
     const movementTempos: MovementTempoFacts[] = [];
     const tempoBars: TempoBar[] = [];
+    const barFills: BarFill[] = [];
     const restHolds: ScoreHold[] = [];
     const combined: MusicalScore = {
         notes: [],
@@ -3238,6 +3222,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         restHolds,
         movementTempos,
         tempoBars,
+        barFills,
         repeats: [],
         measureTies,
         defaultBpm: null,
@@ -3266,6 +3251,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
             }
         }
         tempoBars.push(...(parsed.tempoBars ?? []));
+        barFills.push(...(parsed.barFills ?? []));
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
         combined.timeSignatures.push(...parsed.timeSignatures);

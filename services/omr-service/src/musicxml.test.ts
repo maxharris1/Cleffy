@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 
 import { buildScoreData } from './buildScoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
-import { mergeScoreDataParts } from './mergeScoreData.js';
+import {
+    firstReturnWithoutOpening,
+    mergeScoreDataParts,
+    seamIsUnsafe,
+    splitSheetRangesOverlapping,
+} from './mergeScoreData.js';
+import type { ScoreDataPart } from './mergeScoreData.js';
 import { dropUnreachedGraces, emitTiedNotes, parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import type { MusicalScore, TieAtom } from './musicxml.js';
 import type { OmrGeometry } from './omrGeometry.js';
@@ -2093,14 +2099,15 @@ describe('complementary short bars', () => {
         implicit?: boolean;
         forward?: boolean;
         backward?: boolean;
+        meter?: readonly [number, number];
     }
 
     const movement = (bars: Bar[], num = 4, den = 4): string =>
         wrap(
             bars
                 .map(
-                    ({ ticks, implicit, forward, backward }, i) =>
-                        `<measure number="${i + 1}"${implicit ? ' implicit="yes"' : ''}>${i === 0 ? attrs(num, den) : ''}` +
+                    ({ ticks, implicit, forward, backward, meter }, i) =>
+                        `<measure number="${i + 1}"${implicit ? ' implicit="yes"' : ''}>${meter ? attrs(...meter) : i === 0 ? attrs(num, den) : ''}` +
                         `${forward ? FORWARD : ''}${note('C', 4, ticks / 120)}${backward ? BACKWARD : ''}</measure>`,
                 )
                 .join(''),
@@ -2182,10 +2189,212 @@ describe('complementary short bars', () => {
             bars: [{ ticks: 1920 }, { ticks: 1440, backward: true }, { ticks: 480 }, { ticks: 1920 }],
             expected: [1920, 1920, 1920, 1920],
         },
-    ])('still pads $name', ({ bars, expected }) => {
+        {
+            name: 'a closing bar that fills up with a pickup in a shorter meter',
+            bars: [{ ticks: 480, implicit: true, meter: [3, 4] }, { ticks: 1920, meter: [4, 4] }, { ticks: 1440 }],
+            expected: [480, 1920, 1920],
+        },
+        {
+            name: 'a closing bar that fills up with a full opening bar in a shorter meter',
+            bars: [{ ticks: 960, implicit: true, meter: [2, 4] }, { ticks: 1920, meter: [4, 4] }, { ticks: 960 }],
+            expected: [960, 1920, 1920],
+        },
+    ] satisfies Array<{ name: string; bars: Bar[]; expected: number[] }>)('still pads $name', ({ bars, expected }) => {
         const score = parseMusicXmlString(movement(bars));
         expect(lengths(score)).toEqual(expected);
         expect(score.warnings).toContain('measure_underfull');
+    });
+
+    it('keeps a closing bar that completes the pickup after the meter changes and returns', () => {
+        const ticks = [480, 1440, 1920, 1440];
+        const score = parseMusicXmlString(
+            movement([
+                { ticks: 480, implicit: true },
+                { ticks: 1440, meter: [3, 4] },
+                { ticks: 1920, meter: [4, 4] },
+                { ticks: 1440 },
+            ]),
+        );
+        expect(lengths(score)).toEqual(ticks);
+        expect(score.warnings).not.toContain('measure_underfull');
+    });
+
+    describe('across page ranges read in parallel', () => {
+        interface PagedBar extends Bar {
+            opensMovement?: boolean;
+        }
+        const FULL: PagedBar = { ticks: 1920 };
+        const PICKUP: PagedBar = { ticks: 480, implicit: true };
+
+        const mxl = (bars: Bar[]): Buffer => {
+            const zip = new AdmZip();
+            zip.addFile('score.xml', Buffer.from(movement(bars), 'utf8'));
+            return zip.toBuffer();
+        };
+
+        const read = (pages: PagedBar[][], sheets: { from: number; to: number }): ScoreDataPart => {
+            const printed = pages.slice(sheets.from - 1, sheets.to);
+            const movements: PagedBar[][] = [];
+            for (const bar of printed.flat()) {
+                if (bar.opensMovement || movements.length === 0) {
+                    movements.push([]);
+                }
+                movements.at(-1)!.push(bar);
+            }
+            const geometry: OmrGeometry = {
+                openingPickupSuspect: false,
+                sheets: printed.map((bars, i) => ({
+                    pageIndex: sheets.from - 1 + i,
+                    widthPx: 1000,
+                    heightPx: 1000,
+                    systems: [{ y0: 0.1, y1: 0.2, staves: [], stacks: bars.map(() => ({ x0: 0, x1: 1, slots: [] })) }],
+                })),
+            };
+            const musical = parseMxlFiles(movements.map(mxl));
+            return {
+                score: buildScoreData(musical, geometry),
+                pages: 'pdf',
+                sheets,
+                openTiesAtEnd: musical.openTiesAtEnd,
+                returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
+                movementTempos: musical.movementTempos,
+                tempoBars: musical.tempoBars,
+                barFills: musical.barFills,
+                noteWarningMeasures: musical.noteWarningMeasures,
+            };
+        };
+
+        const readBothWays = (pages: PagedBar[][]) => {
+            const parts = splitSheetRangesOverlapping(pages.length, 2, 1).map((sheets) => read(pages, sheets));
+            const facts = ({ warnings, ...score }: ScoreDataPart['score']) => ({
+                lengths: lengths(score),
+                totalTicks: score.totalTicks,
+                underfull: warnings.includes('measure_underfull'),
+            });
+            return {
+                seam: seamIsUnsafe(parts),
+                merged: facts(mergeScoreDataParts(parts)),
+                serial: facts(read(pages, { from: 1, to: pages.length }).score),
+            };
+        };
+
+        it.each([
+            {
+                name: 'a split repeat has one half on each side of the join',
+                pages: [
+                    [FULL, FULL],
+                    [FULL, { ticks: 1440, backward: true }],
+                    [{ ticks: 480, forward: true }, FULL],
+                    [FULL],
+                ],
+            },
+            {
+                name: 'the first range ends on a short bar that completes the pickup',
+                pages: [
+                    [PICKUP, FULL],
+                    [FULL, { ticks: 1440 }],
+                    [FULL, FULL],
+                    [FULL, FULL],
+                ],
+            },
+            {
+                name: 'the closing bar completes a pickup only the first range can see',
+                pages: [
+                    [PICKUP, FULL],
+                    [FULL, FULL],
+                    [FULL, FULL],
+                    [FULL, { ticks: 1440 }],
+                ],
+            },
+            {
+                name: 'the closing bar completes a short bar that only opens the second range',
+                pages: [
+                    [FULL, FULL],
+                    [PICKUP, FULL],
+                    [FULL, FULL],
+                    [FULL, { ticks: 1440 }],
+                ],
+            },
+            {
+                name: 'the shared sheet has no music',
+                pages: [[PICKUP, FULL], [], [FULL, FULL], [FULL, { ticks: 1440 }]],
+            },
+        ])('falls back to a full read when $name', ({ pages }) => {
+            const { seam, merged, serial } = readBothWays(pages);
+            expect(merged).not.toEqual(serial);
+            expect(seam).toEqual({ unsafe: true, reasons: ['bar_padding_at_seam'] });
+        });
+
+        it.each([
+            {
+                name: 'a damaged bar on the last page',
+                pages: [
+                    [FULL, FULL],
+                    [FULL, FULL],
+                    [FULL, FULL],
+                    [{ ticks: 1440 }, FULL],
+                ],
+                underfull: true,
+            },
+            {
+                name: 'a damaged bar on the shared sheet',
+                pages: [
+                    [FULL, FULL],
+                    [FULL, { ticks: 1440 }],
+                    [FULL, FULL],
+                    [FULL, FULL],
+                ],
+                underfull: true,
+            },
+            {
+                name: 'a closing bar that does not complete the pickup',
+                pages: [
+                    [PICKUP, FULL],
+                    [FULL, FULL],
+                    [FULL, FULL],
+                    [FULL, { ticks: 960 }],
+                ],
+                underfull: true,
+            },
+            {
+                name: 'a split repeat across the first two pages',
+                pages: [
+                    [FULL, { ticks: 1440, backward: true }],
+                    [{ ticks: 480, forward: true }, FULL],
+                    [FULL, FULL],
+                    [FULL],
+                ],
+                underfull: false,
+            },
+            {
+                name: 'a split repeat across the last two pages',
+                pages: [
+                    [FULL],
+                    [FULL],
+                    [
+                        { ticks: 1920, forward: true },
+                        { ticks: 1440, backward: true },
+                    ],
+                    [{ ticks: 480, forward: true }, FULL],
+                ],
+                underfull: false,
+            },
+            {
+                name: 'a movement that ends on the shared sheet before another opens',
+                pages: [
+                    [PICKUP, FULL],
+                    [FULL, { ticks: 1440 }],
+                    [{ ...PICKUP, opensMovement: true }, FULL],
+                    [FULL, { ticks: 1440 }],
+                ],
+                underfull: false,
+            },
+        ])('merges the same bars as a full read for $name', ({ pages, underfull }) => {
+            const { seam, merged, serial } = readBothWays(pages);
+            expect(seam).toEqual({ unsafe: false, reasons: [] });
+            expect(merged).toEqual(serial);
+            expect(merged.underfull).toBe(underfull);
+        });
     });
 });
 

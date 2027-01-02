@@ -30,7 +30,7 @@ import {
 import type { MovementTempoFacts, NoteWarningMeasures } from './mergeScoreData.js';
 import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
-import type { TempoBar } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';
 import type { Writeback } from './writeback.js';
 import type { ScoreData } from './scoreData.js';
@@ -366,6 +366,7 @@ const transcribeRangeDetailed = async (
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
     tempoBars?: TempoBar[];
+    barFills?: BarFill[];
     noteWarningMeasures?: NoteWarningMeasures;
 }> => {
     await mkdir(outDir, { recursive: true });
@@ -403,6 +404,7 @@ const transcribeRangeDetailed = async (
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
         movementTempos: musical.movementTempos,
         tempoBars: musical.tempoBars,
+        barFills: musical.barFills,
         ...(musical.noteWarningMeasures ? { noteWarningMeasures: musical.noteWarningMeasures } : {}),
     };
 };
