@@ -34,7 +34,7 @@ interface StoredHandoff {
 export const HANDOFF_TTL_MS = 30_000;
 const handoffs = new Map<string, StoredHandoff>();
 
-const discardPrefetchedDownload = (download: PrefetchedScoreDownload | undefined): void => {
+export const discardPrefetchedDownload = (download: PrefetchedScoreDownload | undefined): void => {
     if (!download) {
         return;
     }
