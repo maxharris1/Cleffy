@@ -17,8 +17,8 @@ import type { ScoreData, ScoreNote } from '@/types/scoreData';
 
 /**
  * Web Audio playback of a ScoreData: classic lookahead scheduler (25 ms tick,
- * 120 ms horizon, 240 ms for metronome clicks outside a loop) feeding sampled
- * piano notes into per-hand gain buses, plus a synthesized click bus for
+ * 120 ms horizon, 240 ms for metronome clicks within the current pass) feeding
+ * sampled piano notes into per-hand gain buses, plus a synthesized click bus for
  * metronome and count-in, and an anchor-swap mechanism that makes BPM changes,
  * seeks, count-in, and seamless A-B loop wraps all the same operation.
  * DOM/React-free; the caller owns AudioContext creation timing (iOS requires
@@ -27,7 +27,7 @@ import type { ScoreData, ScoreNote } from '@/types/scoreData';
 
 const SCHEDULER_INTERVAL_MS = 25;
 const HORIZON_S = 0.12;
-const LINEAR_CLICK_HORIZON_S = 0.24;
+const CLICK_HORIZON_S = 0.24;
 const LINEAR_NOTE_HORIZON_S = 0.24;
 const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
@@ -877,7 +877,6 @@ export class PlaybackEngine {
             }
         }
         const horizon = now + HORIZON_S;
-        const clickHorizon = this.loop ? horizon : now + LINEAR_CLICK_HORIZON_S;
         const noteHorizon = now + this.noteLookahead;
 
         for (let wraps = 0; wraps < 4; wraps++) {
@@ -885,7 +884,7 @@ export class PlaybackEngine {
 
             this.scheduleNotesUpTo(regionEnd, horizon, now, noteHorizon);
             if (this.metronome) {
-                this.scheduleBeatsUpTo(regionEnd, clickHorizon, now);
+                this.scheduleBeatsUpTo(regionEnd, this.pendingAnchor ? horizon : now + CLICK_HORIZON_S, now);
             }
 
             if (this.loop && this.timeOfTick(this.loop.endTick) < horizon && !this.pendingAnchor) {

@@ -720,6 +720,12 @@ export const normalizeLineEndings = (xml: string): string => xml.replace(/\r\n?/
 
 const firstChild = (parent: Elem, name: string): Elem | null => childElements(parent, name)[0] ?? null;
 
+/** Null when the child is missing or repeated. */
+const soleChild = (parent: Elem, name: string): Elem | null => {
+    const [only, ...rivals] = childElements(parent, name);
+    return only && rivals.length === 0 ? only : null;
+};
+
 const childText = (parent: Elem, name: string): string | null => {
     const el = firstChild(parent, name);
     return el ? (el.textContent ?? '').trim() : null;
@@ -814,6 +820,7 @@ interface PartParseTarget {
 
 /** Cleffy is piano-first — boost keyboard names, penalize vocal/OCR ghosts. */
 const PIANO_NAME_RE = /\b(piano|pianoforte|pno\.?|kbd|keyboard|clavier)\b/i;
+const SOLE_KEYBOARD_NAME_RE = /^(?:piano|pianoforte|pno\.?|keyboard|clavier)(?:\s+(?:ii?|1|2))?$/i;
 const NOISE_NAME_RE = /\b(voice|vocal|soprano|alto|tenor|bass|choir|chorus|lyrics?)\b/i;
 /** Parts below this fraction of the densest part's pitched notes are treated as noise. */
 const NOISE_PITCHED_FRACTION = 0.1;
@@ -824,6 +831,7 @@ interface PartCandidate {
     name: string;
     staves: number;
     pitchedNotes: number;
+    cuePitchedNotes: number;
     nameScore: number;
 }
 
@@ -923,6 +931,9 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
  * 2. Else densest non-noise single-staff parts, pairing a second as LH when present.
  * 3. Noise = sparse pitched content (< 10% of max) and/or vocal-ish names when a
  *    denser part exists — never merge those notes into the piano timeline.
+ *
+ * In a two-part score, a part chosen by rule 1 whose pitches are all cues gives
+ * way to the other part when that one is clearly a playable keyboard (#1733).
  */
 const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): PartParseTarget[] => {
     const names = partNameById(root);
@@ -930,7 +941,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         const id = part.getAttribute('id') ?? '';
         const name = names.get(id) ?? '';
         const staves = countDeclaredStaves(part);
-        const pitchedNotes = countPitchedNotes(part);
+        const { pitchedNotes, cuePitchedNotes } = countPartPitches(part);
         let nameScore = 0;
         if (PIANO_NAME_RE.test(name)) {
             nameScore += 2;
@@ -938,7 +949,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         if (NOISE_NAME_RE.test(name)) {
             nameScore -= 2;
         }
-        return { part, index, name, staves, pitchedNotes, nameScore };
+        return { part, index, name, staves, pitchedNotes, cuePitchedNotes, nameScore };
     });
 
     const maxPitched = Math.max(0, ...candidates.map((c) => c.pitchedNotes));
@@ -953,7 +964,10 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
     let selected: PartCandidate[];
     if (grands[0]) {
         // Piano product rule: one grand/piano timeline — do not pair leftover Voices.
-        selected = [grands[0]];
+        const winner = grands[0];
+        const alternative =
+            candidates.length === 2 && isCueOnly(winner) ? candidates.find((c) => c !== winner) : undefined;
+        selected = [alternative && isPlayableKeyboard(alternative) ? alternative : winner];
     } else {
         const usable = candidates.filter((c) => !isNoise(c));
         const pool = (usable.length > 0 ? usable : candidates).slice().sort(rank);
@@ -1008,24 +1022,143 @@ const countDeclaredStaves = (part: Elem): number => {
     return staves;
 };
 
-/**
- * Pitched (non-rest) note elements — used only for part ranking, not playback.
- * Counts timed cues too (#1732): a cue-only part can still outrank a playable
- * part and stays selected and silent rather than guessing a replacement.
- */
-const countPitchedNotes = (part: Elem): number => {
-    let count = 0;
+const countPartPitches = (part: Elem): Pick<PartCandidate, 'pitchedNotes' | 'cuePitchedNotes'> => {
+    let pitchedNotes = 0;
+    let cuePitchedNotes = 0;
     for (const measure of childElements(part, 'measure')) {
         for (const noteEl of childElements(measure, 'note')) {
             if (firstChild(noteEl, 'rest') || firstChild(noteEl, 'grace')) {
                 continue;
             }
             if (firstChild(noteEl, 'pitch')) {
-                count += 1;
+                pitchedNotes += 1;
+                if (firstChild(noteEl, 'cue')) {
+                    cuePitchedNotes += 1;
+                }
             }
         }
     }
-    return count;
+    return { pitchedNotes, cuePitchedNotes };
+};
+
+const isCueOnly = (c: PartCandidate): boolean => c.pitchedNotes > 0 && c.cuePitchedNotes === c.pitchedNotes;
+
+const isPlayableKeyboard = (c: PartCandidate): boolean =>
+    c.nameScore > 0 &&
+    SOLE_KEYBOARD_NAME_RE.test(c.name) &&
+    hasOneOrTwoStaves(c.part) &&
+    hasUndamagedSoundingNote(c.part);
+
+/** Every declared count must be exactly 1 or 2; a part that declares none has one staff. */
+const hasOneOrTwoStaves = (part: Elem): boolean =>
+    childElements(part, 'measure')
+        .flatMap((measure) => childElements(measure, 'attributes'))
+        .filter((attributes) => firstChild(attributes, 'staves') !== null)
+        .every((attributes) => isIntegerWithin(soleChild(attributes, 'staves'), 1, 2));
+
+/** A number as the score writes it, and as `childInt` reads it for playback: `12.75` plays as 12. */
+interface PlayedNumber {
+    written: number;
+    exact: PositiveDecimal;
+    played: number;
+}
+
+/** Null when the number is missing, repeated, damaged, too large or plays as less than 1. */
+const playedNumber = (parent: Elem, name: string): PlayedNumber | null => {
+    const element = soleChild(parent, name);
+    const exact = element && exactPositiveDecimal(element);
+    const played = childInt(parent, name);
+    return exact && played !== null && played > 0 && Number.isSafeInteger(played)
+        ? { written: Number(element.textContent), exact, played }
+        : null;
+};
+
+const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNumber): boolean => {
+    if (!duration) {
+        return false;
+    }
+    const ticks = ticksOf(duration.played, divisions.played);
+    return ticks > 0 && ticks === ticksOf(duration.written, divisions.written);
+};
+
+interface WrittenLength {
+    duration: PlayedNumber;
+    divisions: PlayedNumber;
+}
+
+/** Exact, because ticks hide small differences and dividing decimals can make equal lengths differ. */
+const isLonger = (a: WrittenLength, b: WrittenLength): boolean => {
+    const crossed = (x: WrittenLength, y: WrittenLength): bigint =>
+        x.duration.exact.digits *
+        y.divisions.exact.digits *
+        10n ** BigInt(y.duration.exact.scale + x.divisions.exact.scale);
+    return crossed(a, b) > crossed(b, a);
+};
+
+/**
+ * Whether scanPart would emit at least one main note whose pitch, staff and length are read whole.
+ * scanPart also plays `12abc` as 12, which is too weak a reason to switch parts. Decimal divisions are
+ * the unit of every length after them, so there each one must survive being read as whole numbers.
+ * A chord tone counts when it joins an undamaged note at least as long, as verified scores require.
+ */
+const hasUndamagedSoundingNote = (part: Elem): boolean => {
+    let found = false;
+    let staves = 1;
+    let divisions: PlayedNumber | null = { written: 1, exact: { digits: 1n, scale: 0 }, played: 1 };
+    for (const measure of childElements(part, 'measure')) {
+        /** Length of the note a chord tone would join. */
+        let joined: WrittenLength | null = null;
+        for (const child of childElements(measure)) {
+            if (child.nodeName === 'attributes') {
+                staves = childInt(child, 'staves') ?? staves;
+                if (firstChild(child, 'divisions')) {
+                    divisions = playedNumber(child, 'divisions');
+                }
+            } else if (['note', 'backup', 'forward'].includes(child.nodeName)) {
+                const duration = playedNumber(child, 'duration');
+                const keepsLength = divisions !== null && playsAtWrittenLength(duration, divisions);
+                if (!keepsLength && divisions?.written !== divisions?.played && firstChild(child, 'duration')) {
+                    return false;
+                }
+                const length: WrittenLength | null =
+                    duration && divisions && child.nodeName === 'note' && isUndamagedTimedNote(child, staves)
+                        ? { duration, divisions }
+                        : null;
+                if (!firstChild(child, 'chord')) {
+                    joined = length;
+                }
+                found ||=
+                    keepsLength && isSounding(child) && length !== null && joined !== null && !isLonger(length, joined);
+            }
+        }
+    }
+    return found;
+};
+
+const isSounding = (note: Elem): boolean => firstChild(note, 'pitch') !== null && firstChild(note, 'cue') === null;
+
+/** A cue or rest can pass too: a chord tone may join one. */
+const isUndamagedTimedNote = (note: Elem, staves: number): boolean => {
+    const [kind, ...rivals] = ['pitch', 'rest', 'unpitched'].flatMap((name) => childElements(note, name));
+    return (
+        kind !== undefined &&
+        rivals.length === 0 &&
+        firstChild(note, 'grace') === null &&
+        (firstChild(note, 'staff') === null || isIntegerWithin(soleChild(note, 'staff'), 1, staves)) &&
+        (kind.nodeName !== 'pitch' || isUndamagedPitch(kind))
+    );
+};
+
+const isUndamagedPitch = (pitch: Elem): boolean => {
+    const step = soleChild(pitch, 'step');
+    const alter = soleChild(pitch, 'alter');
+    return (
+        step !== null &&
+        isWrittenAs(step, STEP_RE) &&
+        isIntegerWithin(soleChild(pitch, 'octave'), 0, 9) &&
+        (alter ? isWrittenAs(alter, SIGNED_DECIMAL_RE) : firstChild(pitch, 'alter') === null) &&
+        midiFromPitch(pitch) !== null
+    );
 };
 
 interface PartContext {
@@ -1188,18 +1321,30 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
 };
 
 const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+const SIGNED_DECIMAL_RE = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/;
+const STEP_RE = /^\s*[A-G]\s*$/;
 const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
 /** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
 const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
 
+/** Whether the element holds only text that `pattern` allows. */
+const isWrittenAs = (element: Elem, pattern: RegExp): boolean => {
+    const text = element.textContent ?? '';
+    return childElements(element).length === 0 && pattern.test(text) && !NON_XML_SPACE_RE.test(text);
+};
+
 /** Null unless the element holds only a safe integer written as `pattern` allows. */
 const exactInteger = (element: Elem, pattern: RegExp): number | null => {
-    const text = element.textContent ?? '';
-    if (childElements(element).length > 0 || !pattern.test(text) || NON_XML_SPACE_RE.test(text)) {
+    if (!isWrittenAs(element, pattern)) {
         return null;
     }
-    const value = Number(text);
+    const value = Number(element.textContent);
     return Number.isSafeInteger(value) ? value : null;
+};
+
+const isIntegerWithin = (element: Elem | null, min: number, max: number): boolean => {
+    const value = element && exactInteger(element, SIGNED_INTEGER_RE);
+    return value !== null && value >= min && value <= max;
 };
 
 /** Null when damaged: `childInt` still reads `8?` as 8 for notes, but an offset must not rely on it. */
