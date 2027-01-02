@@ -741,6 +741,61 @@ describe('reply ownership', () => {
         },
     );
 
+    it('shows backlog_full when a full read after a click made during the cache lookup finds the same row', async () => {
+        const row = readyRow();
+        fake.row = row;
+        const releaseCache = hold<void>('cache');
+        const releaseFull = hold<Row>('full');
+        const { result } = renderAnalysis();
+        await settle();
+        expect(result.current.state).toEqual({ kind: 'none' });
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(cacheLookups).toBe(1);
+
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseCache();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
+        await releaseFull(row);
+        act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at: String(row?.updated_at) })));
+        await settle();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await releaseInvoke(refused('backlog_full'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'backlog_full' });
+    });
+
+    it('shows backlog_full when the cache lookup the click was made during finds the same score', async () => {
+        const row = readyRow();
+        const updatedAt = String(row?.updated_at);
+        fake.row = row;
+        await getDb().scoreCache.put({
+            docId: DOC,
+            status: 'ready',
+            error: null,
+            score: tinyScore,
+            engineVersion: 'audiveris-test',
+            bpmDefault: 96,
+            fetchedAt: updatedAt,
+            serverUpdatedAt: updatedAt,
+        });
+        const releaseCache = hold<void>('cache');
+        const { result } = renderAnalysis();
+        await settle();
+        expect(result.current.state).toEqual({ kind: 'none' });
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(cacheLookups).toBe(1);
+
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseCache();
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await releaseInvoke(refused('backlog_full'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'backlog_full' });
+    });
+
     const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
     const failedRow = (error: string, updated_at = now()): Row => ({
         ...readyRow(),
@@ -1153,22 +1208,42 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state).toEqual(backlogFull);
     });
 
-    it('shows backlog_full on a second click when a poll re-reads the score a failed poll had shown', async () => {
+    describe('a second click after a failed poll put the score on screen', () => {
         const row = readyRow();
-        await cacheScore({ bpmDefault: 80, serverUpdatedAt: yesterday });
-        fake.fail = true;
-        const { result, release } = await generateFrom(row);
-        await cacheScore({ fetchedAt: laterThan(row), serverUpdatedAt: String(row?.updated_at) });
-        await poll();
-        await release(refused('service_unreachable'));
-        expect(result.current.state.kind).toBe('ready');
+        const clickAgain = async () => {
+            await cacheScore({ bpmDefault: 80, serverUpdatedAt: yesterday });
+            fake.fail = true;
+            const { result, release } = await generateFrom(row);
+            await cacheScore({ fetchedAt: laterThan(row), serverUpdatedAt: String(row?.updated_at) });
+            await poll();
+            await release(refused('service_unreachable'));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
 
-        const releaseSecond = hold<FakeState['invoke']>('invoke');
-        act(() => void result.current.generate());
-        fake.fail = false;
-        await poll();
-        await releaseSecond(refused('backlog_full'));
-        expect(result.current.state).toEqual(backlogFull);
+            const releaseSecond = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            expect(result.current.state).toEqual({ kind: 'pending' });
+            return { result, releaseSecond };
+        };
+
+        it.each(['failed', 'successful'])('shows backlog_full when a %s poll repeats that score', async (outcome) => {
+            const { result, releaseSecond } = await clickAgain();
+            fake.fail = outcome === 'failed';
+            await poll();
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+            await releaseSecond(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        });
+
+        it('keeps a later row a poll found after the second click', async () => {
+            const { result, releaseSecond } = await clickAgain();
+            fake.fail = false;
+            fake.row = { ...row, bpm_default: 112, updated_at: laterThan(row) };
+            await poll();
+
+            await releaseSecond(refused('backlog_full'));
+            expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+        });
     });
 
     it.each<[string, boolean, string, 'ready' | 'failed']>([
@@ -1426,6 +1501,25 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state.kind).toBe('ready');
     });
 
+    it.each<[string, (row: Row) => Row]>([
+        ['the same row', (row) => row],
+        ['an older row', (row) => ({ ...row, updated_at: laterThan(row, -1000) })],
+        ['no row', () => null],
+    ])('keeps the first score a poll found when the first read then returns %s', async (_name, firstRead) => {
+        const row = readyRow();
+        const releaseStatus = hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        fake.row = row;
+        await poll();
+        await releaseStatus(firstRead(row));
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+    });
+
     it.each<[string, number, ScoreAnalysisState]>([
         ['keeps a failure newer than', 1000, { kind: 'failed', code: 'internal' }],
         ['shows backlog_full over a failure no newer than', 0, backlogFull],
@@ -1453,12 +1547,12 @@ describe('what counts as newer than a Generate request', () => {
 
         await release(refused('service_unreachable'));
         expect(result.current.state).toEqual({ kind: 'processing', progress: 4 });
-        fake.row = processingRow(5);
+        fake.row = { ...processingRow(5), updated_at: laterThan(fake.row) };
         await poll();
         expect(result.current.state).toEqual({ kind: 'processing', progress: 5 });
     });
 
-    it('keeps progress a poll found after the score was opened from the offline cache', async () => {
+    it('keeps progress a poll found, and keeps polling, after the score was opened from the offline cache', async () => {
         await cacheScore();
         fake.fail = true;
         const { result, release } = await generateFrom(null);
@@ -1468,10 +1562,13 @@ describe('what counts as newer than a Generate request', () => {
 
         await release(refused('service_unreachable'));
         expect(result.current.state).toEqual({ kind: 'processing', progress: 4 });
+        fake.row = { ...processingRow(5), updated_at: laterThan(fake.row) };
+        await poll();
+        expect(result.current.state).toEqual({ kind: 'processing', progress: 5 });
     });
 
     it.each(['poll', 'broadcast'])(
-        'keeps progress when a %s after the click repeats a row from a read sent before it',
+        'keeps progress, and keeps polling, when a %s after the click repeats a row from a read sent before it',
         async (source) => {
             const row = processingRow(4);
             fake.row = row;
@@ -1489,6 +1586,9 @@ describe('what counts as newer than a Generate request', () => {
 
             await release(refused('service_unreachable'));
             expect(result.current.state).toEqual({ kind: 'processing', progress: 4 });
+            fake.row = { ...processingRow(5), updated_at: laterThan(fake.row) };
+            await poll();
+            expect(result.current.state).toEqual({ kind: 'processing', progress: 5 });
         },
     );
 
@@ -1502,19 +1602,22 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
     });
 
-    it('shows a refusal when the first row a poll found is a stale job', async () => {
-        hold<Row>('status');
-        const { result } = renderAnalysis();
-        const release = hold<FakeState['invoke']>('invoke');
-        act(() => void result.current.generate());
-        const row = processingRow(4);
-        fake.row = { ...row, updated_at: laterThan(row, -30 * 60_000) };
-        await poll();
-        expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
+    it.each(['pending', 'processing'])(
+        'shows a refusal when the first row a poll found is a stale %s job',
+        async (status) => {
+            hold<Row>('status');
+            const { result } = renderAnalysis();
+            const release = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            const row = processingRow(4);
+            fake.row = { ...row, status, updated_at: laterThan(row, -30 * 60_000) };
+            await poll();
+            expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
 
-        await release(refused('service_unreachable'));
-        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
-    });
+            await release(refused('service_unreachable'));
+            expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+        },
+    );
 
     it.each<[string, string, string, ScoreAnalysisState]>([
         ['keeps a failure', '.123101', '.123999', { kind: 'failed', code: 'internal' }],
@@ -1530,6 +1633,29 @@ describe('what counts as newer than a Generate request', () => {
 
         await release(refused('backlog_full'));
         expect(result.current.state).toEqual(expected);
+    });
+
+    it.each<[string, string, string, Partial<ScoreAnalysisState>]>([
+        ['keeps a score', 'poll', '.123457', { kind: 'ready', bpmDefault: 112 }],
+        ['keeps a score', 'failed poll', '.123457', { kind: 'ready', bpmDefault: 112 }],
+        ['shows backlog_full over a score', 'poll', '.123456', backlogFull],
+        ['shows backlog_full over a score', 'failed poll', '.123456', backlogFull],
+    ])('%s a %s finds stamped "%s" after ".123456" in the same second', async (_name, source, after, expected) => {
+        const second = new Date(Date.now() - 1000).toISOString().slice(0, 19);
+        const row = { ...readyRow(), updated_at: `${second}.123456+00:00` };
+        const { result, release } = await generateFrom(row);
+        const updated_at = `${second}${after}+00:00`;
+        if (source === 'poll') {
+            fake.row = { ...row, bpm_default: 112, updated_at };
+        } else {
+            await cacheScore({ bpmDefault: 112, serverUpdatedAt: updated_at });
+            fake.fail = true;
+        }
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toMatchObject(expected);
     });
 });
 
