@@ -328,7 +328,17 @@ const CloudViewer = ({ docId }: { docId: string }) => {
     /** How far the notices over the score reach down it (ViewerNoticeRegion). */
     const [noticeInset, setNoticeInset] = useState(0);
     const [staleBytes, setStaleBytes] = useState(false);
-    const [accessLoss, setAccessLoss] = useState<AccessLoss | null>(null);
+    /**
+     * Tagged with the score it is about, and dropped on a switch to another:
+     * settling it purges the open score's copy and queued marks from this
+     * device, which must never reach the next score. An ended sign-in is about
+     * the account, so it stands on any score.
+     */
+    const [lostAccess, setLostAccess] = useState<{ docId: string; loss: AccessLoss } | null>(null);
+    if (lostAccess && lostAccess.loss !== 'ended' && lostAccess.docId !== docId) {
+        setLostAccess(null);
+    }
+    const accessLoss = lostAccess?.loss ?? null;
     /** "Your access changed" banner after a live role change. */
     const [accessNotice, setAccessNotice] = useState<string | null>(null);
     /**
@@ -340,9 +350,16 @@ const CloudViewer = ({ docId }: { docId: string }) => {
      * the sync engine holds a refused change for this reason.
      */
     const [seat, setSeat] = useState<{ userId: string; readOnly: boolean } | null>(null);
-    const accessCheckInFlight = useRef(false);
-    /** A change arrived while a check was running; that check may have read the role before it. */
-    const accessRecheckPending = useRef(false);
+    /**
+     * The running access check. `again`: a change arrived meanwhile, and the
+     * check may have read the role before it.
+     */
+    const accessCheck = useRef<{ docId: string; again: boolean } | null>(null);
+    /** The score on screen, for a check that outlives a switch to another. */
+    const openDocId = useRef(docId);
+    useLayoutEffect(() => {
+        openDocId.current = docId;
+    }, [docId]);
     /**
      * Latest state for the access re-check, which runs outside render. Kept in
      * step with the commit (a layout effect, not a passive one): a membership
@@ -404,13 +421,14 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         if (!userId) {
             return;
         }
-        if (accessCheckInFlight.current) {
-            accessRecheckPending.current = true;
+        if (accessCheck.current?.docId === docId) {
+            accessCheck.current.again = true;
             return;
         }
-        accessCheckInFlight.current = true;
+        const check = { docId, again: false };
+        accessCheck.current = check;
 
-        /** One read of the server's answer. Resolves true once access is gone (nothing left to re-check). */
+        /** One read of the server's answer. Resolves true once there is nothing left to re-check. */
         const checkOnce = async (): Promise<boolean> => {
             const [docResult, roleResult, seatResult] = await Promise.allSettled([
                 fetchDocument(docId),
@@ -421,6 +439,10 @@ const CloudViewer = ({ docId }: { docId: string }) => {
             if (seatResult.status === 'fulfilled') {
                 setSeat({ userId, readOnly: seatResult.value });
             }
+            // Another score is open now: this answer is not about that one.
+            if (openDocId.current !== docId) {
+                return true;
+            }
             if (docResult.status !== 'fulfilled') {
                 return false;
             }
@@ -429,7 +451,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 setState(null);
                 setShareOpen(false);
                 setLoadError(ACCESS_REVOKED_MESSAGE);
-                setAccessLoss('removed');
+                setLostAccess({ docId, loss: 'removed' });
                 return true;
             }
             if (roleResult.status !== 'fulfilled') {
@@ -464,15 +486,16 @@ const CloudViewer = ({ docId }: { docId: string }) => {
         void (async () => {
             try {
                 for (;;) {
-                    accessRecheckPending.current = false;
-                    const gone = await checkOnce();
-                    if (gone || !accessRecheckPending.current) {
+                    check.again = false;
+                    const done = await checkOnce();
+                    if (done || !check.again) {
                         break;
                     }
                 }
             } finally {
-                accessCheckInFlight.current = false;
-                accessRecheckPending.current = false;
+                if (accessCheck.current === check) {
+                    accessCheck.current = null;
+                }
             }
         })();
     }, [refreshPage, docId, userId]);
@@ -496,7 +519,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 }
                 if (stillValid === false) {
                     setLoadError(SIGN_IN_ENDED_MESSAGE);
-                    setAccessLoss('ended');
+                    setLostAccess({ docId, loss: 'ended' });
                     return;
                 }
                 if (stillValid === null) {
@@ -681,7 +704,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     // when the cache row was this account's — another account's
                     // copy on a shared device is not ours to throw away.
                     if (held) {
-                        setAccessLoss('denied');
+                        setLostAccess({ docId, loss: 'denied' });
                     }
                     return;
                 }
@@ -984,7 +1007,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                 setState(null);
                 setShareOpen(false);
                 setLoadError(SIGN_IN_ENDED_MESSAGE);
-                setAccessLoss('ended');
+                setLostAccess({ docId, loss: 'ended' });
                 return;
             }
             setHeld({ docId, pendingMarks: hold.pendingMarks, reason: hold.reason });
@@ -1570,7 +1593,7 @@ const CloudViewer = ({ docId }: { docId: string }) => {
                     onLeft={() => {
                         setShareOpen(false);
                         setState(null);
-                        setAccessLoss('left');
+                        setLostAccess({ docId, loss: 'left' });
                     }}
                 />
             ) : null}
