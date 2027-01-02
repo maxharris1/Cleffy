@@ -725,3 +725,105 @@ describe('measureIndexAtPagePoint with repeats', () => {
         expect(measureIndexAtPagePoint(repeated, inM1.page, nx, 0.999, 0)).toBe(-1);
     });
 });
+
+describe('measureIndexAtPagePoint on a shared barline', () => {
+    const [left, right] = [tinyScore.measures[3]!, tinyScore.measures[4]!];
+    const edge = right.x0;
+    const ny = 0.49;
+    const marked = (measure: ScoreMeasure, ...columns: number[]): ScoreMeasure => ({
+        ...measure,
+        sl: columns.map((x, i) => ({ t: i * 480, x })),
+    });
+    const leftPlain = marked(left, 0.17);
+    const leftOwns = marked(left, 0.17, edge);
+    const rightPlain = marked(right, 0.6);
+    const rightOwns = marked(right, edge);
+
+    const perform = (bars: ScoreMeasure[], srcIndices = bars.map((_, i) => i)): ScoreData => {
+        let totalTicks = 0;
+        const performed = bars.map((bar, i) => {
+            const tick = totalTicks;
+            totalTicks += bar.dTicks;
+            return { ...bar, tick, srcIndex: srcIndices[i]! };
+        });
+        return { ...tinyScore, measures: performed, totalTicks };
+    };
+    const tapEdge = (score: ScoreData, playingBar: number, y = ny) =>
+        measureIndexAtPagePoint(score, 0, edge, y, score.measures[playingBar]!.tick);
+
+    it('picks the only bar that prints a column there, wherever the playhead is', () => {
+        const rightOwned = perform([leftPlain, rightOwns]);
+        const leftOwned = perform([leftOwns, rightPlain]);
+        expect([0, 1].map((playing) => tapEdge(rightOwned, playing))).toEqual([1, 1]);
+        expect([0, 1].map((playing) => tapEdge(leftOwned, playing))).toEqual([0, 0]);
+    });
+
+    it('picks the marked bar of the pass being played', () => {
+        const twice = [0, 1, 0, 1];
+        const rightOwned = perform([leftPlain, rightOwns, leftPlain, rightOwns], twice);
+        const leftOwned = perform([leftOwns, rightPlain, leftOwns, rightPlain], twice);
+        expect([0, 1, 2, 3].map((playing) => tapEdge(rightOwned, playing))).toEqual([1, 1, 3, 3]);
+        expect([0, 1, 2, 3].map((playing) => tapEdge(leftOwned, playing))).toEqual([0, 0, 2, 2]);
+    });
+
+    it('never leaves the pass being played for a marked ending it skips', () => {
+        const opening = { ...leftPlain, x1: 0.3 };
+        const body = marked({ ...left, x0: 0.3 }, 0.35);
+        const secondEnding = { ...rightOwns, sys: 0 };
+        const endings = perform([opening, body, rightOwns, opening, body, secondEnding], [0, 1, 2, 0, 1, 3]);
+        expect([1, 4].map((playing) => tapEdge(endings, playing))).toEqual([2, 4]);
+    });
+
+    it('keeps the nearest bar when the pass being played has neither', () => {
+        const elsewhere = { ...leftPlain, sys: 0 };
+        const score = perform([elsewhere, elsewhere, elsewhere, elsewhere, leftPlain, rightOwns], [0, 1, 0, 1, 2, 3]);
+        expect(tapEdge(score, 1)).toBe(4);
+        expect(tapEdge(score, 3)).toBe(5);
+    });
+
+    it('keeps the first match when no playhead position is given', () => {
+        expect(measureIndexAtPagePoint(perform([leftPlain, rightOwns]), 0, edge, ny)).toBe(0);
+    });
+
+    it('keeps the nearest bar where two systems both contain the tap', () => {
+        const score = perform([leftPlain, rightOwns]);
+        const stacked = (y0: number): ScoreData => ({
+            ...score,
+            systems: [
+                { page: 0, y0, y1: 0.9 },
+                { page: 0, y0: 0.4, y1: 0.58 },
+            ],
+        });
+        expect(tapEdge(stacked(0.58), 0, 0.57)).toBe(1);
+        expect(tapEdge(stacked(0.58), 0, 0.58)).toBe(0);
+        expect(tapEdge(stacked(0.5), 0, 0.55)).toBe(0);
+    });
+
+    it.each([
+        ['both bars print a column there', leftOwns, rightOwns],
+        ['neither bar prints a column there', leftPlain, rightPlain],
+        ['neither bar has columns', left, right],
+        ['the column is only close to the barline', leftPlain, marked(right, edge + 1e-9)],
+        ['the bars overlap', { ...leftPlain, x1: 0.51 }, rightOwns],
+    ])('keeps the nearest bar when %s', (_case, first, second) => {
+        const score = perform([first, second]);
+        expect([0, 1].map((playing) => tapEdge(score, playing))).toEqual([0, 1]);
+    });
+
+    it.each([
+        ['a gap separates the bars', { ...rightOwns, x0: 0.51 }],
+        ['the next bar is on another system', { ...rightOwns, sys: 0 }],
+    ])('keeps the only bar under the tap when %s', (_case, second) => {
+        expect(tapEdge(perform([leftPlain, second]), 0)).toBe(0);
+    });
+
+    it('ignores columns printed on another page', () => {
+        const score: ScoreData = {
+            ...tinyScore,
+            measures: tinyScore.measures.map((measure, i) => (i === 4 ? marked(measure, edge) : measure)),
+        };
+        const tapPage = (page: number, playing: number) =>
+            measureIndexAtPagePoint(score, page, edge, ny, score.measures[playing]!.tick);
+        expect([tapPage(0, 3), tapPage(1, 3), tapPage(1, 8), tapPage(2, 3)]).toEqual([4, 7, 8, -1]);
+    });
+});
