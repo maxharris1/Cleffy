@@ -199,14 +199,12 @@ describe('ShareExportMenu export allowance', () => {
         expect(screen.queryByText(EXPORT_NOT_SENT_MESSAGE)).not.toBeInTheDocument();
     });
 
-    it('does not spend a free month’s export again when a dismissed page export is followed by the whole score', async () => {
-        // The free plan's server: the first id it sees is the month's one
-        // export (answered ok again on a replay); any other id is refused.
+    it('reuses the last free export when a dismissed page export is followed by the whole score', async () => {
         let spent: string | undefined;
         rpc.mockImplementation((_fn: string, args: { p_claim?: string }) => {
             spent ??= args.p_claim;
             return Promise.resolve({
-                data: { ok: args.p_claim === spent, count: 1, limit: 1, tier: 'free', unlimited: false },
+                data: { ok: args.p_claim === spent, count: 10, limit: 10, tier: 'free', unlimited: false },
                 error: null,
             });
         });
@@ -219,7 +217,7 @@ describe('ShareExportMenu export allowance', () => {
         await user.click(await screen.findByRole('menuitem', { name: 'Export whole score as PDF' }));
 
         await waitFor(() => expect(deliverPdf).toHaveBeenCalledTimes(2));
-        expect(screen.queryByText('You have used your 1 free PDF export this month')).not.toBeInTheDocument();
+        expect(screen.queryByText('You have used your 10 free PDF exports this month')).not.toBeInTheDocument();
         const [first, second] = claimIds();
         expect(second).toBe(first);
     });
@@ -258,12 +256,15 @@ describe('ShareExportMenu export allowance', () => {
     });
 
     it('shows the limit and builds nothing when the allowance is spent', async () => {
-        rpc.mockResolvedValue({ data: { ok: false, count: 1, limit: 1, tier: 'free', unlimited: false }, error: null });
+        rpc.mockResolvedValue({
+            data: { ok: false, count: 10, limit: 10, tier: 'free', unlimited: false },
+            error: null,
+        });
         const user = await openMenu();
 
         await user.click(await screen.findByRole('menuitem', { name: 'Export whole score as PDF' }));
 
-        expect(await screen.findByText('You have used your 1 free PDF export this month')).toBeInTheDocument();
+        expect(await screen.findByText('You have used your 10 free PDF exports this month')).toBeInTheDocument();
         expect(deliverPdf).not.toHaveBeenCalled();
     });
 

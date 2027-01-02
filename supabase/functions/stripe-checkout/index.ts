@@ -8,7 +8,7 @@ import { LEGAL_VERSIONS } from '../_shared/legalVersions.ts';
 import { checkRateLimit, clientKey, serviceClient } from '../_shared/rateLimit.ts';
 import {
     appOrigin,
-    customerSubscriptionStatuses,
+    customerSubscriptionPage,
     expireCheckoutSession,
     expireOpenCheckoutSessions,
     modeForRequest,
@@ -281,9 +281,39 @@ Deno.serve((req) =>
             }
         },
         newAttemptId: () => crypto.randomUUID(),
-        stripeSubscriptionStatuses: async (customerId, mode) => {
+        stripeSubscriptionStatuses: async (customerId, mode, startingAfter) => {
             try {
-                return { ok: true, statuses: await customerSubscriptionStatuses(billing(mode).stripe, customerId) };
+                return {
+                    ok: true,
+                    ...(await customerSubscriptionPage(billing(mode).stripe, customerId, startingAfter)),
+                };
+            } catch (error) {
+                return { ok: false, error };
+            }
+        },
+        trialEligible: async (userId, mode) => {
+            try {
+                const { data, error } = await billing(mode).admin.rpc('trial_eligible', {
+                    p_user: userId,
+                    p_modes: [mode],
+                });
+                if (error || typeof data !== 'boolean') {
+                    return { ok: false, error: error ?? new Error('Expected a boolean from trial_eligible') };
+                }
+                return { ok: true, eligible: data };
+            } catch (error) {
+                return { ok: false, error };
+            }
+        },
+        accessGrantEnd: async (userId, mode) => {
+            try {
+                const { data, error } = await billing(mode).admin.rpc('resolve_entitlements', { p_user: userId });
+                if (error || !data || typeof data !== 'object') {
+                    return { ok: false, error: error ?? new Error('Expected an object from resolve_entitlements') };
+                }
+                const { source, current_period_end: end } = data as { source?: unknown; current_period_end?: unknown };
+                const endsAtMs = source === 'grant' && typeof end === 'string' ? Date.parse(end) : NaN;
+                return { ok: true, endsAtMs: Number.isFinite(endsAtMs) && endsAtMs > Date.now() ? endsAtMs : null };
             } catch (error) {
                 return { ok: false, error };
             }

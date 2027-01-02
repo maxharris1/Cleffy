@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -360,5 +360,173 @@ describe('username shape stays in step with the migration', () => {
         // constants, so a regex that ignored them would advertise one rule and
         // enforce another.
         expect(USERNAME_RE.source).toBe(`^[a-z0-9_]{${USERNAME_MIN},${USERNAME_MAX}}$`);
+    });
+
+    it('is satisfied by every managed_students username fixture in SQL proofs', () => {
+        const stripLineComments = (sql: string): string =>
+            sql.replace(/'(?:[^']|'')*'|--[^\n]*/g, (match) => (match.startsWith('--') ? '' : match));
+
+        const splitTopLevel = (text: string): string[] => {
+            const parts: string[] = [];
+            let current = '';
+            let depth = 0;
+            let inString = false;
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                if (inString) {
+                    current += ch;
+                    if (ch === "'") {
+                        if (text[i + 1] === "'") {
+                            current += "'";
+                            i++;
+                        } else {
+                            inString = false;
+                        }
+                    }
+                    continue;
+                }
+                if (ch === "'") {
+                    inString = true;
+                    current += ch;
+                } else if (ch === '(') {
+                    depth++;
+                    current += ch;
+                } else if (ch === ')') {
+                    depth--;
+                    current += ch;
+                } else if (ch === ',' && depth === 0) {
+                    parts.push(current.trim());
+                    current = '';
+                } else {
+                    current += ch;
+                }
+            }
+            if (current.trim()) parts.push(current.trim());
+            return parts;
+        };
+
+        const extractValueTuples = (body: string): string[] => {
+            const tuples: string[] = [];
+            let i = 0;
+            while (i < body.length) {
+                while (i < body.length && /\s/.test(body[i] ?? '')) i++;
+                if (tuples.length > 0) {
+                    if (body[i] !== ',') break;
+                    i++;
+                    while (i < body.length && /\s/.test(body[i] ?? '')) i++;
+                }
+                if (body[i] !== '(') break;
+                let depth = 0;
+                let inString = false;
+                const start = i + 1;
+                for (; i < body.length; i++) {
+                    const ch = body[i];
+                    if (inString) {
+                        if (ch === "'") {
+                            if (body[i + 1] === "'") i++;
+                            else inString = false;
+                        }
+                        continue;
+                    }
+                    if (ch === "'") {
+                        inString = true;
+                    } else if (ch === '(') {
+                        depth++;
+                    } else if (ch === ')') {
+                        depth--;
+                        if (depth === 0) {
+                            tuples.push(body.slice(start, i));
+                            i++;
+                            break;
+                        }
+                    }
+                }
+            }
+            return tuples;
+        };
+
+        const extractSelectExprs = (body: string): string[] => {
+            let depth = 0;
+            let inString = false;
+            for (let i = 0; i < body.length; i++) {
+                const ch = body[i];
+                if (inString) {
+                    if (ch === "'") {
+                        if (body[i + 1] === "'") i++;
+                        else inString = false;
+                    }
+                    continue;
+                }
+                if (ch === "'") {
+                    inString = true;
+                } else if (ch === '(') {
+                    depth++;
+                } else if (ch === ')') {
+                    depth--;
+                } else if (
+                    depth === 0 &&
+                    (ch === ';' || ((i === 0 || /\W/.test(body[i - 1] ?? '')) && /^from\b/i.test(body.slice(i))))
+                ) {
+                    return splitTopLevel(body.slice(0, i));
+                }
+            }
+            return splitTopLevel(body);
+        };
+
+        const sqlDirs = [resolve(process.cwd(), 'tests/sql'), resolve(process.cwd(), 'supabase/sql-tests')];
+        const insertRe =
+            /insert\s+into\s+(?:public\.)?managed_students\s*\(([^)]+)\)\s*(values|select)\b([\s\S]*?)(?:;|\$[a-z0-9_]*\$)/gi;
+        const offenders: string[] = [];
+        let checked = 0;
+
+        for (const dir of sqlDirs) {
+            for (const file of readdirSync(dir)
+                .filter((name) => name.endsWith('.sql'))
+                .sort()) {
+                const sql = stripLineComments(readFileSync(resolve(dir, file), 'utf8'));
+                for (const match of sql.matchAll(insertRe)) {
+                    const cols = (match[1] ?? '').split(',').map((c) => c.trim().toLowerCase());
+                    const usernameIndex = cols.indexOf('username');
+                    if (usernameIndex === -1) continue;
+                    const kind = (match[2] ?? '').toLowerCase();
+                    const body = match[3] ?? '';
+                    const exprs =
+                        kind === 'values'
+                            ? extractValueTuples(body)
+                                  .map((tuple) => splitTopLevel(tuple)[usernameIndex])
+                                  .filter((expr): expr is string => Boolean(expr))
+                            : [extractSelectExprs(body)[usernameIndex]].filter((expr): expr is string => Boolean(expr));
+
+                    for (const expr of exprs) {
+                        const literal = /^'([^']*)'$/.exec(expr);
+                        if (literal) {
+                            checked++;
+                            const value = literal[1] ?? '';
+                            if (!USERNAME_RE.test(value)) {
+                                offenders.push(
+                                    `${file}: username ${JSON.stringify(value)} (length ${value.length}) violates ${USERNAME_RE.source}`,
+                                );
+                            }
+                            continue;
+                        }
+                        if (expr.includes('||')) {
+                            const literalParts = [...expr.matchAll(/'([^']*)'/g)].map((part) => part[1] ?? '');
+                            if (literalParts.length > 0) {
+                                checked++;
+                                const staticChars = literalParts.join('');
+                                if (!/^[a-z0-9_]+$/.test(staticChars) || staticChars.length >= USERNAME_MAX) {
+                                    offenders.push(
+                                        `${file}: username expression ${expr} cannot satisfy ${USERNAME_RE.source}`,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        expect(checked).toBeGreaterThan(0);
+        expect(offenders).toEqual([]);
     });
 });

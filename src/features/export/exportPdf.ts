@@ -14,6 +14,34 @@ export interface ExportAnnotatedPdfOptions {
     lostAccess?: boolean;
 }
 
+export const fetchMusicFont = async (): Promise<ArrayBuffer | undefined> => {
+    try {
+        const response = await fetch(MUSIC_FONT_URL);
+        return response.ok ? await response.arrayBuffer() : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+export const runExportWorker = (request: ExportRequest): Promise<Uint8Array> => {
+    const worker = new Worker(new URL('./exportWorker.ts', import.meta.url), { type: 'module' });
+    const bytes = request.bytes.slice(0);
+    const musicFont = request.musicFont?.slice(0);
+    const message: ExportRequest = { ...request, bytes, musicFont };
+    const transfer: Transferable[] = musicFont ? [bytes, musicFont] : [bytes];
+    return new Promise<Uint8Array>((resolve, reject) => {
+        worker.onmessage = (event: MessageEvent<ExportResponse>) => {
+            if (event.data.ok) {
+                resolve(event.data.bytes);
+            } else {
+                reject(new Error(event.data.error));
+            }
+        };
+        worker.onerror = () => reject(new Error('Export failed'));
+        worker.postMessage(message, transfer);
+    }).finally(() => worker.terminate());
+};
+
 /**
  * Build the score with annotations baked in (plan §export), as the file the
  * teacher will receive. Runs pdf-lib in a worker. Nothing is shared or saved
@@ -34,38 +62,13 @@ export const buildAnnotatedPdf = async (
     if (notice) {
         options.onNotice?.(notice);
     }
-    // Converted dynamics need the music face embedded; fetch it only then
-    // (fails soft — the worker paints ASCII `mf` / `sfz` in Helvetica-Oblique).
-    let musicFont: ArrayBuffer | undefined;
-    if (annotations.some(annotationNeedsMusicFont)) {
-        try {
-            const response = await fetch(MUSIC_FONT_URL);
-            if (response.ok) {
-                musicFont = await response.arrayBuffer();
-            }
-        } catch {
-            // Offline without the font cached: export without it.
-        }
-    }
-
-    const worker = new Worker(new URL('./exportWorker.ts', import.meta.url), { type: 'module' });
-    const outBytes = await new Promise<Uint8Array>((resolve, reject) => {
-        worker.onmessage = (event: MessageEvent<ExportResponse>) => {
-            if (event.data.ok) {
-                resolve(event.data.bytes);
-            } else {
-                reject(new Error(event.data.error));
-            }
-        };
-        worker.onerror = () => reject(new Error('Export failed'));
-        const request: ExportRequest = {
-            bytes: sourceBytes.slice(0),
-            annotations,
-            pageIndex: options.pageIndex,
-            musicFont,
-        };
-        worker.postMessage(request, musicFont ? [request.bytes, musicFont] : [request.bytes]);
-    }).finally(() => worker.terminate());
+    const musicFont = annotations.some(annotationNeedsMusicFont) ? await fetchMusicFont() : undefined;
+    const outBytes = await runExportWorker({
+        bytes: sourceBytes,
+        annotations,
+        pageIndex: options.pageIndex,
+        musicFont,
+    });
 
     const blob = new Blob([outBytes as BlobPart], { type: 'application/pdf' });
     const pageSuffix = options.pageIndex !== undefined ? ` p${options.pageIndex + 1}` : ' (annotated)';

@@ -1,5 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { snapshotBottomDocks, subscribeBottomDocks, useBottomDock } from '@/features/viewer/bottomDock';
 
@@ -85,6 +85,12 @@ describe('subscribeBottomDocks', () => {
         unsubscribe();
         render(<Dock height={72} />);
         expect(listener).toHaveBeenCalledTimes(3);
+    });
+
+    it('returns a void cleanup that a React effect can return as is', () => {
+        const unsubscribe = subscribeBottomDocks(() => {});
+        expectTypeOf(unsubscribe).toEqualTypeOf<() => void>();
+        expect(unsubscribe()).toBeUndefined();
     });
 
     it('observes each dock with the default box options', () => {

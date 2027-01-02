@@ -62,10 +62,15 @@ const rosterAssignment = (originalId: string, studentUserId: string): RosterAssi
     copyOf: originalId,
 });
 
-const renderDialog = (onClose: () => void = vi.fn()) =>
+const renderDialog = (onClose: () => void = vi.fn(), preselectStudentId?: string) =>
     render(
         <MemoryRouter>
-            <AssignDialog documentId="doc-1" documentTitle="Prelude and Fugue" onClose={onClose} />
+            <AssignDialog
+                documentId="doc-1"
+                documentTitle="Prelude and Fugue"
+                onClose={onClose}
+                preselectStudentId={preselectStudentId}
+            />
         </MemoryRouter>,
     );
 
@@ -107,6 +112,47 @@ afterEach(() => {
 });
 
 describe('AssignDialog', () => {
+    it('ticks the student named by preselectStudentId', async () => {
+        renderDialog(vi.fn(), 's2');
+
+        const bo = await screen.findByRole('checkbox', { name: /Bo Diddley/ });
+        expect(bo).toBeChecked();
+        expect(bo).toBeEnabled();
+        expect(screen.getByRole('checkbox', { name: /Ada Lovelace/ })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Assign' })).toBeEnabled();
+    });
+
+    it.each([
+        ['an archived', 's3'],
+        ['an unknown', 'nobody'],
+    ])('ticks nobody for %s preselectStudentId', async (_label, preselectStudentId) => {
+        listRoster.mockResolvedValue([
+            student('s1', 'Ada Lovelace'),
+            student('s2', 'Bo Diddley'),
+            student('s3', 'Cy Twombly', '2026-08-02T00:00:00Z'),
+        ]);
+        renderDialog(vi.fn(), preselectStudentId);
+
+        await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        for (const box of screen.getAllByRole('checkbox')) {
+            expect(box).not.toBeChecked();
+        }
+        expect(screen.queryByText(/Cy Twombly/)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Assign' })).toBeDisabled();
+    });
+
+    it('shows an already-assigned preselected student as Assigned and ticks nobody new', async () => {
+        hold('s1-user', rosterAssignment('doc-1', 's1-user'));
+        renderDialog(vi.fn(), 's1');
+
+        const ada = await screen.findByRole('checkbox', { name: /Ada Lovelace/ });
+        expect(ada).toBeChecked();
+        expect(ada).toBeDisabled();
+        expect(screen.getByText('Assigned')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /Bo Diddley/ })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Assign' })).toBeDisabled();
+    });
+
     it('never shows the roster before it knows who already has the score', async () => {
         let releaseAssignments: (value: Map<string, RosterAssignment[]>) => void = () => undefined;
         listAssignmentsForStudents.mockReturnValue(

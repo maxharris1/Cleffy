@@ -3,7 +3,7 @@ import { routePatternOf } from '@/app/routePatterns';
 /**
  * First-touch campaign attribution: the utm_ tags of the link a visitor first
  * arrived by, kept on this device for 30 days and sent with the sign-up
- * (signUpWithPassword -> user_metadata.attribution -> the
+ * (signUpWithPassword / requestEmailSignUpCode -> user_metadata.attribution -> the
  * record_signup_attribution trigger, 20261112120000_web_events.sql).
  *
  * Only the five utm_ tags, and only values the server also accepts. The page

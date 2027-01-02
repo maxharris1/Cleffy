@@ -1,7 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import { cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RequireRegistered, RequireStudent } from '@/features/auth/AuthGates';
@@ -41,16 +41,18 @@ const settled = (session: Session | null): SessionState => ({ session, loading: 
 
 const Landmark = ({ label }: { label: string }) => <p>{label}</p>;
 
-const renderGate = (gate: ReactNode) =>
+const StudentLogin = () => <Landmark label={`student login${useLocation().search}`} />;
+
+const renderGate = (gate: ReactNode, entry = '/gated') =>
     render(
-        <MemoryRouter initialEntries={['/gated']}>
+        <MemoryRouter initialEntries={[entry]}>
             <Routes>
                 <Route path="/gated" element={gate} />
                 <Route path="/" element={<Landmark label="landing" />} />
                 <Route path="/login" element={<Landmark label="login" />} />
                 <Route path="/library" element={<Landmark label="library" />} />
                 <Route path="/assignments" element={<Landmark label="assignments" />} />
-                <Route path="/student" element={<Landmark label="student login" />} />
+                <Route path="/student" element={<StudentLogin />} />
             </Routes>
         </MemoryRouter>,
     );
@@ -129,5 +131,10 @@ describe('RequireStudent', () => {
         renderGate(studentGate());
         expect(screen.getByText('student login')).toBeInTheDocument();
         expect(screen.queryByText('student user-1')).not.toBeInTheDocument();
+    });
+
+    it('keeps the call join link through student sign-in', () => {
+        renderGate(studentGate(), '/gated?call=join');
+        expect(screen.getByText('student login?call=join')).toBeInTheDocument();
     });
 });

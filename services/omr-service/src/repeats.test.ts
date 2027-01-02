@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { planRepeats, unrollRepeats } from './repeats.js';
-import type { MeasureRepeatMarks } from './musicxml.js';
+import type { MeasureRepeatMarks, MeasureTieData, TieAtom } from './musicxml.js';
+import type { UnrollableScore } from './repeats.js';
 
 const LIMITS = { maxMeasures: 2000 };
 
@@ -54,6 +55,23 @@ describe('planRepeats', () => {
     it('honours an explicit repeat count', () => {
         const result = plan([bar({ repeatForward: true }), bar({ repeatBackward: true, repeatTimes: 3 })]);
         expect(result.order).toEqual([0, 1, 0, 1, 0, 1]);
+    });
+
+    it.each([null, 0, 1, 17, 2.5, Number.NaN, Number.POSITIVE_INFINITY])(
+        'stays linear for the whole plan when a backward repeat has count %s',
+        (repeatTimes) => {
+            const unsupported = [bar({ repeatForward: true }), bar({ repeatBackward: true, repeatTimes })];
+            const ordinary = [bar({ repeatForward: true }), bar({ repeatBackward: true })];
+            expect(plan(unsupported)).toEqual({ order: [0, 1], degraded: true });
+            expect(plan([...unsupported, ...ordinary])).toEqual({ order: [0, 1, 2, 3], degraded: true });
+            expect(plan([...ordinary, ...unsupported])).toEqual({ order: [0, 1, 2, 3], degraded: true });
+        },
+    );
+
+    it('performs sixteen passes of a single bar', () => {
+        const result = plan([bar({ repeatForward: true, repeatBackward: true, repeatTimes: 16 })]);
+        expect(result.order).toEqual(Array.from({ length: 16 }, () => 0));
+        expect(result.degraded).toBe(false);
     });
 
     it('lets a second forward repeat take over as the return point', () => {
@@ -219,5 +237,101 @@ describe('unrollRepeats', () => {
         expect(out.measures).toEqual(linear.measures);
         expect(out.notes).toEqual(linear.notes);
         expect(out.totalTicks).toBe(linear.totalTicks);
+    });
+});
+
+describe('unrollRepeats with tie data', () => {
+    const E5 = 76;
+    const LEGATO = 1;
+    const PLAIN = 0.9;
+    const STACCATO = 0.5;
+
+    const atom = (over: Partial<TieAtom> = {}): TieAtom => ({
+        rel: 0,
+        dur: 480,
+        p: E5,
+        h: 0,
+        gate: PLAIN,
+        tieStart: false,
+        tieStop: false,
+        part: '0',
+        staff: 1,
+        voice: '1',
+        ...over,
+    });
+
+    /** Performs 480-tick bars, one list of atoms per printed bar, and returns every attack as [t, d]. */
+    const perform = (bars: TieAtom[][], order: number[]): Array<[number, number]> => {
+        const measures = bars.map((_, i) => ({ tick: i * 480, dTicks: 480 }));
+        const measureTies: MeasureTieData[] = bars.map((atoms) => ({ atoms, pads: [] }));
+        const score: UnrollableScore = { measures, notes: [], timeSignatures: [], totalTicks: bars.length * 480 };
+        return unrollRepeats(score, order, measureTies).notes.map((n) => [n.t, n.d]);
+    };
+
+    it('holds a tie into both endings as one attack per pass, gated by the note that closes it', () => {
+        const bars = [
+            [],
+            [atom({ tieStart: true })],
+            [atom({ tieStop: true, gate: LEGATO })],
+            [atom({ dur: 240, tieStop: true, gate: STACCATO })],
+        ];
+        expect(perform(bars, [0, 1, 2, 0, 1, 3])).toEqual([
+            [480, 960],
+            [1920, 360],
+        ]);
+    });
+
+    it('re-attacks an untied repeat of the same pitch after a jump', () => {
+        const bars = [[], [atom({ gate: LEGATO })], [], [atom({ gate: LEGATO })]];
+        expect(perform(bars, [0, 1, 2, 0, 1, 3])).toEqual([
+            [480, 480],
+            [1920, 480],
+            [2400, 480],
+        ]);
+    });
+
+    it('ends a tie that only the first ending continues at the jump into the second', () => {
+        const bars = [
+            [],
+            [atom({ tieStart: true })],
+            [atom({ tieStop: true, gate: LEGATO })],
+            // A tie stop later in the bar must not pick the abandoned tie up again.
+            [atom({ rel: 240, dur: 240, tieStop: true, gate: LEGATO })],
+        ];
+        expect(perform(bars, [0, 1, 2, 0, 1, 3])).toEqual([
+            [480, 960],
+            [1920, 432],
+            [2640, 240],
+        ]);
+    });
+
+    it('continues a tie across the backward repeat, attacking the first bar only on the way in', () => {
+        const bars = [[atom({ tieStop: true, gate: LEGATO })], [atom({ tieStart: true })]];
+        expect(perform(bars, [0, 1, 0, 1])).toEqual([
+            [0, 480],
+            [480, 960],
+            [1440, 432],
+        ]);
+    });
+
+    it('does not let a tie that stops short of the jump, or a note past the bar, sound across it', () => {
+        const bars = [
+            [atom({ dur: 240, tieStart: true }), atom({ rel: 240, dur: 480, p: 60, gate: LEGATO })],
+            [],
+            [atom({ tieStop: true, gate: LEGATO })],
+        ];
+        expect(perform(bars, [0, 2])).toEqual([
+            [0, 216],
+            [240, 240],
+            [480, 480],
+        ]);
+    });
+
+    it('never joins ties from different parts', () => {
+        const bars = [[], [atom({ tieStart: true })], [], [atom({ tieStop: true, part: '1' })]];
+        expect(perform(bars, [0, 1, 3])).toEqual([
+            [480, 432],
+            [960, 432],
+        ]);
     });
 });

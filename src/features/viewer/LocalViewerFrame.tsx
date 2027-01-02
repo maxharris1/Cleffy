@@ -51,6 +51,8 @@ interface LocalViewerFrameProps {
      */
     overlay?: ReactNode;
     onStoreReady: (store: AnnotationStore) => void;
+    /** Reports whether the viewport's editing toolbar is currently visible. */
+    onToolbarVisibleChange?: (visible: boolean) => void;
     /**
      * The viewport's key. A new one mounts a new viewport, and with it a new
      * AnnotationStore that hydrates from Dexie again (and an empty undo
@@ -78,6 +80,7 @@ export const LocalViewerFrame = ({
     notices,
     overlay,
     onStoreReady,
+    onToolbarVisibleChange,
     viewportKey = docId,
     showViewport = true,
     placeholder = null,
@@ -115,6 +118,7 @@ export const LocalViewerFrame = ({
                                 key={viewportKey}
                                 docId={docId}
                                 onStoreReady={onStoreReady}
+                                onToolbarVisibleChange={onToolbarVisibleChange}
                                 noticeInset={noticeInset}
                             />
                         ) : (

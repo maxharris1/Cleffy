@@ -1,6 +1,6 @@
 import '@/features/marketing/landing.css';
 
-import { useEffect, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, type CSSProperties } from 'react';
 import { Link } from 'react-router';
 
 import { RequireGuest } from '@/features/auth/AuthGates';
@@ -11,12 +11,11 @@ import { LegalLinks } from '@/features/legal/LegalLinks';
 import { LocalOpenControl } from '@/features/library/LocalOpenControl';
 import { HeroDemo } from '@/features/marketing/HeroDemo';
 import { SHOW_DOCS_COMPARISON } from '@/features/marketing/landingConfig';
-import { StartFreeLink, TryLink } from '@/features/marketing/landingLinks';
+import { SignedOutLinks, StartFreeLink, TryLink } from '@/features/marketing/landingLinks';
 import { LiveInkBand } from '@/features/marketing/LiveInkBand';
 import { PlansBand } from '@/features/marketing/PlansBand';
 import { ProductShowcase } from '@/features/marketing/ProductShowcase';
 import { useInViewOnce } from '@/features/marketing/useInViewOnce';
-import { scrollBehavior } from '@/lib/motion';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
 import { currencyForCountry, TAX_INCLUSIVE } from '../../../supabase/functions/_shared/billingTerms';
@@ -97,8 +96,6 @@ const BIG_BUTTON =
     'inline-flex min-h-14 w-full items-center justify-center whitespace-nowrap rounded-[14px] px-6 text-lg sm:min-h-[58px] sm:w-auto sm:text-[19px]';
 const TRY_BUTTON = `ink-button ink-button-fill ${BIG_BUTTON} gap-2.5 bg-ink-cta font-bold text-white sm:px-[30px]`;
 const START_BUTTON = `ink-button ink-button-line ${BIG_BUTTON} font-semibold text-paper`;
-const NAV_START_BUTTON =
-    'ink-button ink-button-line ink-button-nav inline-flex min-h-11 items-center whitespace-nowrap rounded-[10px] px-4 text-[15px] font-semibold text-paper sm:px-[18px]';
 /** Display is the caller's: the nav hides these on a phone. */
 const INK_LINK =
     'min-h-11 items-center whitespace-nowrap text-[15px] text-stone-300 underline decoration-stone-300/50 underline-offset-2 hover:text-paper';
@@ -140,24 +137,6 @@ const useInkChrome = () => {
     }, []);
 };
 
-/** "Plans": down to the plans, smoothly unless the visitor asked for less motion, and focus follows. */
-const PlansLink = ({ className }: { className: string }) => {
-    const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
-        const plans = document.getElementById('plans');
-        if (!plans) {
-            return;
-        }
-        event.preventDefault();
-        plans.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' });
-        plans.focus({ preventScroll: true });
-    };
-    return (
-        <a href="#plans" onClick={onClick} className={className}>
-            Plans
-        </a>
-    );
-};
-
 const Wordmark = ({ className = 'text-2xl' }: { className?: string }) => (
     <span className={`landing-brand font-display font-semibold ${className}`}>Cleffy</span>
 );
@@ -169,7 +148,9 @@ const Nav = () => (
             <span aria-hidden="true" className="hidden h-[3px] w-10 bg-ink-rule sm:block" />
         </span>
         <div className="flex items-center gap-4 sm:gap-5">
-            <PlansLink className={`hidden sm:inline-flex ${INK_LINK}`} />
+            <Link to="/pricing" className={`hidden sm:inline-flex ${INK_LINK}`}>
+                Plans
+            </Link>
             {/* Students arrive here too, sent by a teacher, and their door is
                 not the one marked "Log in": it takes a username, not an
                 account. A phone has no room for it here, so there it moves
@@ -178,13 +159,7 @@ const Nav = () => (
             <Link to="/student" className={`hidden sm:inline-flex ${INK_LINK}`}>
                 Student sign in
             </Link>
-            <Link
-                to="/login"
-                className="inline-flex min-h-11 items-center whitespace-nowrap text-[15px] font-medium text-paper hover:underline"
-            >
-                Log in
-            </Link>
-            <StartFreeLink className={NAV_START_BUTTON} />
+            <SignedOutLinks />
         </div>
     </nav>
 );

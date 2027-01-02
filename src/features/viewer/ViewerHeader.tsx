@@ -2,11 +2,11 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import { useRecordPointerKinds } from '@/features/viewer/useRecordPointerKinds';
-import { ArrowLeftIcon } from '@/ui/icons';
+import { ArrowLeftIcon, ChevronLeftIcon } from '@/ui/icons';
 import { OnInkContext } from '@/ui/onInk';
 
 interface ViewerHeaderProps {
-    backTo: string | null;
+    backTo: string | (() => void) | null;
     backLabel: string;
     title: string;
     /** Beside the title, which truncates first: whose copy of the score is open. */
@@ -14,6 +14,7 @@ interface ViewerHeaderProps {
     /** Right-side chrome: presence, sync status, badges, actions. */
     children?: ReactNode;
     primary?: ReactNode;
+    compact?: boolean;
 }
 
 const TITLE_SEPARATOR = ' — ';
@@ -42,15 +43,26 @@ const ScoreTitle = ({ title }: { title: string }) => {
  * Share onto a row of its own at the far left, and the title and Share sit on
  * the cluster's first row rather than centred on all of its rows.
  */
-export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary }: ViewerHeaderProps) => {
+export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary, compact }: ViewerHeaderProps) => {
     const [titleOpen, setTitleOpen] = useState(false);
     useRecordPointerKinds();
+    const BackIcon = compact ? ChevronLeftIcon : ArrowLeftIcon;
     return (
         <header className="chrome-ink bg-ink pb-1.5 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] pt-[max(0.25rem,var(--safe-top))] text-paper sm:pl-[max(1rem,var(--safe-left))] sm:pr-[max(1rem,var(--safe-right))] sm:pt-[max(0.375rem,var(--safe-top))]">
             <OnInkContext.Provider value>
                 <div className="flex min-h-[3.25rem] flex-wrap items-center gap-x-4 gap-y-0.5 lg:max-[90rem]:flex-nowrap lg:max-[90rem]:items-start">
-                    <div className="flex min-w-[12rem] flex-1 items-center gap-0.5 sm:gap-1.5">
-                        {backTo === null ? (
+                    <div
+                        className={`flex min-w-[12rem] flex-1 items-center ${compact ? 'gap-1.5 pl-1' : 'gap-0.5 sm:gap-1.5'}`}
+                    >
+                        {typeof backTo === 'function' ? (
+                            <button
+                                type="button"
+                                onClick={backTo}
+                                className="min-h-11 shrink-0 rounded-[10px] px-2.5 text-sm font-semibold text-on-ink-muted hover:bg-paper/10 sm:mr-2"
+                            >
+                                {backLabel}
+                            </button>
+                        ) : backTo === null ? (
                             <button
                                 type="button"
                                 disabled
@@ -58,7 +70,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary
                                 title={backLabel}
                                 className={`${backClass} opacity-50`}
                             >
-                                <ArrowLeftIcon size={20} />
+                                <BackIcon size={20} />
                             </button>
                         ) : (
                             <Link
@@ -67,7 +79,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary
                                 title={backLabel}
                                 className={`${backClass} transition-colors hover:bg-paper/10`}
                             >
-                                <ArrowLeftIcon size={20} />
+                                <BackIcon size={20} />
                             </Link>
                         )}
                         {/* Truncated to one line; a tap (or click) shows the whole title, which
@@ -85,7 +97,7 @@ export const ViewerHeader = ({ backTo, backLabel, title, copy, children, primary
                         </button>
                         {copy}
                     </div>
-                    {children ? (
+                    {children && !compact ? (
                         <nav
                             aria-label="Score"
                             className="order-2 flex min-w-0 flex-[1_1_100%] flex-wrap items-center justify-start gap-x-1 gap-y-0.5 lg:gap-x-1.5 pointer-coarse:gap-y-2 lg:order-none lg:flex-[0_1_auto] lg:justify-end [&>*]:max-w-full [&>button]:px-3"

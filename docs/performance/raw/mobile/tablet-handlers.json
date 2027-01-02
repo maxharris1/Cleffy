@@ -1,0 +1,257 @@
+[
+    {
+        "time": "2026-12-18T01:03:01.419000",
+        "ms": 474.2,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 129.4,
+            "auth": 58.9,
+            "import_preflight": 73.5,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 155.8,
+            "url_sign": 56
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:04.979000",
+        "ms": 670.5,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 69.6,
+            "auth": 248.1,
+            "import_preflight": 94.7,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 188.2,
+            "url_sign": 69.3
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:08.004000",
+        "ms": 449.5,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 73.9,
+            "auth": 45.6,
+            "import_preflight": 97,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 135.2,
+            "url_sign": 97.1
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:10.767000",
+        "ms": 426.5,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 89.1,
+            "auth": 48.1,
+            "import_preflight": 94.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 146.3,
+            "url_sign": 48.2
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:14.566000",
+        "ms": 423.6,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 96.6,
+            "auth": 67.6,
+            "import_preflight": 73.4,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 128.5,
+            "url_sign": 57
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:18.405000",
+        "ms": 407.7,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 84.5,
+            "auth": 41.9,
+            "import_preflight": 70.5,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 137.6,
+            "url_sign": 72.5
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:25.957000",
+        "ms": 327.3,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 74.5,
+            "auth": 36.4,
+            "import_preflight": 65.9,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 105.5,
+            "url_sign": 44.3
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:28.894000",
+        "ms": 399.9,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 83,
+            "auth": 33.2,
+            "import_preflight": 83.1,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 148.6,
+            "url_sign": 51.5
+        }
+    },
+    {
+        "time": "2026-12-18T01:03:33.083000",
+        "ms": 446.8,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 133.2,
+            "auth": 54.6,
+            "import_preflight": 82.4,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 129.1,
+            "url_sign": 47
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:16.163000",
+        "ms": 628,
+        "cold": true,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 187.5,
+            "auth": 50.9,
+            "import_preflight": 82.2,
+            "lic_cache": 0.1,
+            "precheck_pace_quota": 0.4,
+            "db_doc_write": 137.6,
+            "url_sign": 163.8
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:18.787000",
+        "ms": 417,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 74,
+            "auth": 39.4,
+            "import_preflight": 94.7,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 139.8,
+            "url_sign": 68.1
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:21.544000",
+        "ms": 341.1,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 74,
+            "auth": 35.1,
+            "import_preflight": 67.7,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 119.8,
+            "url_sign": 43.6
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:24.573000",
+        "ms": 402.1,
+        "cold": false,
+        "bytes": 1980810,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 67.7,
+            "auth": 44,
+            "import_preflight": 80.3,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 135.2,
+            "url_sign": 73.8
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:28.594000",
+        "ms": 391.1,
+        "cold": false,
+        "bytes": 1091745,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 79,
+            "auth": 66,
+            "import_preflight": 75.5,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0.1,
+            "db_doc_write": 121.6,
+            "url_sign": 47.9
+        }
+    },
+    {
+        "time": "2026-12-18T01:04:32.188000",
+        "ms": 391.8,
+        "cold": false,
+        "bytes": 1790109,
+        "cache": true,
+        "license": true,
+        "spans": {
+            "rl_ip": 95.6,
+            "auth": 53.5,
+            "import_preflight": 83.5,
+            "lic_cache": 0,
+            "precheck_pace_quota": 0,
+            "db_doc_write": 103,
+            "url_sign": 55.3
+        }
+    }
+]

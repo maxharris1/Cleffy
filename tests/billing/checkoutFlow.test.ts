@@ -3,8 +3,24 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+    CONFIRMATION_BUDGET_KEYS,
+    deliverTrialReminder,
+    deliverTrialStarted,
+    drainBillingMail,
+    purchaseMailsFor,
+    type Delivery,
+    type OutboxDeps,
+    type OutboxRow,
+    type TrialReminderDeps,
+    type TrialSubscriptionSnapshot,
+} from '../../supabase/functions/_shared/billingOutbox';
 import * as billingTerms from '../../supabase/functions/_shared/billingTerms';
 import { LEGAL_VERSIONS } from '../../supabase/functions/_shared/legalVersions';
+import { mailLimit } from '../../supabase/functions/_shared/mailBudget';
+import { resendIdempotencyKey, sendViaResend } from '../../supabase/functions/_shared/resendDelivery';
+import { retryDelayMs } from '../../supabase/functions/_shared/retryDelay';
+import { FakeResend } from './fakeResend';
 import {
     BODY_MAX_BYTES,
     CHECKOUT_ATTEMPT_STALE_AFTER,
@@ -12,17 +28,22 @@ import {
     CHECKOUT_DELETION_CHECK_UNAVAILABLE,
     CHECKOUT_DELETION_PENDING,
     checkoutIdempotencyKey,
+    CONSENT_OUTDATED,
     EDGE_FUNCTION_WALL_CLOCK_MS,
     handleCheckout,
     purchaseKey,
+    SUBSCRIPTION_HISTORY_MAX_PAGES,
+    TRIAL_UNAVAILABLE,
     type CheckoutDeps,
     type CheckoutSessionParams,
     type ConsentRecord,
     type StagedAttempt,
+    type SubscriptionPageLookup,
 } from '../../supabase/functions/_shared/checkoutFlow';
 import {
     EDGE_FUNCTION_WALL_CLOCK_MS as WEBHOOK_WALL_CLOCK_MS,
     holdsRunningSubscription,
+    purchaseNoticeFrom,
 } from '../../supabase/functions/_shared/stripeEvents';
 import { readCappedJson } from '../../supabase/functions/_shared/readCappedJson';
 import { chunkedJson } from '../security/chunkedBody';
@@ -56,6 +77,24 @@ const USER = '0b5e0000-0000-4000-8000-000000000001';
 const NOW = 1_760_000_000_000;
 const PRICE = 'price_teacher_annual_live';
 const ACADEMY_PRICE = 'price_academy_annual_live';
+
+const SLOT_PRICES: Record<billingTerms.PlanSlot, { request: string; live: string }> = {
+    personalMonthly: { request: 'price_personal_monthly', live: 'price_personal_monthly_live' },
+    personalAnnual: { request: 'price_personal_annual', live: 'price_personal_annual_live' },
+    teacherMonthly: { request: 'price_teacher_monthly', live: 'price_teacher_monthly_live' },
+    teacherAnnual: { request: 'price_teacher_annual', live: PRICE },
+    academyMonthly: { request: 'price_academy_monthly', live: 'price_academy_monthly_live' },
+    academyAnnual: { request: 'price_academy_annual', live: ACADEMY_PRICE },
+    foundingAnnual: { request: 'price_founding_annual', live: 'price_founding_annual_live' },
+};
+
+const REQUEST_TO_LIVE = new Map(Object.values(SLOT_PRICES).map((entry) => [entry.request, entry.live]));
+const LIVE_TO_SLOT = new Map(
+    (Object.entries(SLOT_PRICES) as Array<[billingTerms.PlanSlot, { live: string }]>).map(([slot, entry]) => [
+        entry.live,
+        slot,
+    ]),
+);
 
 const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -145,10 +184,42 @@ class FakeStripe {
     subscriptions = new Map<string, string>();
     expireFails = false;
     listFails = false;
+    /** Pages after this many fail, as a later Stripe list call that errors. */
+    pageFailsAfter: number | null = null;
+    repeatCursor = false;
+    endless = false;
+    /** [customer, mode, starting_after] per list call. */
+    pageCalls: Array<[string, string, string | undefined]> = [];
     sessionReadFails = false;
     /** Stripe's answer to the next create: set it to the message it fails with. */
     createFails: string | null = null;
     keysUsed: string[] = [];
+
+    listPage = (customerId: string, mode: string, startingAfter?: string): SubscriptionPageLookup => {
+        this.pageCalls.push([customerId, mode, startingAfter]);
+        const page = this.pageCalls.length;
+        if (this.listFails || (this.pageFailsAfter !== null && page > this.pageFailsAfter)) {
+            return { ok: false, error: new Error('Stripe is down') };
+        }
+        if (this.endless) {
+            if (page > SUBSCRIPTION_HISTORY_MAX_PAGES) {
+                throw new Error(`page ${page} requested past the history bound`);
+            }
+            return { ok: true, statuses: ['incomplete_expired'], lastId: `sub_endless_${page}`, hasMore: true };
+        }
+        if (this.repeatCursor && startingAfter) {
+            return { ok: true, statuses: ['incomplete_expired'], lastId: startingAfter, hasMore: true };
+        }
+        const entries = [...this.subscriptions];
+        const start = startingAfter ? entries.findIndex(([id]) => id === startingAfter) + 1 : 0;
+        const slice = entries.slice(start, start + 100);
+        return {
+            ok: true,
+            statuses: slice.map(([, status]) => status),
+            lastId: slice.at(-1)?.[0] ?? null,
+            hasMore: start + 100 < entries.length,
+        };
+    };
 
     openSessions = (): FakeSession[] => this.sessions.filter((session) => session.status === 'open');
 
@@ -363,6 +434,11 @@ const harness = (
         pauseBeforeStage?: Latch;
         /** checkout_consents cannot be written. */
         consentFails?: boolean;
+        trialEligible?: boolean;
+        trialEligibleFails?: boolean;
+        /** The caller's live free-access grant end; absent means no grant. */
+        grantEndsAtMs?: number | null;
+        grantFails?: boolean;
     } = {},
 ) => {
     const stripe = new FakeStripe();
@@ -390,17 +466,8 @@ const harness = (
             return options.caller ?? { userId: USER, email: async () => 'ada@example.com' };
         }),
         modeForRequest: (req) => (req.headers.get('Origin') === 'https://cleffy.io' ? 'live' : null),
-        resolvePrice: (priceId, mode) => {
-            if (mode !== 'live') {
-                return null;
-            }
-            if (priceId === 'price_teacher_annual') {
-                return PRICE;
-            }
-            return priceId === 'price_academy_annual' ? ACADEMY_PRICE : null;
-        },
-        slotForPrice: (priceId) =>
-            priceId === PRICE ? 'teacherAnnual' : priceId === ACADEMY_PRICE ? 'academyAnnual' : null,
+        resolvePrice: (priceId, mode) => (mode === 'live' ? (REQUEST_TO_LIVE.get(priceId) ?? null) : null),
+        slotForPrice: (priceId) => LIVE_TO_SLOT.get(priceId) ?? null,
         terms: billingTerms,
         legalVersions: LEGAL_VERSIONS,
         recordConsent: vi.fn(async (record: ConsentRecord) => {
@@ -478,12 +545,21 @@ const harness = (
             customerId = stripe.createCustomer();
             return customerId;
         }),
-        stripeSubscriptionStatuses: vi.fn(async () => {
+        stripeSubscriptionStatuses: vi.fn(async (customer: string, mode: string, startingAfter?: string) => {
             calls.push('stripe-subscriptions');
-            return stripe.listFails
-                ? { ok: false as const, error: new Error('Stripe is down') }
-                : { ok: true as const, statuses: [...stripe.subscriptions.values()] };
+            return stripe.listPage(customer, mode, startingAfter);
         }),
+        trialEligible: vi.fn(async () => {
+            calls.push('trial-eligible');
+            return options.trialEligibleFails
+                ? { ok: false as const, error: new Error('eligibility lookup failed') }
+                : { ok: true as const, eligible: options.trialEligible ?? false };
+        }),
+        accessGrantEnd: vi.fn(async () =>
+            options.grantFails
+                ? { ok: false as const, error: new Error('entitlements read failed') }
+                : { ok: true as const, endsAtMs: options.grantEndsAtMs ?? null },
+        ),
         fetchSession: vi.fn(async (sessionId: string) => {
             calls.push('fetch-session');
             if (stripe.sessionReadFails) {
@@ -527,7 +603,9 @@ const harness = (
         holdsRunningSubscription,
         now: options.now ?? (() => NOW),
         log: (message) => logs.push(message),
-        logError: (code) => errors.push(code),
+        logError: vi.fn((code: string) => {
+            errors.push(code);
+        }),
     };
     return { deps, stripe, attempts, params, calls, logs, errors, consents };
 };
@@ -1645,6 +1723,1065 @@ describe('auto-renewal consent, currency and Stripe Tax (launch items 13-17)', (
     });
 });
 
+describe('14-day Teacher trial', () => {
+    const validEndDates = () => billingTerms.acceptedTrialEndDates(NOW);
+    const trialConsentFor = (slot: billingTerms.PlanSlot, country = 'US', endsOn = validEndDates()[0]!) => ({
+        accepted: true,
+        country,
+        trial: true,
+        trialEndsOn: endsOn,
+        text: billingTerms.trialConsentText(
+            billingTerms.purchaseTermsFor(slot, billingTerms.currencyForCountry(country)),
+            endsOn,
+        ),
+    });
+    const postTrial = () => post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual') });
+
+    it.each(['teacherMonthly', 'teacherAnnual'] as const)(
+        'opens a trial session with trial_period_days=14 and payment_method_collection=always for %s',
+        async (slot) => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            const endsOn = validEndDates()[0]!;
+
+            const response = await handleCheckout(
+                post({ priceId: SLOT_PRICES[slot].request, consent: trialConsentFor(slot, 'US', endsOn) }),
+                h.deps,
+            );
+
+            expect(response.status).toBe(200);
+            expect(h.params[0]?.subscription_data).toEqual({
+                metadata: { user_id: USER, consent_id: 'consent-1', first_charge_on: endsOn },
+                trial_period_days: 14,
+            });
+            expect(h.params[0]?.payment_method_collection).toBe('always');
+            expect(h.params[0]?.custom_text.submit.message).toBe(
+                billingTerms.trialCheckoutSubmitMessage(billingTerms.purchaseTermsFor(slot, 'usd'), endsOn),
+            );
+            expect(h.params[0]?.allow_promotion_codes).toBe(true);
+            expect(h.calls.indexOf('trial-eligible')).toBeGreaterThan(h.calls.indexOf('stripe-subscriptions'));
+            expect(h.calls.indexOf('trial-eligible')).toBeLessThan(h.calls.indexOf('create-session'));
+        },
+    );
+
+    it('pins trial_end on the consented local date when consent carries timeZone', async () => {
+        const nowMs = Date.parse('2026-12-20T07:50:00Z');
+        const zone = 'America/Los_Angeles';
+        const endsOn = '2027-01-02';
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        const response = await handleCheckout(
+            post({
+                priceId: 'price_teacher_annual',
+                consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+            }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        const expectedTrialEnd = Math.floor(billingTerms.endOfLocalDate(endsOn, zone) / 1000);
+        expect(h.params[0]?.subscription_data).toEqual({
+            metadata: {
+                user_id: USER,
+                consent_id: 'consent-1',
+                first_charge_on: endsOn,
+                buyer_time_zone: zone,
+            },
+            trial_end: expectedTrialEnd,
+        });
+        expect('trial_period_days' in (h.params[0]?.subscription_data ?? {})).toBe(false);
+        expect(billingTerms.isoDateInZone(expectedTrialEnd * 1000, zone)).toBe(endsOn);
+        expect(expectedTrialEnd * 1000).toBeGreaterThanOrEqual(nowMs + billingTerms.TRIAL_DAYS * 86_400_000);
+        expect(h.attempts.priceId).toBe(`${PRICE}|usd|trial:${endsOn}@${zone}`);
+    });
+
+    it('refuses a zoned consent whose date no longer matches now + 14d as 409 consent_outdated and records nothing', async () => {
+        const cases: Array<{ label: string; nowMs: number; endsOn: string; timeZone: unknown }> = [
+            {
+                label: 'clock moved past LA local midnight',
+                nowMs: Date.parse('2026-12-20T08:10:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'America/Los_Angeles',
+            },
+            {
+                label: 'date matches LA but not UTC',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'UTC',
+            },
+            {
+                label: 'invalid IANA zone',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: 'Not/AZone',
+            },
+            {
+                label: 'empty zone string',
+                nowMs: Date.parse('2026-12-20T07:50:00Z'),
+                endsOn: '2027-01-02',
+                timeZone: '',
+            },
+        ];
+
+        for (const testCase of cases) {
+            const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => testCase.nowMs });
+            const response = await handleCheckout(
+                post({
+                    priceId: 'price_teacher_annual',
+                    consent: {
+                        ...trialConsentFor('teacherAnnual', 'US', testCase.endsOn),
+                        timeZone: testCase.timeZone,
+                    },
+                }),
+                h.deps,
+            );
+            expect(response.status, testCase.label).toBe(409);
+            expect(await body(response), testCase.label).toMatchObject({ code: 'consent_outdated' });
+            expect(h.deps.recordConsent, testCase.label).not.toHaveBeenCalled();
+            expect(h.deps.createSession, testCase.label).not.toHaveBeenCalled();
+            expect(h.deps.beginAttempt, testCase.label).not.toHaveBeenCalled();
+            expect(h.consents, testCase.label).toEqual([]);
+        }
+    });
+
+    it('purchaseNoticeFrom exposes buyerTimeZone', async () => {
+        const nowMs = Date.parse('2026-12-20T07:50:00Z');
+        const zone = 'America/Los_Angeles';
+        const endsOn = '2027-01-02';
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        expect(
+            (
+                await handleCheckout(
+                    post({
+                        priceId: 'price_teacher_annual',
+                        consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+                    }),
+                    h.deps,
+                )
+            ).status,
+        ).toBe(200);
+
+        const subData = h.params[0]!.subscription_data;
+        const event = {
+            id: 'evt_trial_1',
+            type: 'checkout.session.completed',
+            created: Math.floor(nowMs / 1000),
+            data: { object: {} },
+        };
+        const session = { id: 'cs_1', metadata: subData.metadata, currency: 'usd', amount_total: 0 };
+        const notice = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_1',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: subData.metadata,
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+
+        expect(notice?.buyerTimeZone).toBe(zone);
+        expect(notice?.firstChargeOn).toBe(endsOn);
+
+        const withoutMeta = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_2',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(withoutMeta).not.toBeNull();
+        expect('buyerTimeZone' in withoutMeta!).toBe(false);
+
+        const invalidMeta = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_3',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: { ...subData.metadata, buyer_time_zone: 'Not/AZone' },
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(invalidMeta).not.toBeNull();
+        expect('buyerTimeZone' in invalidMeta!).toBe(false);
+
+        const grantNotice = purchaseNoticeFrom(
+            event,
+            session,
+            {
+                id: 'sub_4',
+                status: 'trialing',
+                customer: 'cus_1',
+                trial_start: Math.floor(nowMs / 1000),
+                trial_end: subData.trial_end,
+                metadata: { ...subData.metadata, first_charge: 'grant_end' },
+                items: { data: [{ price: { id: PRICE } }] },
+            },
+            USER,
+        );
+        expect(grantNotice).not.toBeNull();
+        expect('buyerTimeZone' in grantNotice!).toBe(false);
+
+        const completedAtMs = Date.parse('2026-12-20T08:10:00Z');
+        const mails = purchaseMailsFor({
+            ...notice!,
+            purchasedAt: new Date(completedAtMs).toISOString(),
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            recurringAmountMinor: 19_000,
+        });
+        const reminderEntry = mails.find((entry) => entry.kind === 'trial_ending_reminder');
+        expect(reminderEntry?.sendAt).toBeDefined();
+        const sendAtMs = Date.parse(reminderEntry!.sendAt!);
+        const firstCronTickMs = Math.ceil(sendAtMs / 60_000) * 60_000;
+        const startedEmail = billingTerms.trialStartedEmail({
+            planName: 'Teacher',
+            interval: 'year',
+            currency: 'usd',
+            recurringAmountMinor: 19_000,
+            trialEndMs: Date.parse(notice!.trialEnd!),
+            chargeOn: notice!.firstChargeOn,
+            startedAtMs: completedAtMs,
+            cardLast4: '4242',
+            origin: 'https://cleffy.io',
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+        });
+        expect(startedEmail.text).toContain('We will email you a reminder on Dec 30');
+        expect(billingTerms.isoDateInZone(sendAtMs, zone)).toBe('2026-12-30');
+        expect(billingTerms.isoDateInZone(firstCronTickMs, zone)).toBe('2026-12-30');
+    });
+
+    it.each(['paid', 'grant'] as const)(
+        'session params are byte-identical with or without consent.timeZone for %s',
+        async (kind) => {
+            const grantEndsAtMs = NOW + 10 * 86_400_000;
+            const chargeOn = billingTerms.acceptedChargeDates(grantEndsAtMs)[0]!;
+            const baseConsent =
+                kind === 'paid'
+                    ? consentFor('teacherAnnual', 'US')
+                    : {
+                          accepted: true,
+                          country: 'US',
+                          firstChargeOn: chargeOn,
+                          text: billingTerms.grantConsentText(
+                              billingTerms.purchaseTermsFor('teacherAnnual', 'usd'),
+                              chargeOn,
+                          ),
+                      };
+
+            const withoutZone = harness({
+                customerId: 'cus_1',
+                grantEndsAtMs: kind === 'grant' ? grantEndsAtMs : null,
+            });
+            const withZone = harness({
+                customerId: 'cus_1',
+                grantEndsAtMs: kind === 'grant' ? grantEndsAtMs : null,
+            });
+
+            expect(
+                (
+                    await handleCheckout(
+                        post({ priceId: 'price_teacher_annual', consent: baseConsent }),
+                        withoutZone.deps,
+                    )
+                ).status,
+            ).toBe(200);
+            expect(
+                (
+                    await handleCheckout(
+                        post({
+                            priceId: 'price_teacher_annual',
+                            consent: { ...baseConsent, timeZone: 'America/Los_Angeles' },
+                        }),
+                        withZone.deps,
+                    )
+                ).status,
+            ).toBe(200);
+
+            expect(JSON.stringify(withZone.params[0])).toBe(JSON.stringify(withoutZone.params[0]));
+            const expectedSubscriptionData =
+                kind === 'paid'
+                    ? { metadata: { user_id: USER, consent_id: 'consent-1' } }
+                    : {
+                          metadata: {
+                              user_id: USER,
+                              consent_id: 'consent-1',
+                              first_charge: 'grant_end',
+                              first_charge_on: chargeOn,
+                          },
+                          trial_end: Math.floor(grantEndsAtMs / 1000),
+                      };
+            expect(withZone.params[0]?.subscription_data).toEqual(expectedSubscriptionData);
+        },
+    );
+
+    it.each([
+        ['UTC', 'UTC', Date.parse('2026-12-19T23:50:00Z'), '2027-01-02'],
+        ['America/Los_Angeles', 'America/Los_Angeles', Date.parse('2026-12-20T07:50:00Z'), '2027-01-02'],
+        ['Pacific/Auckland', 'Pacific/Auckland', Date.parse('2026-12-19T10:50:00Z'), '2027-01-02'],
+        [
+            'America/Los_Angeles across 2027-03-14 DST',
+            'America/Los_Angeles',
+            Date.parse('2027-03-02T07:50:00Z'),
+            '2027-03-16',
+        ],
+        [
+            'America/Santiago 23:xx fall-back overlap',
+            'America/Santiago',
+            Date.parse('2026-03-22T03:00:00Z'),
+            '2026-04-04',
+        ],
+        [
+            'America/Santiago 23:xx late fall-back overlap',
+            'America/Santiago',
+            Date.parse('2026-03-22T03:45:00Z'),
+            '2026-04-04',
+        ],
+        ['Africa/Cairo 23:xx fall-back overlap', 'Africa/Cairo', Date.parse('2026-10-15T21:00:00Z'), '2026-10-29'],
+        [
+            'America/Godthab 23:xx spring-forward gap',
+            'America/Godthab',
+            Date.parse('2026-03-14T02:00:00Z'),
+            '2026-03-28',
+        ],
+        ['America/Nuuk 23:xx spring-forward gap', 'America/Nuuk', Date.parse('2026-03-14T02:00:00Z'), '2026-03-28'],
+    ])('pins trial_end on the consented date in %s', async (_label, zone, nowMs, endsOn) => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => nowMs });
+
+        const response = await handleCheckout(
+            post({
+                priceId: 'price_teacher_annual',
+                consent: { ...trialConsentFor('teacherAnnual', 'US', endsOn), timeZone: zone },
+            }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        const subData = h.params[0]!.subscription_data;
+        expect(subData.trial_period_days).toBeUndefined();
+        expect(subData.trial_end).toBeTypeOf('number');
+        expect(billingTerms.isoDateInZone(subData.trial_end! * 1000, zone)).toBe(endsOn);
+        expect(subData.trial_end! * 1000).toBeGreaterThanOrEqual(nowMs + billingTerms.TRIAL_DAYS * 86_400_000);
+    });
+
+    it.each(['personalMonthly', 'personalAnnual', 'academyMonthly', 'academyAnnual', 'foundingAnnual'] as const)(
+        'sends neither param for non-trial slot %s, and refuses trial requests for it',
+        async (slot) => {
+            const paidHarness = harness({ customerId: 'cus_1', trialEligible: true });
+            const paid = await handleCheckout(
+                post({ priceId: SLOT_PRICES[slot].request, consent: consentFor(slot) }),
+                paidHarness.deps,
+            );
+
+            expect(paid.status).toBe(200);
+            expect(paidHarness.params[0]?.subscription_data).toEqual({
+                metadata: { user_id: USER, consent_id: 'consent-1' },
+            });
+            expect('trial_period_days' in (paidHarness.params[0]?.subscription_data ?? {})).toBe(false);
+            expect('payment_method_collection' in (paidHarness.params[0] ?? {})).toBe(false);
+            expect(paidHarness.deps.trialEligible).not.toHaveBeenCalled();
+
+            const trialHarness = harness({ customerId: 'cus_1', trialEligible: true });
+            const endsOn = validEndDates()[0]!;
+            for (const consent of [
+                trialConsentFor(slot, 'US', endsOn),
+                { ...consentFor(slot), trial: true, trialEndsOn: endsOn },
+            ]) {
+                const refused = await handleCheckout(
+                    post({ priceId: SLOT_PRICES[slot].request, consent }),
+                    trialHarness.deps,
+                );
+                expect(refused.status).toBe(409);
+                expect(await body(refused)).toMatchObject({ code: 'consent_outdated' });
+            }
+            expect(trialHarness.deps.beginAttempt).not.toHaveBeenCalled();
+            expect(trialHarness.deps.trialEligible).not.toHaveBeenCalled();
+            expect(trialHarness.deps.createSession).not.toHaveBeenCalled();
+            expect(trialHarness.consents).toEqual([]);
+        },
+    );
+
+    it.each(['canceled', 'unpaid', 'paused', 'unknown'])(
+        'refuses a trial but allows paid checkout when Stripe reports subscription status %s',
+        async (status) => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            h.stripe.subscriptions.set('sub_abandoned', 'incomplete_expired');
+            h.stripe.subscriptions.set('sub_previous', status);
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.consents).toEqual([]);
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.deps.expireOpenSessions).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+            expect((await handleCheckout(post(), h.deps)).status).toBe(200);
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+        },
+    );
+
+    it('checks the buyer and mode for a trial when Stripe only lists abandoned subscriptions', async () => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true });
+        h.stripe.subscriptions.set('sub_pending', 'incomplete');
+        h.stripe.subscriptions.set('sub_expired', 'incomplete_expired');
+
+        expect((await handleCheckout(postTrial(), h.deps)).status).toBe(200);
+        expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+        expect(h.params[0]?.subscription_data.trial_period_days).toBe(14);
+    });
+
+    describe('Stripe history across pages', () => {
+        const fill = (stripe: FakeStripe, count: number, status: string) => {
+            for (let i = 0; i < count; i++) {
+                stripe.subscriptions.set(`sub_${stripe.subscriptions.size + 1}`, status);
+            }
+        };
+        const expectNothingOpened = (h: ReturnType<typeof harness>) => {
+            expect(h.consents).toEqual([]);
+            expect(h.deps.recordConsent).not.toHaveBeenCalled();
+            expect(h.deps.fetchSession).not.toHaveBeenCalled();
+            expect(h.deps.expireOpenSessions).not.toHaveBeenCalled();
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+        };
+
+        it.each([
+            [100, 'canceled', 1],
+            [101, 'canceled', 2],
+            [100, 'unpaid', 1],
+            [101, 'unpaid', 2],
+            [100, 'paused', 1],
+            [101, 'paused', 2],
+        ])(
+            'refuses a trial when the paid history sits at position %i (%s) with an empty local ledger',
+            async (position, status, pages) => {
+                const h = harness({ customerId: 'cus_1', trialEligible: true });
+                fill(h.stripe, position - 1, 'incomplete_expired');
+                fill(h.stripe, 1, status);
+
+                const response = await handleCheckout(postTrial(), h.deps);
+
+                expect(response.status).toBe(409);
+                expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+                expectNothingOpened(h);
+                expect(h.deps.trialEligible).not.toHaveBeenCalled();
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+            },
+        );
+
+        it('opens the trial for abandoned-only history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 50, 'incomplete');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(200);
+            expect(h.params[0]?.subscription_data.trial_period_days).toBe(14);
+            expect(h.params[0]?.payment_method_collection).toBe('always');
+            expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+            expect(h.stripe.pageCalls).toEqual([
+                ['cus_1', 'live', undefined],
+                ['cus_1', 'live', 'sub_100'],
+            ]);
+        });
+
+        it('keeps the local ledger refusal for abandoned-only history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: false });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 50, 'incomplete');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.deps.trialEligible).toHaveBeenCalledWith(USER, 'live');
+            expectNothingOpened(h);
+        });
+
+        it('returns already_subscribed for a running subscription on the second page', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 1, 'active');
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expectNothingOpened(h);
+        });
+
+        it.each([
+            ['active', 100, 1],
+            ['active', 101, 2],
+            ['active', 201, 3],
+            ['trialing', 100, 1],
+            ['trialing', 101, 2],
+            ['trialing', 201, 3],
+            ['past_due', 100, 1],
+            ['past_due', 101, 2],
+            ['past_due', 201, 3],
+        ] as const)(
+            'refuses a paid checkout with already_subscribed when %s sits at position %i',
+            async (status, position, pages) => {
+                const h = harness({ customerId: 'cus_1' });
+                fill(h.stripe, position - 1, 'incomplete_expired');
+                fill(h.stripe, 1, status);
+
+                const response = await handleCheckout(post(), h.deps);
+
+                expect(response.status).toBe(409);
+                expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+            },
+        );
+
+        it('does not reuse a stored open session when a paid checkout finds a running subscription on page two', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            h.stripe.sessions.push({
+                id: 'cs_open',
+                customer: 'cus_1',
+                status: 'open',
+                url: 'https://checkout.stripe.test/c/pay/cs_open',
+                subscriptionId: null,
+                metadata: {},
+            });
+            h.attempts.priceId = PRICE_KEY;
+            h.attempts.sessionId = 'cs_open';
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 1, 'active');
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expectNothingOpened(h);
+            expect(h.stripe.pageCalls).toHaveLength(2);
+        });
+
+        it('stops paginating paid checkout as soon as page one holds a running subscription', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            fill(h.stripe, 99, 'incomplete_expired');
+            fill(h.stripe, 1, 'active');
+            fill(h.stripe, 50, 'incomplete_expired');
+            h.stripe.pageFailsAfter = 1;
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expectNothingOpened(h);
+            expect(h.stripe.pageCalls).toEqual([['cus_1', 'live', undefined]]);
+        });
+
+        it('opens one ordinary paid session for abandoned and canceled history across two pages', async () => {
+            const h = harness({ customerId: 'cus_1' });
+            fill(h.stripe, 100, 'incomplete_expired');
+            fill(h.stripe, 5, 'incomplete');
+            fill(h.stripe, 1, 'canceled');
+
+            const response = await handleCheckout(post(), h.deps);
+
+            expect(response.status).toBe(200);
+            expect(await body(response)).toMatchObject({ url: expect.any(String) });
+            expect(h.stripe.pageCalls).toEqual([
+                ['cus_1', 'live', undefined],
+                ['cus_1', 'live', 'sub_100'],
+            ]);
+            expect(h.params).toHaveLength(1);
+            expect(h.params[0]?.subscription_data).not.toHaveProperty('trial_period_days');
+            expect(h.params[0]?.payment_method_collection).toBeUndefined();
+            expect(h.consents).toHaveLength(1);
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.attempts.holder).toBeNull();
+        });
+
+        it.each([
+            [
+                'first_page_failed',
+                1,
+                'stripe_subscription_list_failed',
+                'Stripe is down',
+                (stripe: FakeStripe): void => {
+                    stripe.listFails = true;
+                },
+            ],
+            [
+                'page_failed',
+                2,
+                'stripe_subscription_history_incomplete',
+                'page_failed',
+                (stripe: FakeStripe): void => {
+                    stripe.pageFailsAfter = 1;
+                },
+            ],
+            [
+                'repeated_cursor',
+                2,
+                'stripe_subscription_history_incomplete',
+                'repeated_cursor',
+                (stripe: FakeStripe): void => {
+                    stripe.repeatCursor = true;
+                },
+            ],
+            [
+                'page_limit',
+                SUBSCRIPTION_HISTORY_MAX_PAGES,
+                'stripe_subscription_history_incomplete',
+                'page_limit',
+                (stripe: FakeStripe): void => {
+                    stripe.endless = true;
+                },
+            ],
+        ] as const)(
+            'fails closed on paid checkout for inconclusive history (%s) and lets a subsequent clean read proceed',
+            async (_label, pages, logCode, messagePart, configure) => {
+                const h = harness({ customerId: 'cus_1' });
+                fill(h.stripe, 101, 'incomplete_expired');
+                configure(h.stripe);
+
+                const refused = await handleCheckout(post(), h.deps);
+
+                expect(refused.status).toBe(502);
+                expect(await body(refused)).toMatchObject({ code: 'checkout_unavailable' });
+                expect(h.deps.logError).toHaveBeenCalledWith(
+                    logCode,
+                    expect.objectContaining({ message: expect.stringContaining(messagePart) }),
+                );
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+                expect(h.stripe.pageCalls.length).toBeLessThanOrEqual(SUBSCRIPTION_HISTORY_MAX_PAGES);
+
+                h.stripe.listFails = false;
+                h.stripe.pageFailsAfter = null;
+                h.stripe.repeatCursor = false;
+                h.stripe.endless = false;
+                h.stripe.pageCalls = [];
+
+                const retry = await handleCheckout(post(), h.deps);
+
+                expect(retry.status).toBe(200);
+                expect(await body(retry)).toMatchObject({ url: expect.any(String) });
+                expect(h.consents).toHaveLength(1);
+                expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+                expect(h.attempts.holder).toBeNull();
+                expect(h.stripe.pageCalls).toEqual([
+                    ['cus_1', 'live', undefined],
+                    ['cus_1', 'live', 'sub_100'],
+                ]);
+            },
+        );
+
+        it.each([
+            [
+                'page_failed',
+                2,
+                (stripe: FakeStripe): void => {
+                    stripe.pageFailsAfter = 1;
+                },
+            ],
+            [
+                'repeated_cursor',
+                2,
+                (stripe: FakeStripe): void => {
+                    stripe.repeatCursor = true;
+                },
+            ],
+            [
+                'page_limit',
+                SUBSCRIPTION_HISTORY_MAX_PAGES,
+                (stripe: FakeStripe): void => {
+                    stripe.endless = true;
+                },
+            ],
+        ] as const)(
+            'answers an inconclusive history (%s) with checkout_unavailable and opens nothing',
+            async (reason, pages, configure) => {
+                const h = harness({ customerId: 'cus_1', trialEligible: true });
+                fill(h.stripe, 101, 'incomplete_expired');
+                configure(h.stripe);
+
+                const response = await handleCheckout(postTrial(), h.deps);
+
+                expect(response.status).toBe(502);
+                expect(await body(response)).toMatchObject({ code: 'checkout_unavailable' });
+                expect(h.deps.logError).toHaveBeenCalledWith(
+                    'trial_history_incomplete',
+                    expect.objectContaining({ message: expect.stringContaining(reason) }),
+                );
+                expect(h.deps.trialEligible).not.toHaveBeenCalled();
+                expectNothingOpened(h);
+                expect(h.stripe.pageCalls).toHaveLength(pages);
+                expect(h.stripe.pageCalls.length).toBeLessThanOrEqual(SUBSCRIPTION_HISTORY_MAX_PAGES);
+            },
+        );
+    });
+
+    it.each(['active', 'trialing', 'past_due'])(
+        'returns already_subscribed before checking trial history for subscription status %s',
+        async (status) => {
+            const h = harness({ customerId: 'cus_1' });
+            h.stripe.subscriptions.set('sub_previous', 'canceled');
+            h.stripe.subscriptions.set('sub_current', status);
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.consents).toEqual([]);
+            expect(h.attempts.holder).toBeNull();
+        },
+    );
+
+    it.each(['ledger', 'Stripe'])(
+        'refuses a second trial after cancellation before day 14 with only %s history',
+        async (history) => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            expect((await handleCheckout(postTrial(), h.deps)).status).toBe(200);
+            const subscription = h.stripe.pay('cs_1', 'trialing');
+            h.stripe.subscriptions.set(subscription, 'canceled');
+            if (history === 'ledger') {
+                h.stripe.subscriptions.clear();
+                vi.mocked(h.deps.trialEligible).mockResolvedValue({ ok: true, eligible: false });
+            }
+
+            const response = await handleCheckout(postTrial(), h.deps);
+
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+            expect(h.consents).toHaveLength(1);
+            expect(h.deps.fetchSession).not.toHaveBeenCalled();
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.attempts.holder).toBeNull();
+            expect((await handleCheckout(post(), h.deps)).status).toBe(200);
+            expect(h.params[1]?.subscription_data).not.toHaveProperty('trial_period_days');
+        },
+    );
+
+    it('refuses with 409 trial_unavailable and records nothing when trialEligible is false, and fails closed with 502 on read failure', async () => {
+        const ineligible = harness({ customerId: 'cus_1', trialEligible: false });
+        const response = await handleCheckout(postTrial(), ineligible.deps);
+
+        expect(response.status).toBe(409);
+        expect(await body(response)).toEqual(TRIAL_UNAVAILABLE);
+        expect(ineligible.consents).toEqual([]);
+        expect(ineligible.deps.fetchSession).not.toHaveBeenCalled();
+        expect(ineligible.deps.createSession).not.toHaveBeenCalled();
+        expect(ineligible.attempts.holder).toBeNull();
+
+        const failed = harness({ customerId: 'cus_1', trialEligibleFails: true });
+        const failureResponse = await handleCheckout(postTrial(), failed.deps);
+
+        expect(failureResponse.status).toBe(502);
+        expect(await body(failureResponse)).toMatchObject({ code: 'checkout_unavailable' });
+        expect(failed.errors).toEqual(['trial_eligibility_check_failed']);
+        expect(failed.consents).toEqual([]);
+        expect(failed.deps.createSession).not.toHaveBeenCalled();
+        expect(failed.attempts.holder).toBeNull();
+    });
+
+    it('separates open paid and trial sessions by purchase key', async () => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true });
+        const [firstDate, secondDate] = validEndDates();
+
+        const paid = await body(await handleCheckout(post(), h.deps));
+        const trial = await body(
+            await handleCheckout(
+                post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual', 'US', firstDate) }),
+                h.deps,
+            ),
+        );
+        const reused = await body(
+            await handleCheckout(
+                post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual', 'US', firstDate) }),
+                h.deps,
+            ),
+        );
+
+        expect(trial.url).not.toBe(paid.url);
+        expect(reused.url).toBe(trial.url);
+        expect(h.attempts.priceId).toBe(purchaseKey(PRICE, 'usd', firstDate));
+        expect(h.stripe.openSessions().map((session) => session.id)).toEqual(['cs_2']);
+
+        const nextDateTrial = await body(
+            await handleCheckout(
+                post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual', 'US', secondDate) }),
+                h.deps,
+            ),
+        );
+        expect(nextDateTrial.url).not.toBe(trial.url);
+        expect(h.attempts.priceId).toBe(purchaseKey(PRICE, 'usd', secondDate));
+        expect(h.stripe.openSessions().map((session) => session.id)).toEqual(['cs_3']);
+
+        (h.deps.trialEligible as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, eligible: false });
+        const revoked = await handleCheckout(
+            post({ priceId: 'price_teacher_annual', consent: trialConsentFor('teacherAnnual', 'US', secondDate) }),
+            h.deps,
+        );
+        expect(revoked.status).toBe(409);
+        expect(await body(revoked)).toEqual(TRIAL_UNAVAILABLE);
+    });
+
+    it('verifies trial consent byte for byte and records it with auto-renewal-trial-v1 while keeping paid consent on auto-renewal-v1', async () => {
+        const endsOn = validEndDates()[0]!;
+        const trialHarness = harness({ customerId: 'cus_1', trialEligible: true });
+        const trialConsent = trialConsentFor('teacherAnnual', 'DE', endsOn);
+
+        const trialResponse = await handleCheckout(
+            post({ priceId: 'price_teacher_annual', consent: trialConsent }),
+            trialHarness.deps,
+        );
+
+        expect(trialResponse.status).toBe(200);
+        expect(trialHarness.consents).toEqual([
+            expect.objectContaining({
+                id: 'consent-1',
+                sessionId: 'cs_1',
+                planSlot: 'teacherAnnual',
+                currency: 'eur',
+                amountMinor: 21000,
+                taxInclusive: true,
+                wording: trialConsent.text,
+                wordingVersion: 'auto-renewal-trial-v1',
+            }),
+        ]);
+
+        const paidHarness = harness({ customerId: 'cus_1', trialEligible: true });
+        const paidResponse = await handleCheckout(post(), paidHarness.deps);
+
+        expect(paidResponse.status).toBe(200);
+        expect(paidHarness.consents[0]?.wording).toBe(consentFor('teacherAnnual').text);
+        expect(paidHarness.consents[0]?.wordingVersion).toBe('auto-renewal-v1');
+    });
+
+    it('refuses missing, malformed, or out-of-window trialEndsOn and mismatched trial wording as 409 consent_outdated before the lock', async () => {
+        const h = harness({ customerId: 'cus_1', trialEligible: true });
+        const endsOn = validEndDates()[0]!;
+        const valid = trialConsentFor('teacherAnnual', 'US', endsOn);
+
+        const invalidConsents = [
+            { ...valid, trialEndsOn: undefined },
+            { ...valid, trialEndsOn: 20270102 },
+            { ...valid, trialEndsOn: '2027-02-30' },
+            { ...valid, trialEndsOn: 'not-a-date' },
+            { ...valid, trialEndsOn: '2020-01-01' },
+            { ...valid, text: consentFor('teacherAnnual').text },
+            { ...valid, text: `${valid.text} ` },
+        ];
+
+        for (const consent of invalidConsents) {
+            const response = await handleCheckout(post({ priceId: 'price_teacher_annual', consent }), h.deps);
+            expect(response.status).toBe(409);
+            expect(await body(response)).toMatchObject({ code: 'consent_outdated' });
+        }
+
+        expect(h.deps.beginAttempt).not.toHaveBeenCalled();
+        expect(h.deps.trialEligible).not.toHaveBeenCalled();
+        expect(h.deps.createSession).not.toHaveBeenCalled();
+        expect(h.consents).toEqual([]);
+    });
+
+    describe('trial eligibility matrix', () => {
+        const PERIOD_END = new Date(NOW + 20 * 86_400_000).toISOString();
+        const PAST_END = new Date(NOW - 20 * 86_400_000).toISOString();
+
+        // `ledgerEligible` stands for what the trial_eligible RPC answers from
+        // billing_trials, the subscriptions mirror and completed consents;
+        // tests/sql/trial_ledger.sql proves the SQL gives that answer.
+        const rows: Array<{
+            buyer: string;
+            slot: billingTerms.PlanSlot;
+            history: {
+                running?: Array<{ status: string; current_period_end: string | null }>;
+                stripe?: Record<string, string>;
+                ledgerEligible: boolean;
+            };
+            asksLedger: boolean;
+            refusal: string | null;
+        }> = [
+            ...(['teacherMonthly', 'teacherAnnual'] as const).map((slot) => ({
+                buyer: 'first-time buyer',
+                slot,
+                history: { ledgerEligible: true },
+                asksLedger: true,
+                refusal: null,
+            })),
+            {
+                buyer: 'past trial in the ledger only',
+                slot: 'teacherAnnual',
+                history: { ledgerEligible: false },
+                asksLedger: true,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'past trial in Stripe only',
+                slot: 'teacherMonthly',
+                history: { stripe: { sub_trial: 'canceled' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'active paid plan in the mirror and Stripe',
+                slot: 'teacherAnnual',
+                history: {
+                    running: [{ status: 'active', current_period_end: PERIOD_END }],
+                    stripe: { sub_paid: 'active' },
+                    ledgerEligible: false,
+                },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'active paid plan in Stripe before the webhook lands',
+                slot: 'teacherMonthly',
+                history: { stripe: { sub_paid: 'active' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'past-due paid plan in the mirror and Stripe',
+                slot: 'teacherMonthly',
+                history: {
+                    running: [{ status: 'past_due', current_period_end: PAST_END }],
+                    stripe: { sub_paid: 'past_due' },
+                    ledgerEligible: false,
+                },
+                asksLedger: false,
+                refusal: 'already_subscribed',
+            },
+            {
+                buyer: 'cancelled paid plan in Stripe',
+                slot: 'teacherAnnual',
+                history: { stripe: { sub_paid: 'canceled' }, ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'trial_unavailable',
+            },
+            {
+                buyer: 'cancelled paid plan in the mirror only',
+                slot: 'teacherAnnual',
+                history: {
+                    running: [{ status: 'canceled', current_period_end: PAST_END }],
+                    ledgerEligible: false,
+                },
+                asksLedger: true,
+                refusal: 'trial_unavailable',
+            },
+            ...(
+                ['foundingAnnual', 'personalMonthly', 'personalAnnual', 'academyMonthly', 'academyAnnual'] as const
+            ).map((slot) => ({
+                buyer: 'first-time buyer on a non-trial slot',
+                slot,
+                history: { ledgerEligible: true },
+                asksLedger: false,
+                refusal: 'consent_outdated',
+            })),
+        ];
+
+        it.each(rows.map((row) => [`${row.buyer}, ${row.slot}: ${row.refusal ?? 'trial'}`, row] as const))(
+            '%s',
+            async (_, row) => {
+                const h = harness({
+                    customerId: 'cus_1',
+                    running: row.history.running,
+                    trialEligible: row.history.ledgerEligible,
+                });
+                for (const [id, status] of Object.entries(row.history.stripe ?? {})) {
+                    h.stripe.subscriptions.set(id, status);
+                }
+
+                const response = await handleCheckout(
+                    post({ priceId: SLOT_PRICES[row.slot].request, consent: trialConsentFor(row.slot) }),
+                    h.deps,
+                );
+
+                expect(response.status).toBe(row.refusal === null ? 200 : 409);
+                const trialSessions = h.params.filter((p) => p.subscription_data.trial_period_days !== undefined);
+                if (row.refusal === null) {
+                    expect(trialSessions.map((p) => p.subscription_data.trial_period_days)).toEqual([14]);
+                    expect(h.stripe.openSessions()).toHaveLength(1);
+                    expect(h.consents).toHaveLength(1);
+                } else {
+                    expect(await body(response)).toMatchObject({ code: row.refusal });
+                    expect(trialSessions).toEqual([]);
+                    expect(h.deps.createSession).not.toHaveBeenCalled();
+                    expect(h.consents).toEqual([]);
+                }
+                expect(h.attempts.holder).toBeNull();
+                expect(vi.mocked(h.deps.trialEligible).mock.calls.length).toBe(row.asksLedger ? 1 : 0);
+            },
+        );
+    });
+
+    describe('overlapping trial checkouts for one buyer', () => {
+        const trialFor = (slot: 'teacherMonthly' | 'teacherAnnual') => () =>
+            post({ priceId: SLOT_PRICES[slot].request, consent: trialConsentFor(slot) });
+        const paidAnnual = () => post();
+
+        it.each([
+            ['the same trial twice', trialFor('teacherAnnual'), trialFor('teacherAnnual')],
+            ['a monthly trial over an annual trial', trialFor('teacherAnnual'), trialFor('teacherMonthly')],
+            ['a paid checkout over a trial', trialFor('teacherAnnual'), paidAnnual],
+            ['a trial over a paid checkout', paidAnnual, trialFor('teacherAnnual')],
+        ])('refuses %s while the first is inside the flow, leaving one payable session', async (_, first, second) => {
+            const gate = latch();
+            const h = harness({ customerId: 'cus_1', trialEligible: true, pauseBeforeCreate: gate });
+
+            const firstResponse = handleCheckout(first(), h.deps);
+            await gate.arrived;
+            const secondResponse = await handleCheckout(second(), h.deps);
+
+            expect(secondResponse.status).toBe(409);
+            expect(await body(secondResponse)).toMatchObject({ code: 'checkout_in_progress' });
+            gate.release();
+            expect((await firstResponse).status).toBe(200);
+
+            expect(h.stripe.sessions).toHaveLength(1);
+            expect(h.stripe.openSessions()).toHaveLength(1);
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.consents).toHaveLength(1);
+            expect(h.attempts.holder).toBeNull();
+        });
+
+        it('refuses a second trial once the first is paid but its webhook has not landed', async () => {
+            const h = harness({ customerId: 'cus_1', trialEligible: true });
+            expect((await handleCheckout(trialFor('teacherAnnual')(), h.deps)).status).toBe(200);
+            h.stripe.pay('cs_1', 'trialing');
+            vi.mocked(h.deps.trialEligible).mockClear();
+
+            const second = await handleCheckout(trialFor('teacherMonthly')(), h.deps);
+
+            expect(second.status).toBe(409);
+            expect(await body(second)).toMatchObject({ code: 'already_subscribed' });
+            expect(h.deps.trialEligible).not.toHaveBeenCalled();
+            expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+            expect(h.stripe.openSessions()).toEqual([]);
+            expect(h.stripe.subscriptions.size).toBe(1);
+            expect(h.consents).toHaveLength(1);
+        });
+    });
+});
+
 describe('stripe-checkout/index.ts is wiring only', () => {
     const source = readFileSync(resolve(process.cwd(), 'supabase/functions/stripe-checkout/index.ts'), 'utf8');
 
@@ -1679,6 +2816,16 @@ describe('stripe-checkout/index.ts is wiring only', () => {
         // asserted here.
         expect(source).toMatch(/p_attempt_id: null,\s*\n\s*p_price_id: null,\s*\n\s*p_session_id: null,/);
     });
+
+    it('checks trial eligibility in the checkout mode and fails closed on RPC errors and malformed answers', () => {
+        const lookup = source.slice(source.indexOf('trialEligible:'), source.indexOf('fetchSession:'));
+        expect(lookup).toContain("billing(mode).admin.rpc('trial_eligible',");
+        expect(lookup).toContain('p_user: userId');
+        expect(lookup).toContain('p_modes: [mode]');
+        expect(lookup).toMatch(/if \(error \|\| typeof data !== 'boolean'\) \{\s*return \{ ok: false,/);
+        expect(lookup).toContain('return { ok: true, eligible: data }');
+        expect(lookup).toMatch(/catch \(error\) \{\s*return \{ ok: false, error \}/);
+    });
 });
 
 describe('stripe-checkout body cap', () => {
@@ -1702,4 +2849,733 @@ describe('stripe-checkout body cap', () => {
         expect((await handleCheckout(post(null), h.deps)).status).toBe(400);
         expect((await handleCheckout(post([1, 2]), h.deps)).status).toBe(400);
     });
+});
+
+describe('Keep Teacher: a free-access grant charges first at its end', () => {
+    const DAY = 86_400_000;
+    const grantConsentFor = (endsAtMs: number, chargeOn = billingTerms.acceptedChargeDates(endsAtMs)[0]!) => ({
+        accepted: true,
+        country: 'US',
+        firstChargeOn: chargeOn,
+        text: billingTerms.grantConsentText(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+    });
+    const postGrant = (endsAtMs: number) =>
+        post({ priceId: 'price_teacher_monthly', consent: grantConsentFor(endsAtMs) });
+
+    it('grant holder with 30 days left: trial_end is the grant end, payment_method_collection always, no trial_period_days', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const chargeOn = billingTerms.acceptedChargeDates(endsAtMs)[0]!;
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs });
+
+        const response = await handleCheckout(postGrant(endsAtMs), h.deps);
+
+        expect(response.status).toBe(200);
+        expect(h.params[0]?.subscription_data).toEqual({
+            metadata: { user_id: USER, consent_id: 'consent-1', first_charge: 'grant_end', first_charge_on: chargeOn },
+            trial_end: Math.floor(endsAtMs / 1000),
+        });
+        expect('trial_period_days' in (h.params[0]?.subscription_data ?? {})).toBe(false);
+        expect(h.params[0]?.payment_method_collection).toBe('always');
+        expect(h.params[0]?.custom_text.submit.message).toBe(
+            billingTerms.grantCheckoutSubmitMessage(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), chargeOn),
+        );
+        expect(h.deps.trialEligible).not.toHaveBeenCalled();
+        expect(h.consents[0]).toMatchObject({
+            wording: grantConsentFor(endsAtMs).text,
+            wordingVersion: billingTerms.GRANT_CONSENT_WORDING_VERSION,
+        });
+    });
+
+    it('grant holder with 1 day left: params carry neither trial_end nor trial_period_days', async () => {
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: NOW + DAY });
+
+        const response = await handleCheckout(
+            post({ priceId: 'price_teacher_monthly', consent: consentFor('teacherMonthly') }),
+            h.deps,
+        );
+
+        expect(response.status).toBe(200);
+        expect(h.params[0]?.subscription_data).toEqual({ metadata: { user_id: USER, consent_id: 'consent-1' } });
+        expect('payment_method_collection' in (h.params[0] ?? {})).toBe(false);
+        expect(h.consents[0]?.wordingVersion).toBe(billingTerms.CONSENT_WORDING_VERSION);
+    });
+
+    it('two attempts whose grant end dates differ stage different paramsHash values', async () => {
+        const first = NOW + 30 * DAY;
+        const second = NOW + 60 * DAY;
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: first });
+
+        expect((await handleCheckout(postGrant(first), h.deps)).status).toBe(200);
+        h.deps.accessGrantEnd = vi.fn(async () => ({ ok: true as const, endsAtMs: second }));
+        expect((await handleCheckout(postGrant(second), h.deps)).status).toBe(200);
+
+        const hashes = vi.mocked(h.deps.stageAttempt).mock.calls.map((call) => call[3].paramsHash);
+        expect(hashes).toHaveLength(2);
+        expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+        expect(hashes[1]).not.toBe(hashes[0]);
+        expect(h.params.map((p) => p.subscription_data.trial_end)).toEqual([
+            Math.floor(first / 1000),
+            Math.floor(second / 1000),
+        ]);
+    });
+
+    it('opens a new checkout when a retry agrees to a different local charge date for the same grant end (f-2)', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const [first, second] = billingTerms.acceptedChargeDates(endsAtMs);
+        const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs });
+        const grantPost = (chargeOn: string) =>
+            post({ priceId: 'price_teacher_monthly', consent: grantConsentFor(endsAtMs, chargeOn) });
+
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect((await handleCheckout(grantPost(first!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(1);
+
+        expect((await handleCheckout(grantPost(second!), h.deps)).status).toBe(200);
+        expect(h.deps.createSession).toHaveBeenCalledTimes(2);
+        expect(h.params[1]?.subscription_data.metadata.first_charge_on).toBe(second);
+        expect(h.params[1]?.custom_text.submit.message).toBe(
+            billingTerms.grantCheckoutSubmitMessage(billingTerms.purchaseTermsFor('teacherMonthly', 'usd'), second!),
+        );
+        expect(h.stripe.openSessions()).toHaveLength(1);
+    });
+
+    it('refuses a live grant holder whose consent is not the grant wording for the grant end', async () => {
+        const endsAtMs = NOW + 30 * DAY;
+        const wrongDay = billingTerms.acceptedChargeDates(endsAtMs + 3 * DAY)[0]!;
+        const refusals = [
+            consentFor('teacherMonthly'),
+            grantConsentFor(endsAtMs, wrongDay),
+            { ...grantConsentFor(endsAtMs), trial: true, trialEndsOn: billingTerms.acceptedTrialEndDates(NOW)[0] },
+        ];
+        for (const consent of refusals) {
+            const h = harness({ customerId: 'cus_1', grantEndsAtMs: endsAtMs, trialEligible: true });
+            const response = await handleCheckout(post({ priceId: 'price_teacher_monthly', consent }), h.deps);
+            expect(response.status).toBe(409);
+            expect(await body(response)).toEqual(CONSENT_OUTDATED);
+            expect(h.deps.createSession).not.toHaveBeenCalled();
+            expect(h.consents).toEqual([]);
+        }
+    });
+
+    it('refuses grant wording from a caller with no live grant', async () => {
+        const h = harness({ customerId: 'cus_1' });
+
+        const response = await handleCheckout(postGrant(NOW + 30 * DAY), h.deps);
+
+        expect(response.status).toBe(409);
+        expect(await body(response)).toEqual(CONSENT_OUTDATED);
+        expect(h.deps.beginAttempt).not.toHaveBeenCalled();
+    });
+
+    it('answers checkout_unavailable when the grant cannot be read', async () => {
+        const h = harness({ customerId: 'cus_1', grantFails: true });
+
+        const response = await handleCheckout(post(), h.deps);
+
+        expect(response.status).toBe(502);
+        expect(await body(response)).toMatchObject({ code: 'checkout_unavailable' });
+        expect(h.errors).toEqual(['access_grant_read_failed']);
+        expect(h.deps.beginAttempt).not.toHaveBeenCalled();
+    });
+});
+
+describe('trial checkout across local midnight', () => {
+    const DAY_MS = 86_400_000;
+    const MINUTE_MS = 60_000;
+
+    interface DeliveredEmail {
+        to: string[];
+        subject: string;
+        text: string;
+        html: string;
+    }
+
+    interface TrialFlowOptions {
+        slot?: 'teacherMonthly' | 'teacherAnnual';
+        consentAtMs: number;
+        completedAtMs: number;
+        endsOn: string;
+        timeZone?: string;
+        liveSnapshot?: Partial<TrialSubscriptionSnapshot>;
+    }
+
+    interface TrialAgreementCheck {
+        consentAtMs: number;
+        consentedEndsOn: string;
+        timeZone: string;
+        subTrialEndMs: number;
+        reminderSendAtMs: number;
+        startedEmail: DeliveredEmail;
+        reminderEmail: DeliveredEmail;
+    }
+
+    const localDateInZone = (epochMs: number, timeZone: string): string => {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(new Date(epochMs));
+        const read = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
+        return `${read('year').padStart(4, '0')}-${read('month').padStart(2, '0')}-${read('day').padStart(2, '0')}`;
+    };
+
+    const trialConsent = (slot: 'teacherMonthly' | 'teacherAnnual', endsOn: string, timeZone?: string) => ({
+        accepted: true,
+        country: 'US',
+        trial: true,
+        trialEndsOn: endsOn,
+        text: billingTerms.trialConsentText(billingTerms.purchaseTermsFor(slot, 'usd'), endsOn),
+        ...(timeZone !== undefined ? { timeZone } : {}),
+    });
+
+    const completeTrialSession = (params: CheckoutSessionParams, completedAtMs: number) => {
+        const trialStartSec = Math.floor(completedAtMs / 1000);
+        const trialEndSec =
+            typeof params.subscription_data.trial_end === 'number'
+                ? params.subscription_data.trial_end
+                : trialStartSec + (params.subscription_data.trial_period_days ?? 0) * 86_400;
+        return {
+            id: 'sub_trial_1',
+            status: 'trialing',
+            customer: params.customer,
+            trial_start: trialStartSec,
+            trial_end: trialEndSec,
+            metadata: params.subscription_data.metadata,
+            items: { data: [{ price: { id: params.line_items[0]!.price } }] },
+        };
+    };
+
+    const runOutboxDelivery = async (
+        entries: ReturnType<typeof purchaseMailsFor>,
+        completedAtMs: number,
+        initialSnapshot: TrialSubscriptionSnapshot,
+        liveSnapshot?: Partial<TrialSubscriptionSnapshot>,
+    ) => {
+        interface StoredMail extends OutboxRow {
+            status: 'pending' | 'sent';
+            dedupeKey: string;
+            dueAt: number;
+            claimedUntil: number | null;
+        }
+
+        const resend = new FakeResend();
+        const budgetCounts = new Map<string, number>();
+        const rows: StoredMail[] = [];
+        let clock = completedAtMs;
+        let tokens = 0;
+        let currentSnapshot: TrialSubscriptionSnapshot = { ...initialSnapshot };
+
+        const enqueue = (
+            kind: OutboxRow['kind'],
+            dedupeKey: string,
+            mode: 'test' | 'live',
+            payload: Record<string, unknown>,
+            sendAt?: string,
+        ) => {
+            const existing = rows.find((row) => row.kind === kind && row.dedupeKey === dedupeKey);
+            if (existing) {
+                return existing.id;
+            }
+            const id = `mail-${rows.length + 1}`;
+            rows.push({
+                id,
+                kind,
+                mode,
+                dedupeKey,
+                payload: { ...payload },
+                attempts: 0,
+                claimToken: '',
+                createdAt: new Date(clock).toISOString(),
+                linkExpiresAt: null,
+                status: 'pending',
+                dueAt: sendAt ? Date.parse(sendAt) : clock,
+                claimedUntil: null,
+            });
+            return id;
+        };
+
+        for (const entry of entries) {
+            enqueue(
+                entry.kind,
+                entry.dedupeKey,
+                'live',
+                entry.payload as unknown as Record<string, unknown>,
+                entry.sendAt,
+            );
+        }
+
+        const mailDeps: TrialReminderDeps = {
+            checkRateLimit: async (key, limit) => {
+                const used = budgetCounts.get(key) ?? 0;
+                if (used >= limit) {
+                    return { ok: false, retryAfterSec: 120 };
+                }
+                budgetCounts.set(key, used + 1);
+                return { ok: true };
+            },
+            refundRateLimit: async (key) => {
+                budgetCounts.set(key, Math.max(0, (budgetCounts.get(key) ?? 0) - 1));
+            },
+            mailBudget: {
+                hour: mailLimit('billingConfirmation', 'hour'),
+                day: mailLimit('billingConfirmation', 'day'),
+            },
+            emailOfUser: async () => 'ada@example.com',
+            recipientOfUser: async () => ({ email: 'ada@example.com', firstName: 'Ada' }),
+            sendEmail: (to, message, options) =>
+                sendViaResend({
+                    apiKey: 're_test_key',
+                    idempotencyKey: options.idempotencyKey,
+                    email: {
+                        from: 'Cleffy <noreply@cleffy.io>',
+                        to: [to],
+                        subject: message.subject,
+                        text: message.text,
+                        html: message.html,
+                    },
+                    fetch: resend.fetch,
+                }),
+            idempotencyKey: resendIdempotencyKey,
+            slotForPrice: (priceId) => LIVE_TO_SLOT.get(priceId) ?? null,
+            storefrontOrigin: () => 'https://cleffy.io',
+            readTrialSubscription: async () => ({ ...currentSnapshot }),
+            scheduleMail: async (kind, dedupeKey, mode, payload, sendAt) =>
+                enqueue(kind, dedupeKey, mode, payload, sendAt),
+            savePayload: async (claimed, payload) => {
+                const row = rows.find((candidate) => candidate.id === claimed.id);
+                if (!row || row.status !== 'pending' || row.claimToken !== claimed.claimToken) {
+                    return false;
+                }
+                row.payload = { ...payload };
+                return true;
+            },
+            terms: billingTerms,
+            legalVersions: LEGAL_VERSIONS,
+            log: () => {},
+        };
+
+        const outboxDeps: OutboxDeps = {
+            retryDelayMs,
+            claim: async (limit) =>
+                rows
+                    .filter(
+                        (row) =>
+                            row.status === 'pending' &&
+                            row.dueAt <= clock &&
+                            (row.claimedUntil === null || row.claimedUntil < clock),
+                    )
+                    .slice(0, limit)
+                    .map((row) => {
+                        row.claimToken = `claim-${++tokens}`;
+                        row.claimedUntil = clock + 2 * MINUTE_MS;
+                        row.attempts += 1;
+                        return { ...row, payload: { ...row.payload } };
+                    }),
+            settle: async (claimed, delivery: Delivery, retryAfterMs) => {
+                const row = rows.find((candidate) => candidate.id === claimed.id);
+                if (!row || row.claimToken !== claimed.claimToken) {
+                    return false;
+                }
+                if (delivery.outcome === 'sent') {
+                    row.status = 'sent';
+                    row.claimedUntil = null;
+                } else if (delivery.outcome === 'retry') {
+                    row.claimedUntil = null;
+                    row.dueAt = clock + retryAfterMs;
+                } else {
+                    const index = rows.indexOf(row);
+                    if (index >= 0) {
+                        rows.splice(index, 1);
+                    }
+                }
+                return true;
+            },
+            deliver: (row) =>
+                row.kind === 'trial_ending_reminder'
+                    ? deliverTrialReminder(mailDeps, row)
+                    : deliverTrialStarted(mailDeps, row),
+            log: () => {},
+            logError: () => {},
+        };
+
+        const startedDrain = await drainBillingMail(outboxDeps);
+        const reminderEntry = entries.find((entry) => entry.kind === 'trial_ending_reminder');
+        const reminderSendAtMs = Date.parse(reminderEntry!.sendAt!);
+        if (liveSnapshot) {
+            currentSnapshot = { ...currentSnapshot, ...liveSnapshot };
+        }
+        clock = reminderSendAtMs - 1;
+        const beforeDueDrain = await drainBillingMail(outboxDeps);
+        clock = reminderSendAtMs;
+        const reminderDrain = await drainBillingMail(outboxDeps);
+
+        const parseDelivered = (index: number): DeliveredEmail | undefined => {
+            const raw = resend.delivered[index]?.body;
+            return raw ? (JSON.parse(raw) as DeliveredEmail) : undefined;
+        };
+
+        return {
+            reminderEntry: reminderEntry!,
+            reminderSendAtMs,
+            startedDrain,
+            beforeDueDrain,
+            reminderDrain,
+            startedEmail: parseDelivered(0)!,
+            reminderEmail: parseDelivered(1),
+            resend,
+            budgetCounts,
+        };
+    };
+
+    const runTrialCheckoutFlow = async (options: TrialFlowOptions) => {
+        const slot = options.slot ?? 'teacherMonthly';
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => options.consentAtMs });
+        const response = await handleCheckout(
+            post({
+                priceId: SLOT_PRICES[slot].request,
+                consent: trialConsent(slot, options.endsOn, options.timeZone),
+            }),
+            h.deps,
+        );
+        expect(response.status).toBe(200);
+
+        const sessionParams = h.params[0]!;
+        const sub = completeTrialSession(sessionParams, options.completedAtMs);
+        const event = {
+            id: 'evt_trial_midnight',
+            type: 'checkout.session.completed',
+            created: Math.floor(options.completedAtMs / 1000),
+            data: { object: {} },
+        };
+        const session = {
+            id: 'cs_1',
+            created: Math.floor(options.completedAtMs / 1000),
+            currency: 'usd',
+            amount_total: 0,
+            customer_details: { address: { country: 'US' } },
+            metadata: sessionParams.metadata,
+        };
+        const notice = purchaseNoticeFrom(event, session, sub, USER);
+        expect(notice).not.toBeNull();
+
+        const recurringAmountMinor = billingTerms.PLAN_PRICES[slot].usd;
+        const entries = purchaseMailsFor({
+            ...notice!,
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            recurringAmountMinor,
+        });
+        const delivery = await runOutboxDelivery(
+            entries,
+            options.completedAtMs,
+            {
+                status: 'trialing',
+                cancelling: false,
+                trialEnd: notice!.trialEnd!,
+                priceId: sessionParams.line_items[0]!.price,
+                amountMinor: recurringAmountMinor,
+                cardLast4: '4242',
+            },
+            options.liveSnapshot,
+        );
+
+        return {
+            consentAtMs: options.consentAtMs,
+            consentedEndsOn: options.endsOn,
+            timeZone: options.timeZone,
+            consentRecord: h.consents[0]!,
+            sessionParams,
+            subTrialEndMs: sub.trial_end * 1000,
+            notice: notice!,
+            ...delivery,
+        };
+    };
+
+    const assertTrialTermsAgree = (outcome: TrialAgreementCheck) => {
+        const expectedEnd = billingTerms.formatTrialDate(outcome.consentedEndsOn);
+        const expectedCharge = billingTerms.formatChargeDate(outcome.consentedEndsOn);
+        const expectedRemindIso = billingTerms.trialRemindOn(outcome.consentedEndsOn);
+        const expectedRemind = billingTerms.formatTrialDate(expectedRemindIso);
+        const expectedWeekday = billingTerms.formatTrialWeekdayDate(Date.parse(`${outcome.consentedEndsOn}T00:00:00Z`));
+        const firstCronTickMs = Math.ceil(outcome.reminderSendAtMs / MINUTE_MS) * MINUTE_MS;
+
+        expect({
+            trialEndLocalDate: localDateInZone(outcome.subTrialEndMs, outcome.timeZone),
+            reminderLocalDate: localDateInZone(outcome.reminderSendAtMs, outcome.timeZone),
+            firstCronTickLocalDate: localDateInZone(firstCronTickMs, outcome.timeZone),
+        }).toEqual({
+            trialEndLocalDate: outcome.consentedEndsOn,
+            reminderLocalDate: expectedRemindIso,
+            firstCronTickLocalDate: expectedRemindIso,
+        });
+        expect(outcome.subTrialEndMs).toBeGreaterThanOrEqual(outcome.consentAtMs + billingTerms.TRIAL_DAYS * DAY_MS);
+        expect(outcome.reminderSendAtMs).toBeLessThan(outcome.subTrialEndMs);
+
+        expect(outcome.startedEmail.subject).toBe('Your Cleffy Teacher trial has started');
+        for (const content of [outcome.startedEmail.text, outcome.startedEmail.html]) {
+            expect(content).toContain(`ends on ${expectedEnd}.`);
+            expect(content).toContain(`Trial ends: ${expectedCharge}`);
+            expect(content).toContain(`Cancel any time before ${expectedEnd}`);
+            expect(content).toContain(`reminder on ${expectedRemind}`);
+        }
+
+        expect(outcome.reminderEmail.subject).toBe(`Your Cleffy trial ends on ${expectedEnd}`);
+        for (const content of [outcome.reminderEmail.text, outcome.reminderEmail.html]) {
+            expect(content).toContain(`ends on ${expectedWeekday}.`);
+            expect(content).toContain(`cancel before ${expectedEnd}`);
+        }
+    };
+
+    it('aligns consent, synthetic subscription end, reminder schedule, and rendered emails across LA midnight', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            consentAtMs: Date.parse('2026-12-20T07:50:00Z'),
+            completedAtMs: Date.parse('2026-12-20T08:10:00Z'),
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+        });
+
+        expect(outcome.startedDrain).toEqual({ claimed: 1, sent: 1, done: 0, retried: 0 });
+        expect(outcome.beforeDueDrain.claimed).toBe(0);
+        expect(outcome.reminderDrain).toEqual({ claimed: 1, sent: 1, done: 0, retried: 0 });
+        expect(outcome.consentRecord.wording).toContain('from Jan 2');
+        expect(outcome.sessionParams.custom_text.submit.message).toContain('from Jan 2');
+        assertTrialTermsAgree({
+            ...outcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: outcome.reminderEmail!,
+        });
+    });
+
+    it('detects stale subscription end, stale reminder instant, mismatched email copy, and shortened trial', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            consentAtMs: Date.parse('2026-12-20T07:50:00Z'),
+            completedAtMs: Date.parse('2026-12-20T08:10:00Z'),
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+        });
+        const valid: TrialAgreementCheck = {
+            ...outcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: outcome.reminderEmail!,
+        };
+
+        assertTrialTermsAgree(valid);
+        expect(() => assertTrialTermsAgree({ ...valid, subTrialEndMs: Date.parse('2027-01-03T08:10:00Z') })).toThrow();
+        expect(() =>
+            assertTrialTermsAgree({ ...valid, reminderSendAtMs: Date.parse('2026-12-31T08:10:00Z') }),
+        ).toThrow();
+        expect(() =>
+            assertTrialTermsAgree({
+                ...valid,
+                startedEmail: { ...valid.startedEmail, text: valid.startedEmail.text.replaceAll('Jan 2', 'Jan 3') },
+            }),
+        ).toThrow();
+        expect(() =>
+            assertTrialTermsAgree({
+                ...valid,
+                reminderEmail: { ...valid.reminderEmail, html: valid.reminderEmail.html.replaceAll('Jan 2', 'Jan 3') },
+            }),
+        ).toThrow();
+        expect(() => assertTrialTermsAgree({ ...valid, subTrialEndMs: valid.consentAtMs + 13 * DAY_MS })).toThrow();
+    });
+
+    it('agrees across checkout, notice, outbox, and rendered emails for same-day LA completion', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            consentAtMs: Date.parse('2026-12-20T01:00:00Z'),
+            completedAtMs: Date.parse('2026-12-20T01:20:00Z'),
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+        });
+
+        assertTrialTermsAgree({
+            ...outcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: outcome.reminderEmail!,
+        });
+    });
+
+    it('requires explicit fresh agreement when a pre-midnight review is submitted after midnight', async () => {
+        const afterMidnightMs = Date.parse('2026-12-20T08:10:00Z');
+        const h = harness({ customerId: 'cus_1', trialEligible: true, now: () => afterMidnightMs });
+        const staleResponse = await handleCheckout(
+            post({
+                priceId: SLOT_PRICES.teacherMonthly.request,
+                consent: trialConsent('teacherMonthly', '2027-01-02', 'America/Los_Angeles'),
+            }),
+            h.deps,
+        );
+
+        expect(staleResponse.status).toBe(409);
+        expect(await body(staleResponse)).toMatchObject({ code: 'consent_outdated' });
+        expect(h.consents).toEqual([]);
+        expect(h.deps.createSession).not.toHaveBeenCalled();
+
+        const freshOutcome = await runTrialCheckoutFlow({
+            consentAtMs: afterMidnightMs,
+            completedAtMs: Date.parse('2026-12-20T08:20:00Z'),
+            endsOn: '2027-01-03',
+            timeZone: 'America/Los_Angeles',
+        });
+        assertTrialTermsAgree({
+            ...freshOutcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: freshOutcome.reminderEmail!,
+        });
+    });
+
+    it('preserves same-instant consent across UTC and America/Los_Angeles', async () => {
+        const consentAtMs = Date.parse('2026-12-20T07:50:00Z');
+        const completedAtMs = Date.parse('2026-12-20T08:10:00Z');
+
+        const utcOutcome = await runTrialCheckoutFlow({
+            consentAtMs,
+            completedAtMs,
+            endsOn: '2027-01-03',
+            timeZone: 'UTC',
+        });
+        const laOutcome = await runTrialCheckoutFlow({
+            consentAtMs,
+            completedAtMs,
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+        });
+
+        assertTrialTermsAgree({ ...utcOutcome, timeZone: 'UTC', reminderEmail: utcOutcome.reminderEmail! });
+        assertTrialTermsAgree({
+            ...laOutcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: laOutcome.reminderEmail!,
+        });
+    });
+
+    it('renders updated annual plan pricing in the reminder email while preserving the agreed date', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            slot: 'teacherMonthly',
+            consentAtMs: Date.parse('2026-12-20T07:50:00Z'),
+            completedAtMs: Date.parse('2026-12-20T08:10:00Z'),
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+            liveSnapshot: { priceId: SLOT_PRICES.teacherAnnual.live, amountMinor: 19_000 },
+        });
+
+        assertTrialTermsAgree({
+            ...outcome,
+            timeZone: 'America/Los_Angeles',
+            reminderEmail: outcome.reminderEmail!,
+        });
+        for (const content of [outcome.startedEmail.text, outcome.startedEmail.html]) {
+            expect(content).toContain('$19 + tax');
+            expect(content).toContain('monthly');
+        }
+        for (const content of [outcome.reminderEmail!.text, outcome.reminderEmail!.html]) {
+            expect(content).toContain('$190 + tax');
+            expect(content).toContain('each year');
+            expect(content).not.toContain('$19 + tax');
+        }
+    });
+
+    it('suppresses the trial reminder and spends no reminder budget when the trial is cancelling', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            consentAtMs: Date.parse('2026-12-20T07:50:00Z'),
+            completedAtMs: Date.parse('2026-12-20T08:10:00Z'),
+            endsOn: '2027-01-02',
+            timeZone: 'America/Los_Angeles',
+            liveSnapshot: { cancelling: true },
+        });
+
+        expect(outcome.startedDrain).toEqual({ claimed: 1, sent: 1, done: 0, retried: 0 });
+        expect(outcome.reminderDrain).toEqual({ claimed: 1, sent: 0, done: 1, retried: 0 });
+        expect(outcome.reminderEmail).toBeUndefined();
+        expect(outcome.resend.delivered).toHaveLength(1);
+        expect(outcome.budgetCounts.get(CONFIRMATION_BUDGET_KEYS.hour)).toBe(1);
+        expect(outcome.budgetCounts.get(CONFIRMATION_BUDGET_KEYS.day)).toBe(1);
+    });
+
+    it('preserves legacy trial_period_days and trialEnd - 72h fallback when consent.timeZone is omitted', async () => {
+        const outcome = await runTrialCheckoutFlow({
+            consentAtMs: Date.parse('2026-12-20T07:50:00Z'),
+            completedAtMs: Date.parse('2026-12-20T08:10:00Z'),
+            endsOn: '2027-01-02',
+        });
+
+        expect(outcome.sessionParams.subscription_data.trial_period_days).toBe(14);
+        expect(outcome.sessionParams.subscription_data.trial_end).toBeUndefined();
+        expect('buyer_time_zone' in outcome.sessionParams.subscription_data.metadata).toBe(false);
+        expect('buyerTimeZone' in outcome.notice).toBe(false);
+        expect('buyerTimeZone' in outcome.reminderEntry.payload).toBe(false);
+        expect(outcome.reminderSendAtMs).toBe(outcome.subTrialEndMs - 3 * DAY_MS);
+        expect(outcome.reminderEmail!.subject).toBe('Your Cleffy trial ends on Jan 2');
+        for (const content of [outcome.startedEmail.text, outcome.startedEmail.html]) {
+            expect(content).toContain('ends on Jan 2.');
+            expect(content).toContain('Trial ends: Jan 2, 2027');
+        }
+        for (const content of [outcome.reminderEmail!.text, outcome.reminderEmail!.html]) {
+            expect(content).toContain('ends on Saturday, Jan 2.');
+            expect(content).toContain('cancel before Jan 2');
+        }
+
+        const missingChargeEntries = purchaseMailsFor({
+            ...outcome.notice,
+            firstChargeOn: null,
+            termsVersion: LEGAL_VERSIONS.terms,
+            refundsVersion: LEGAL_VERSIONS.refunds,
+            recurringAmountMinor: billingTerms.PLAN_PRICES.teacherMonthly.usd,
+        });
+        const utcFallback = await runOutboxDelivery(missingChargeEntries, Date.parse('2026-12-20T08:10:00Z'), {
+            status: 'trialing',
+            cancelling: false,
+            trialEnd: outcome.notice.trialEnd!,
+            priceId: outcome.sessionParams.line_items[0]!.price,
+            amountMinor: billingTerms.PLAN_PRICES.teacherMonthly.usd,
+            cardLast4: '4242',
+        });
+        expect(utcFallback.reminderSendAtMs).toBe(outcome.subTrialEndMs - 3 * DAY_MS);
+        expect(utcFallback.reminderEmail!.subject).toBe('Your Cleffy trial ends on Jan 3');
+        for (const content of [utcFallback.reminderEmail!.text, utcFallback.reminderEmail!.html]) {
+            expect(content).toContain('ends on Sunday, Jan 3.');
+            expect(content).toContain('cancel before Jan 3');
+        }
+    });
+
+    it.each([
+        [
+            'Pacific/Auckland (positive offset)',
+            'Pacific/Auckland',
+            '2026-12-19T10:50:00Z',
+            '2026-12-19T11:10:00Z',
+            '2027-01-02',
+        ],
+        [
+            'America/Los_Angeles spring-forward DST',
+            'America/Los_Angeles',
+            '2027-03-01T07:30:00Z',
+            '2027-03-01T08:10:00Z',
+            '2027-03-15',
+        ],
+        [
+            'America/Los_Angeles fall-back DST',
+            'America/Los_Angeles',
+            '2027-10-27T06:50:00Z',
+            '2027-10-27T07:10:00Z',
+            '2027-11-09',
+        ],
+        ['Europe/London fall-back DST', 'Europe/London', '2027-10-19T22:50:00Z', '2027-10-19T23:10:00Z', '2027-11-02'],
+    ])(
+        'keeps end date, reminder schedule, and rendered emails aligned in %s',
+        async (_label, timeZone, consentIso, completedIso, endsOn) => {
+            const outcome = await runTrialCheckoutFlow({
+                consentAtMs: Date.parse(consentIso),
+                completedAtMs: Date.parse(completedIso),
+                endsOn,
+                timeZone,
+            });
+
+            assertTrialTermsAgree({
+                ...outcome,
+                timeZone,
+                reminderEmail: outcome.reminderEmail!,
+            });
+        },
+    );
 });

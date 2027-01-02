@@ -9,7 +9,7 @@ import {
 import { emailOfUser, enqueueBillingMail } from '../_shared/billingMail.ts';
 import { drainInBackground, sendBillingEmailWithinBudget } from '../_shared/billingMailWorker.ts';
 import * as billingTerms from '../_shared/billingTerms.ts';
-import { handleCancel, type LiveSubscription } from '../_shared/cancelFlow.ts';
+import { firstChargeAtOf, handleCancel, type InvoiceLike, type LiveSubscription } from '../_shared/cancelFlow.ts';
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import { accountDeletionPending } from '../_shared/deletionPending.ts';
 import { logError } from '../_shared/errorReporting.ts';
@@ -66,19 +66,29 @@ Deno.serve((req) =>
         sendQueued: drainInBackground,
         emailOfUser,
         cancellableSubscription,
-        firstPurchaseAt: async (userId, mode) => {
+        firstChargeAt: async (userId, mode) => {
             const { data, error } = await admin()
                 .from('subscriptions')
-                .select('created_at')
+                .select('stripe_subscription_id')
                 .eq('user_id', userId)
-                .eq('mode', mode)
-                .order('created_at', { ascending: true })
-                .limit(1)
-                .maybeSingle();
+                .eq('mode', mode);
             if (error) {
-                throw new Error(`could not read the first purchase: ${error.message}`);
+                throw new Error(`could not read subscriptions: ${error.message}`);
             }
-            return data?.created_at ? Date.parse(data.created_at) : null;
+            const ids = (data ?? [])
+                .map((row) => row.stripe_subscription_id)
+                .filter((id): id is string => typeof id === 'string' && id.length > 0);
+            if (ids.length === 0) {
+                return null;
+            }
+            const stripe = stripeFor(mode);
+            const invoices: InvoiceLike[] = [];
+            for (const subscription of ids) {
+                for await (const invoice of stripe.invoices.list({ subscription, status: 'paid', limit: 100 })) {
+                    invoices.push(invoice);
+                }
+            }
+            return firstChargeAtOf(invoices);
         },
         // Used or expired is the database's answer, on its own clock
         // (read_cancel_link_token, migration 20261020160600): it answers only

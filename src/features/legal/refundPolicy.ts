@@ -6,7 +6,7 @@ import { LEGAL_ENTITY } from '@/features/legal/legalEntity';
  * withdrawal form (Annex A), as data.
  *
  * The business decision it states: everyone gets a full refund on request
- * within 14 days of their first purchase, and nobody is asked to waive the
+ * within 14 days of their first charge, and nobody is asked to waive the
  * EU/UK right of withdrawal. Because the refund is full, the withdrawal text
  * below has no "proportionate amount" clause for service already provided.
  * The withdrawal wording follows the model in Directive 2011/83/EU Annex I and
@@ -26,10 +26,10 @@ export const REFUND_POLICY: LegalDocument = {
             heading: '14-day full refund',
             blocks: [
                 p(
-                    `Wherever you live, if you are not happy with ${brand}, you can ask for a full refund within 14 days of your first purchase of a paid plan. You do not need to give a reason, and you do not lose this right by using ${brand} during those 14 days.`,
+                    `Wherever you live, if you are not happy with ${brand}, you can ask for a full refund within 14 days of your first charge for a paid plan. You do not need to give a reason, and you do not lose this right by using ${brand} during those 14 days.`,
                 ),
                 list(
-                    `To ask, email ${emails.support} from the address on your account (or tell us that address), within 14 days of the day you first subscribed.`,
+                    `To ask, email ${emails.support} from the address on your account (or tell us that address), within 14 days of your first charge.`,
                     'We refund the full amount you paid, including tax, to the payment method you used, within 14 days of your request. Your bank may take a few more days to show it.',
                     'When we refund, your subscription is cancelled and your account returns to the free plan. Nothing is deleted: scores beyond the free plan’s limits become read-only until you subscribe again.',
                 ),
@@ -44,7 +44,7 @@ export const REFUND_POLICY: LegalDocument = {
             blocks: [
                 list(
                     'You can cancel at any time from Manage subscription on the Account page. Your plan stays active until the end of the period you have paid for, and you are not charged again. There is no minimum term and no cancellation fee.',
-                    'Renewal payments, and payments made more than 14 days after your first purchase, are not refunded, except where the law gives you a right to a refund or we charged you in error.',
+                    'Renewal payments, and payments made more than 14 days after your first charge, are not refunded, except where the law gives you a right to a refund or we charged you in error.',
                     `If you think you were charged in error, write to ${emails.support} and we will put it right.`,
                 ),
             ],

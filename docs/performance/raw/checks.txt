@@ -1,0 +1,78 @@
+[build]
+dist/assets/index-CwmwjSaV.css                                      132.10 kB │ gzip:  24.60 kB
+dist/assets/SearchPage-Cgfbwgdx.js                                   65.31 kB │ gzip:  17.05 kB
+dist/assets/ViewerPage-Qx2N4uvF.js                                   93.05 kB │ gzip:  31.50 kB
+dist/assets/index-BHkLoTWp.js                                       306.90 kB │ gzip:  97.15 kB
+bundle check: fake-indexeddb only in the /s viewer chunk, within budget
+
+[v3build]
+dist/assets/index-B1yPqh3S.css                                      132.22 kB │ gzip:  24.62 kB
+dist/assets/SearchPage-BXJ83yJO.js                                   72.62 kB │ gzip:  18.48 kB
+dist/assets/ViewerPage-CgjYP5Wh.js                                   93.09 kB │ gzip:  31.53 kB
+dist/assets/index-B7YDZQxe.js                                       307.19 kB │ gzip:  97.23 kB
+bundle check: fake-indexeddb only in the /s viewer chunk, within budget
+
+[full]
+(node:26658) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+Test Files  159 failed | 233 passed | 33 skipped (425)
+Tests  383 failed | 5488 passed | 384 skipped (6255)
+
+[full3]
+FAIL  |jsdom| tests/auth/turnstileField.test.tsx > with no site key — every build today > leaves the sign-up form submittable with no token at all
+Test Files  1 failed | 391 passed | 33 skipped (425)
+Tests  1 failed | 5873 passed | 384 skipped (6258)
+
+[authfinal]
+Test Files  1 passed (1)
+Tests  21 passed (21)
+
+[full5]
+Running tests with seed "1797482225781"
+Test Files  392 passed | 33 skipped (425)
+Tests  5874 passed | 384 skipped (6258)
+Start at  23:42:01
+Duration  100.52s (transform 17.58s, setup 45.65s, import 49.66s, tests 218.50s, environment 73.08s)
+
+[type3]
+> cleffy@0.1.0 typecheck
+> tsc --noEmit
+
+[lint3]
+> cleffy@0.1.0 lint:check
+> eslint .
+
+[deno-check]
+Check supabase/functions/imslp-download/index.ts
+Check supabase/functions/imslp-search/index.ts
+Check supabase/functions/imslp-work/index.ts
+
+[deno]
+running 6 tests from ./supabase/functions/imslp-download/timing_test.ts
+running 11 tests from ./supabase/functions/imslp-work/index_test.ts
+running 2 tests from ./supabase/functions/imslp-work/work_cache_test.ts
+running 3 tests from ./supabase/functions/_shared/imslpWorkLicenses_test.ts
+running 8 tests from ./supabase/functions/_shared/imslpPdfCacheStore_test.ts
+running 9 tests from ./supabase/functions/_shared/serverTiming_test.ts
+ok | 39 passed | 0 failed (551ms)
+
+[stopped]
+{"project_id_filter":"cleffy328f","backup":true,"message":"Stopped supabase local development setup."}
+
+[deno 2.1.4]
+26 entry points checked
+ok | 39 passed | 0 failed (383ms)
+
+[deno 2.7.14 full check]
+TS2345 [ERROR]: Argument of type 'Uint8Array<ArrayBufferLike>' is not assignable to parameter of type 'BufferSource'.
+supabase/functions/_shared/shareSession.ts:171:9
+
+[development follow-up / d6acbc2c / optional routing disabled]
+> tsc --noEmit
+> eslint .
+dist/assets/SearchPage-hX7EFhVw.js                                   72.62 kB │ gzip:  18.48 kB
+dist/assets/index-DG72yhYq.js                                       307.19 kB │ gzip:  97.24 kB
+bundle check: fake-indexeddb only in the /s viewer chunk, within budget
+> vitest run --maxWorkers=5 --sequence.seed=1797482225781
+ Test Files  392 passed | 33 skipped (425)
+      Tests  5875 passed | 384 skipped (6259)
+   Duration  71.71s (transform 8.00s, setup 38.56s, import 32.85s, tests 189.88s, environment 61.02s)

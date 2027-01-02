@@ -2,7 +2,7 @@ import { useRef } from 'react';
 
 import { CoverImage } from '@/features/library/CoverImage';
 import { StaffPlaceholder } from '@/features/library/StaffPlaceholder';
-import { useNearViewport, useScoreThumbnail } from '@/features/library/useScoreThumbnail';
+import { useScoreThumbnail } from '@/features/library/useScoreThumbnail';
 
 /**
  * First-page preview for a library row. Purely decorative — the row's
@@ -27,8 +27,7 @@ export const ScoreThumb = ({
     frameClassName?: string;
 }) => {
     const ref = useRef<HTMLSpanElement | null>(null);
-    const near = useNearViewport(ref);
-    const url = useScoreThumbnail(docId, contentRev, { thumbRev, enabled: near });
+    const url = useScoreThumbnail(docId, contentRev, thumbRev, ref);
 
     return (
         <span

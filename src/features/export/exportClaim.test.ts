@@ -22,7 +22,6 @@ vi.mock('@/features/billing/entitlementsService', async (importOriginal) => ({
 import {
     EXPORT_CLAIM_FAILED_MESSAGE,
     EXPORT_GUEST_CLAIM_FAILED_MESSAGE,
-    EXPORT_GUEST_LIMIT_MESSAGE,
     EXPORT_GUEST_OFFLINE_MESSAGE,
     EXPORT_OFFLINE_MESSAGE,
     claimPdfExport,
@@ -223,9 +222,13 @@ describe('claimPdfExport for a share-link guest', () => {
     });
 
     it("refuses once the owner's allowance is spent, without offering the guest an upgrade", async () => {
-        rpc.mockResolvedValue({ data: { ok: false, limit: 1, unlimited: false, billed_to: 'owner' }, error: null });
+        rpc.mockResolvedValue({ data: { ok: false, limit: 10, unlimited: false, billed_to: 'owner' }, error: null });
         const claim = await claimPdfExport(guest, 'doc-1');
-        expect(claim).toEqual({ ok: false, message: EXPORT_GUEST_LIMIT_MESSAGE });
+        expect(claim).toEqual({
+            ok: false,
+            message:
+                'The owner of this score has used this month’s PDF exports on their plan. Ask them for a copy, or try again next month.',
+        });
         expect('limit' in claim).toBe(false);
     });
 
@@ -359,11 +362,11 @@ describe('claimPdfExport with a claim id', () => {
     it('shows the plan notice, not the retry promise, when the fresh claim is refused', async () => {
         const attempt = freshAttempt();
         rpc.mockResolvedValueOnce({ data: null, error: { code: '22023', message: 'already been used' } });
-        rpc.mockResolvedValueOnce({ data: { ok: false, count: 1, limit: 1, tier: 'free' }, error: null });
+        rpc.mockResolvedValueOnce({ data: { ok: false, count: 10, limit: 10, tier: 'free' }, error: null });
         const claim = await claimPdfExport(teacher, 'doc-1', attempt);
 
         expect(messageOf(claim)).toBeNull();
-        expect(!claim.ok && 'limit' in claim ? claim.limit : null).toMatchObject({ metric: 'pdf_exports', limit: 1 });
+        expect(!claim.ok && 'limit' in claim ? claim.limit : null).toMatchObject({ metric: 'pdf_exports', limit: 10 });
         expect(rpc).toHaveBeenCalledTimes(2);
     });
 

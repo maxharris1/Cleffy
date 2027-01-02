@@ -4,6 +4,10 @@ import { DOMParser } from '@xmldom/xmldom';
 import { DEFAULT_VELOCITY, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
+import { NOTE_WARNING_CODES } from './mergeScoreData.js';
+import type { MovementTempoFacts, NoteWarningCode, NoteWarningMeasures } from './mergeScoreData.js';
+import { barTicksOf, resolveTempos, underfullBars } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 
 /** Musical content extracted from MusicXML — geometry-free (that comes from the .omr). */
 export interface MusicalScore {
@@ -15,14 +19,40 @@ export interface MusicalScore {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    /** Pauses printed over rests, kept apart from `holds`. Never enters ScoreData. */
+    restHolds?: ScoreHold[];
+    /** One entry per movement, in score order. Never enters ScoreData. */
+    movementTempos?: MovementTempoFacts[];
+    /** Tempo marks per measure before they become rates, aligned with `measures`. Never enters ScoreData. */
+    tempoBars?: TempoBar[];
+    /** What decides each measure's padding, aligned with `measures`. Never enters ScoreData. */
+    barFills?: BarFill[];
     /** Repeat structure per measure, aligned with `measures`. Never enters ScoreData. */
     repeats: MeasureRepeatMarks[];
+    /** Notes per measure before ties are merged, aligned with `measures`. Never enters ScoreData. */
+    measureTies?: MeasureTieData[];
     defaultBpm: number | null;
     totalTicks: number;
     warnings: string[];
+    noteWarningMeasures?: NoteWarningMeasures;
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
+    /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
+    openingMeterUnverified: boolean;
 }
+
+const groupNoteWarnings = (
+    found: readonly { code: NoteWarningCode; measure: number }[],
+): Pick<MusicalScore, 'noteWarningMeasures'> => {
+    const grouped: NoteWarningMeasures = {};
+    for (const code of NOTE_WARNING_CODES) {
+        const measures = new Set(found.filter((warning) => warning.code === code).map(({ measure }) => measure));
+        if (measures.size > 0) {
+            grouped[code] = [...measures].sort((a, b) => a - b);
+        }
+    }
+    return found.length > 0 ? { noteWarningMeasures: grouped } : {};
+};
 
 const STEP_SEMITONES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
@@ -104,11 +134,6 @@ const RITARDANDO_RE = /^\s*(rit\b|rit\.|ritard|rall|allarg|slentando|calando\s+e
 const ACCELERANDO_RE = /^\s*(accel|stringendo|affrett)/i;
 const A_TEMPO_RE = /^\s*(a\s*tempo|tempo\s+prim|tempo\s+i\b)/i;
 
-/** How far a rit./accel. bends the pulse, and how long it runs unbounded. */
-const RITARDANDO_FACTOR = 0.75;
-const ACCELERANDO_FACTOR = 1.25;
-const GRADUAL_TEMPO_BARS = 4;
-
 /**
  * Quarter-BPM for a tempo heading, or null. A compound heading averages its two
  * terms — "Allegro moderato" reads as neither Allegro nor Moderato.
@@ -156,7 +181,9 @@ interface ArtSet {
     boost: number;
 }
 
-const PLAIN_ART: ArtSet = { gate: GATE_DEFAULT, boost: 0 };
+interface ChordTone extends ArtSet {
+    hasExplicitGate: boolean;
+}
 
 const markNames = (noteEl: Elem, container: string): Set<string> => {
     const names = new Set<string>();
@@ -173,20 +200,28 @@ const markNames = (noteEl: Elem, container: string): Set<string> => {
     return names;
 };
 
-const slurTypesOf = (noteEl: Elem): string[] => {
-    const out: string[] = [];
+interface SlurMark {
+    type: 'start' | 'stop' | 'continue';
+    /** Null when unreadable, so it can never be matched to another mark. */
+    number: string | null;
+}
+
+const slurMarksOf = (noteEl: Elem): SlurMark[] => {
+    const out: SlurMark[] = [];
     const slurs = noteEl.getElementsByTagName('slur');
     for (let i = 0; i < slurs.length; i++) {
-        const type = (slurs.item(i) as Elem | null)?.getAttribute('type');
-        if (type) {
-            out.push(type);
+        const slur = slurs.item(i) as Elem | null;
+        const type = slur?.getAttribute('type');
+        if (type === 'start' || type === 'stop' || type === 'continue') {
+            const number = /^\s*0*([1-9]\d*)\s*$/.exec(slur?.getAttribute('number') ?? '1');
+            out.push({ type, number: number?.[1] ?? null });
         }
     }
     return out;
 };
 
 /** Accents shape velocity only — a `>` on a staccato note stays short. */
-const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
+const articulationOf = (arts: Set<string>, underSlur: boolean): ChordTone => {
     const short = arts.has('staccatissimo') || arts.has('spiccato');
     const gate = short
         ? GATE_STACCATISSIMO
@@ -196,9 +231,9 @@ const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
               : GATE_STACCATO
           : arts.has('detached-legato')
             ? GATE_PORTATO
-            : arts.has('tenuto') || underSlur
+            : arts.has('tenuto')
               ? GATE_LEGATO
-              : GATE_DEFAULT;
+              : undefined;
     const boost = arts.has('strong-accent')
         ? 0.25
         : arts.has('accent')
@@ -208,7 +243,181 @@ const articulationOf = (arts: Set<string>, underSlur: boolean): ArtSet => {
             : arts.has('tenuto')
               ? 0.03
               : 0;
-    return { gate, boost };
+    return { gate: gate ?? (underSlur ? GATE_LEGATO : GATE_DEFAULT), hasExplicitGate: gate !== undefined, boost };
+};
+
+const resolveChordArticulations = (tones: ChordTone[]): void => {
+    if (tones.length < 2) {
+        return;
+    }
+    const gates = new Set<number>();
+    let boost = 0;
+    for (const tone of tones) {
+        if (tone.hasExplicitGate) {
+            gates.add(tone.gate);
+        }
+        boost = Math.max(boost, tone.boost);
+    }
+    const [sharedGate] = gates.size === 1 ? gates : [];
+    for (const tone of tones) {
+        tone.gate = sharedGate ?? tone.gate;
+        tone.boost = boost;
+    }
+};
+
+interface ScorePosition {
+    measure: number;
+    rel: number;
+}
+
+const comparePositions = (a: ScorePosition, b: ScorePosition): number => a.measure - b.measure || a.rel - b.rel;
+
+interface SlurTone {
+    marks: Set<string>;
+    /** Shared with the note's event, and filled in once its slurs are resolved. */
+    arts: ArtSet;
+}
+
+/** A note, rest or cue with its chord members, in document order. */
+interface SlurSlot extends ScorePosition {
+    order: number;
+    staff: number;
+    voice: string | null;
+    slurs: SlurMark[];
+    tones: SlurTone[];
+}
+
+interface PlacedSlur {
+    mark: SlurMark;
+    slot: SlurSlot;
+}
+
+const articulate = (tones: readonly SlurTone[], underSlur: boolean): void => {
+    const resolved = tones.map(({ marks }) => articulationOf(marks, underSlur));
+    resolveChordArticulations(resolved);
+    tones.forEach(({ arts }, i) => Object.assign(arts, resolved[i]));
+};
+
+const isSlurEnd = ({ type }: SlurMark): boolean => type !== 'continue';
+
+/**
+ * The marks of each slur that one staff and number open and close exactly once, along with any
+ * `continue` between them. Takes the marks in musical time; a stop on the tick of a start matches neither.
+ */
+const isolatedSlurs = (placed: readonly PlacedSlur[]): PlacedSlur[][] => {
+    const slurs: PlacedSlur[][] = [];
+    let open: PlacedSlur[] = [];
+    let depth = 0;
+    for (let from = 0, to = 0; from < placed.length; from = to) {
+        const first = placed[from] as PlacedSlur;
+        while (to < placed.length && comparePositions((placed[to] as PlacedSlur).slot, first.slot) === 0) {
+            to++;
+        }
+        const tick = placed.slice(from, to);
+        const starts = tick.filter(({ mark }) => mark.type === 'start').length;
+        const stops = tick.filter(({ mark }) => mark.type === 'stop').length;
+        if (depth === 0 && starts === 0) {
+            continue;
+        }
+        open.push(...tick);
+        depth = Math.max(0, depth - stops) + starts;
+        if (depth === 0) {
+            if (open.filter(({ mark }) => isSlurEnd(mark)).length === 2) {
+                slurs.push(open);
+            }
+            open = [];
+        }
+    }
+    return slurs;
+};
+
+const hasPositionWithin = (sorted: readonly ScorePosition[], from: ScorePosition, to: ScorePosition): boolean => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        if (comparePositions(sorted[middle] as ScorePosition, from) < 0) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    const next = sorted[low];
+    return next !== undefined && comparePositions(next, to) <= 0;
+};
+
+const voiceScopedSlurs = (slots: readonly SlurSlot[], unvoicedByStaff: Map<number, ScorePosition[]>): Set<SlurMark> => {
+    const byNumber = new Map<string, PlacedSlur[]>();
+    for (const slot of slots) {
+        for (const mark of slot.slurs) {
+            if (mark.number !== null) {
+                const key = `${slot.staff}:${mark.number}`;
+                const placed = byNumber.get(key) ?? [];
+                placed.push({ mark, slot });
+                byNumber.set(key, placed);
+            }
+        }
+    }
+    for (const positions of unvoicedByStaff.values()) {
+        positions.sort(comparePositions);
+    }
+
+    const scoped = new Set<SlurMark>();
+    for (const placed of byNumber.values()) {
+        placed.sort((a, b) => comparePositions(a.slot, b.slot));
+        for (const slur of isolatedSlurs(placed)) {
+            const [start, stop] = slur.filter(({ mark }) => isSlurEnd(mark)) as [PlacedSlur, PlacedSlur];
+            if (
+                start.slot.voice !== null &&
+                slur.every(({ slot }) => slot.voice === start.slot.voice) &&
+                start.slot.order < stop.slot.order &&
+                start.slot.tones.length <= 1 &&
+                stop.slot.tones.length <= 1 &&
+                start.slot.slurs.every(({ type }) => type !== 'stop') &&
+                stop.slot.slurs.filter(isSlurEnd).length === 1 &&
+                !hasPositionWithin(unvoicedByStaff.get(start.slot.staff) ?? [], start.slot, stop.slot)
+            ) {
+                scoped.add(start.mark).add(stop.mark);
+            }
+        }
+    }
+    return scoped;
+};
+
+/** Applies `marks` to the slurs open under `key`, and returns whether one covers the note carrying them. */
+const trackSlurs = (open: Map<string, number>, key: string, marks: readonly SlurMark[]): boolean => {
+    const depth = open.get(key) ?? 0;
+    const starts = marks.filter(({ type }) => type === 'start').length;
+    const stops = marks.filter(({ type }) => type === 'stop').length;
+    open.set(key, Math.max(0, depth + starts - stops));
+    return depth > 0 || starts > 0;
+};
+
+/**
+ * Sets every note's articulation from the slurs over it. A slur covers only its own voice when its
+ * marks leave no doubt which voice that is; any other covers its whole staff, in document order.
+ */
+const resolveSlurs = (slots: readonly SlurSlot[], unvoicedByStaff: Map<number, ScorePosition[]>): void => {
+    const scoped = voiceScopedSlurs(slots, unvoicedByStaff);
+    const open = new Map<string, number>();
+    for (const { staff, voice, slurs, tones } of slots) {
+        const underStaffSlur = trackSlurs(
+            open,
+            `${staff}`,
+            slurs.filter((mark) => !scoped.has(mark)),
+        );
+        const underVoiceSlur =
+            voice !== null &&
+            trackSlurs(
+                open,
+                `${staff}:${voice}`,
+                slurs.filter((mark) => scoped.has(mark)),
+            );
+        // A slur's LAST note is its release, so it is not "under"
+        // the slur for gating — that is what lets a phrase end.
+        const released = slurs.some(({ type }) => type === 'stop');
+        articulate(tones, (underStaffSlur || underVoiceSlur) && !released);
+    }
 };
 
 const gateDuration = (dur: number, gate: number): number =>
@@ -216,6 +425,458 @@ const gateDuration = (dur: number, gate: number): number =>
 
 /** Crushed grace-note length (≈115 ms at 120 bpm) — acciaccatura feel. */
 const GRACE_TICKS = 110;
+
+/** The passes of a repeat that a tie applies on, from its `time-only`; true when it applies on all of them. */
+export type TiePasses = boolean | readonly number[];
+
+const appliesOn = (ties: TiePasses, pass: number): boolean => (typeof ties === 'boolean' ? ties : ties.includes(pass));
+
+/** How a grace note leads into its main note, or into a rest when it has none. */
+export interface GraceLead {
+    /** Where it is written, in ticks from the barline. */
+    at: number;
+    /** Its place among the `count` grace notes that share a main note, counted back from that note. */
+    place: number;
+    count: number;
+    /** False when no main note follows it in print. */
+    attached: boolean;
+}
+
+/** One written note, placed within its bar and not yet joined to the notes it is tied to. */
+export interface TieAtom {
+    /** Ticks from the barline; for a grace note, those of the main note it leads into. */
+    rel: number;
+    grace?: GraceLead;
+    /** Written length, before articulation shortens it. */
+    dur: number;
+    p: number;
+    h: 0 | 1;
+    v?: number;
+    gate: number;
+    tieStart: TiePasses;
+    tieStop: TiePasses;
+    part: string;
+    staff: number;
+    voice: string;
+    /** On a tie start: how far its bar overruns its meter, which the tie sounds through to reach its stop. */
+    overrunBridge?: number;
+}
+
+export interface MeasureTieData {
+    atoms: TieAtom[];
+    pads: Array<{ part: string; pad: number }>;
+}
+
+export interface TieSegment {
+    /** Index of the printed measure. */
+    src: number;
+    dTicks: number;
+    destTick: number;
+    /** True when the performance jumps here from a bar that is not the printed predecessor. */
+    seamBefore: boolean;
+    /** Which time through its repeat this is, from 1. */
+    pass: number;
+}
+
+type TieStop = Pick<TieAtom, 'rel' | 'p' | 'tieStop' | 'part' | 'staff' | 'voice'>;
+
+interface PerformedBar {
+    tick: number;
+    pass: number;
+    seamBefore: boolean;
+    /** Where the performance next leaves the page's order; nothing may ring past it. */
+    nextJump: number;
+    /** Where the unbroken run of printed bars around this one ends. */
+    runEnd: number;
+    /** The bar's tie stops, known up front so that one voice cannot take the tie another is about to stop. */
+    stops: readonly TieStop[];
+}
+
+interface OpenTie {
+    note: ScoreNote;
+    /** The latest link, which the next one has to match. */
+    link: TieAtom;
+    /** Set while the tie has crossed a jump and nothing has continued it yet. */
+    jumpedAt?: number;
+}
+
+/** Where a note began, or where a grace note began or led to. */
+interface Onset {
+    tick: number;
+    main: number;
+    runEnd: number;
+}
+
+const TIE_SLACK_TICKS = 2;
+
+const tieKey = (atom: TieStop): string => `${atom.part}:${atom.staff}:${atom.voice}:${atom.p}`;
+
+/** Joins tied notes into single attacks, fed bar by bar in the order the bars sound. */
+const createTieMerger = (minTick: number) => {
+    const notes: ScoreNote[] = [];
+    const unisons = new Map<string, { note: ScoreNote; atom: TieAtom }[]>();
+    const openTies = new Map<string, OpenTie>();
+    /** Where each voice's notes began and its grace notes led to, which later grace notes must not come before. */
+    const onsets = new Map<string, Onset[]>();
+    let bar: PerformedBar = {
+        tick: minTick,
+        pass: 1,
+        seamBefore: false,
+        nextJump: Infinity,
+        runEnd: Infinity,
+        stops: [],
+    };
+
+    const voiceKey = (atom: TieAtom): string => `${atom.part}:${atom.voice}`;
+
+    const collapseUnisons = (): void => {
+        const merged = new Set<ScoreNote>();
+        for (const group of unisons.values()) {
+            if (group.length < 2 || group.some(({ atom }) => atom.tieStart !== false || atom.tieStop !== false)) {
+                continue;
+            }
+            const voices = new Set(group.map(({ atom }) => atom.voice));
+            if (voices.size !== group.length) {
+                continue;
+            }
+            const first = group[0]!.note;
+            for (const { note } of group.slice(1)) {
+                first.d = Math.max(first.d, note.d);
+                if (first.v !== undefined || note.v !== undefined) {
+                    first.v = Math.max(first.v ?? DEFAULT_VELOCITY, note.v ?? DEFAULT_VELOCITY);
+                }
+                merged.add(note);
+            }
+        }
+        if (merged.size === 0) {
+            return;
+        }
+        let kept = 0;
+        for (const note of notes) {
+            if (!merged.has(note)) {
+                notes[kept++] = note;
+            }
+        }
+        notes.length = kept;
+    };
+
+    /** Places a grace note before its main note, closer than usual when the note before is too short. */
+    const fitGrace = (
+        atom: TieAtom,
+        { at, place, count }: GraceLead,
+        barTick: number,
+    ): { start: number; length: number; main: number } => {
+        // The jump can come before the main note; the grace note then leads into the jump instead.
+        const main = Math.min(barTick + atom.rel, bar.runEnd);
+        const played = onsets.get(voiceKey(atom)) ?? [];
+        // Grace notes on either side of a jump can share a main note's tick, but not a run of bars.
+        const comesBefore = (onset: Onset): boolean =>
+            onset.tick < barTick + at && !(onset.main === main && onset.runEnd === bar.runEnd);
+        const previous = played.reduce(
+            (latest, onset) => (comesBefore(onset) ? Math.max(latest, onset.tick) : latest),
+            -Infinity,
+        );
+        const room = main - previous;
+        const length = room > atom.dur * count ? atom.dur : Math.max(1, Math.floor(room / (count + 1)));
+        return { start: main - length * place, length, main };
+    };
+
+    const gateNote = (note: ScoreNote, gate: number, cutAt: number): void => {
+        note.d = Math.max(1, Math.min(gateDuration(note.d, gate), cutAt - note.t));
+    };
+
+    const closeUnresolved = (tie: OpenTie): void => {
+        openTies.delete(tieKey(tie.link));
+        gateNote(tie.note, GATE_DEFAULT, Math.min(bar.nextJump, tie.jumpedAt ?? Infinity));
+    };
+
+    // A tie chain is one sounding event: gate it once, from the marking that
+    // closes it. Gating each link would also corrupt findOpenTie, which matches
+    // on where an open note ENDS.
+    const leaveOpenOrGate = (atom: TieAtom, note: ScoreNote): void => {
+        if (appliesOn(atom.tieStart, bar.pass)) {
+            const replaced = openTies.get(tieKey(atom));
+            if (replaced) {
+                closeUnresolved(replaced);
+            }
+            openTies.set(tieKey(atom), { note, link: atom });
+        } else {
+            gateNote(note, atom.gate, bar.nextJump);
+        }
+    };
+
+    const endsAt = (tie: OpenTie, tick: number): boolean => Math.abs(tie.note.t + tie.note.d - tick) <= TIE_SLACK_TICKS;
+
+    const hasExactStop = (tie: OpenTie): boolean =>
+        bar.stops.some(
+            (stop) =>
+                appliesOn(stop.tieStop, bar.pass) &&
+                tieKey(stop) === tieKey(tie.link) &&
+                endsAt(tie, bar.tick + stop.rel),
+        );
+
+    const stopsNextInVoice = (tie: OpenTie, atoms: readonly TieAtom[]): boolean => {
+        const earliest = tie.note.t + tie.note.d - bar.tick - TIE_SLACK_TICKS;
+        const upcoming = atoms.filter((atom) => tieKey(atom) === tieKey(tie.link) && atom.rel >= earliest);
+        const next = Math.min(...upcoming.map((atom) => atom.rel));
+        return upcoming.some((atom) => atom.rel <= next + TIE_SLACK_TICKS && appliesOn(atom.tieStop, bar.pass));
+    };
+
+    // A tie-stop must continue a note of the same pitch that ends exactly where
+    // this one starts. Match by key first, but fall back on that musical
+    // adjacency — Audiveris renumbers voices across system breaks, and a missed
+    // merge re-attacks a held note. A tie whose own voice stops it here is taken.
+    const findOpenTie = (atom: TieAtom, start: number, isReserved: (tie: OpenTie) => boolean): OpenTie | undefined => {
+        const sameKey = openTies.get(tieKey(atom));
+        if (sameKey && (sameKey.jumpedAt === undefined || endsAt(sameKey, start))) {
+            return sameKey;
+        }
+        let crossStaff: OpenTie | undefined;
+        for (const tie of openTies.values()) {
+            if (tie.link.part !== atom.part || tie.link.p !== atom.p || !endsAt(tie, start) || isReserved(tie)) {
+                continue;
+            }
+            if (tie.link.staff === atom.staff) {
+                return tie;
+            }
+            crossStaff ??= tie;
+        }
+        return crossStaff;
+    };
+
+    /** Lengthens the note this one is tied to; false when it needs an attack of its own. */
+    const continueTie = (atom: TieAtom, isReserved: (tie: OpenTie) => boolean): boolean => {
+        const start = bar.tick + atom.rel;
+        const tie = appliesOn(atom.tieStop, bar.pass) ? findOpenTie(atom, start, isReserved) : undefined;
+        if (!tie) {
+            return false;
+        }
+        openTies.delete(tieKey(tie.link));
+        const gap = start - (tie.note.t + tie.note.d);
+        tie.note.d += gap === tie.link.overrunBridge ? gap + atom.dur : atom.dur;
+        leaveOpenOrGate(atom, tie.note);
+        return true;
+    };
+
+    /** `barTick` differs from the current bar's for a grace note written in an earlier bar. */
+    const attack = (atom: TieAtom, barTick = bar.tick): void => {
+        const onset = barTick + atom.rel;
+        const { start, length, main } = atom.grace
+            ? fitGrace(atom, atom.grace, barTick)
+            : { start: onset, length: atom.dur, main: onset };
+        const note: ScoreNote = {
+            t: Math.max(minTick, start),
+            d: length,
+            p: atom.p,
+            h: atom.h,
+            ...(atom.v !== undefined ? { v: atom.v } : {}),
+        };
+        notes.push(note);
+        const played = onsets.get(voiceKey(atom)) ?? [];
+        played.push({ tick: start, main, runEnd: bar.runEnd }, { tick: main, main, runEnd: bar.runEnd });
+        onsets.set(voiceKey(atom), played);
+        if (!atom.grace) {
+            const key = `${atom.part}:${atom.staff}:${note.h}:${note.t}:${note.p}`;
+            const group = unisons.get(key);
+            if (group) {
+                group.push({ note, atom });
+            } else {
+                unisons.set(key, [{ note, atom }]);
+            }
+            leaveOpenOrGate(atom, note);
+        }
+    };
+
+    const hasNear = (ticks: readonly number[]): boolean =>
+        [...ticks].sort((a, b) => a - b).some((tick, i, sorted) => i > 0 && tick - sorted[i - 1]! <= TIE_SLACK_TICKS);
+
+    const isContested = (atoms: readonly TieAtom[]): boolean => {
+        const { part, p } = atoms[0]!;
+        const starts = atoms.filter((atom) => appliesOn(atom.tieStart, bar.pass));
+        const stops = atoms.filter((atom) => appliesOn(atom.tieStop, bar.pass));
+        const incoming = [...openTies.values()].filter(({ link }) => link.part === part && link.p === p);
+        return (
+            hasNear(starts.map((atom) => atom.rel)) ||
+            hasNear(stops.map((atom) => atom.rel)) ||
+            hasNear([
+                ...incoming.map(({ note }) => note.t + note.d),
+                ...starts.map((atom) => bar.tick + atom.rel + atom.dur),
+            ])
+        );
+    };
+
+    const closeRestruckTies = (atoms: readonly TieAtom[], isReserved: (tie: OpenTie) => boolean): void => {
+        for (const atom of atoms) {
+            const own = openTies.get(tieKey(atom));
+            const restrikes = !appliesOn(atom.tieStop, bar.pass);
+            if (own && restrikes && endsAt(own, bar.tick + atom.rel) && !isReserved(own)) {
+                closeUnresolved(own);
+            }
+        }
+    };
+
+    const mergeInTime = (atoms: readonly TieAtom[], continued: Set<TieAtom>): void => {
+        const isReserved = (tie: OpenTie): boolean =>
+            tie.jumpedAt === undefined ? stopsNextInVoice(tie, atoms) : hasExactStop(tie);
+        for (const rel of [...new Set(atoms.map((atom) => atom.rel))].sort((a, b) => a - b)) {
+            const together = atoms.filter((atom) => atom.rel === rel);
+            closeRestruckTies(together, isReserved);
+            for (const atom of together) {
+                if (continueTie(atom, isReserved)) {
+                    continued.add(atom);
+                }
+            }
+            for (const atom of together) {
+                if (!continued.has(atom)) {
+                    attack(atom);
+                }
+            }
+        }
+    };
+
+    return {
+        notes,
+        attack,
+        /**
+         * Sounds the bar's main notes, given in printed order, and returns those that continued a tie.
+         * A `<backup>` can print a tie's stop before its start, so each pitch is merged in musical time
+         * unless its ties are contested; then the printed order decides.
+         */
+        mergeBarNotes: (atoms: readonly TieAtom[]): Set<TieAtom> => {
+            const continued = new Set<TieAtom>();
+            const byPitch = new Map<string, TieAtom[]>();
+            for (const atom of atoms) {
+                const key = `${atom.part}:${atom.p}`;
+                const group = byPitch.get(key);
+                if (group) {
+                    group.push(atom);
+                } else {
+                    byPitch.set(key, [atom]);
+                }
+            }
+            for (const group of byPitch.values()) {
+                if (!isContested(group)) {
+                    mergeInTime(group, continued);
+                    continue;
+                }
+                for (const atom of group) {
+                    if (continueTie(atom, hasExactStop)) {
+                        continued.add(atom);
+                    } else {
+                        attack(atom);
+                    }
+                }
+            }
+            return continued;
+        },
+        startBar: (next: PerformedBar): void => {
+            if (next.seamBefore) {
+                for (const tie of [...openTies.values()]) {
+                    if (endsAt(tie, next.tick)) {
+                        tie.jumpedAt = next.tick;
+                    } else {
+                        closeUnresolved(tie);
+                    }
+                }
+            }
+            bar = next;
+        },
+        endBar: (pads: MeasureTieData['pads']): void => {
+            for (const tie of [...openTies.values()]) {
+                if (tie.jumpedAt !== undefined) {
+                    closeUnresolved(tie);
+                }
+            }
+            // A tie-stop in the next bar has to land after the real sounding
+            // content, not inside the pad.
+            for (const { part, pad } of pads) {
+                for (const tie of openTies.values()) {
+                    if (tie.link.part === part) {
+                        tie.note.d += pad;
+                    }
+                }
+            }
+        },
+        /** Closes ties whose stop was never engraved, so they do not outlast their neighbours. */
+        finish: (): number => {
+            const unresolved = [...openTies.values()];
+            unresolved.forEach(closeUnresolved);
+            collapseUnisons();
+            return unresolved.length;
+        },
+    };
+};
+
+/**
+ * Leaves out each unattached grace note unless `order` jumps back from it to a
+ * main note of its part, and says whether any was left out.
+ */
+export const dropUnreachedGraces = (
+    measureTies: readonly MeasureTieData[],
+    order: readonly number[],
+): { measureTies: MeasureTieData[]; skipped: boolean } => {
+    const leadsBack = (grace: TieAtom, writtenIn: number): boolean =>
+        order
+            .slice(order.indexOf(writtenIn) + 1)
+            .some(
+                (src) =>
+                    src <= writtenIn &&
+                    measureTies[src]?.atoms.some((atom) => atom.grace === undefined && atom.part === grace.part),
+            );
+    let skipped = false;
+    const kept = measureTies.map(({ atoms, pads }, src) => ({
+        atoms: atoms.filter((atom) => {
+            const plays = atom.grace?.attached !== false || leadsBack(atom, src);
+            skipped ||= !plays;
+            return plays;
+        }),
+        pads,
+    }));
+    return { measureTies: kept, skipped };
+};
+
+/** Notes for the bars in performed order, one attack per tie chain on every pass. */
+export const emitTiedNotes = (
+    measureTies: readonly MeasureTieData[],
+    segments: readonly TieSegment[],
+    minTick: number,
+): ScoreNote[] => {
+    const merger = createTieMerger(minTick);
+    const runEnds: number[] = [];
+    for (let i = segments.length - 1; i >= 0; i--) {
+        const seg = segments[i]!;
+        const next = segments[i + 1];
+        runEnds[i] = next && !next.seamBefore ? runEnds[i + 1]! : seg.destTick + seg.dTicks;
+    }
+    for (const [index, seg] of segments.entries()) {
+        const ties = measureTies[seg.src];
+        if (!ties) {
+            continue;
+        }
+        const jumps = segments[index + 1]?.seamBefore ?? false;
+        merger.startBar({
+            tick: seg.destTick,
+            pass: seg.pass,
+            seamBefore: seg.seamBefore,
+            nextJump: jumps ? seg.destTick + seg.dTicks : Infinity,
+            runEnd: runEnds[index]!,
+            stops: ties.atoms,
+        });
+        // A secondary part can overrun the lead's barline; a jump leaves before that is heard.
+        const heard = ties.atoms.filter(
+            (atom) => !jumps || (atom.grace ? atom.grace.at <= seg.dTicks : atom.rel < seg.dTicks),
+        );
+        merger.mergeBarNotes(heard.filter((atom) => !atom.grace));
+        for (const atom of heard) {
+            if (atom.grace) {
+                merger.attack(atom);
+            }
+        }
+        merger.endBar(ties.pads);
+    }
+    merger.finish();
+    return merger.notes;
+};
 
 const clampVelocity = (v: number): number => Math.min(1, Math.max(0.1, v));
 const roundVelocity = (v: number): number => Math.round(v * 100) / 100;
@@ -233,7 +894,19 @@ const childElements = (parent: Elem, name?: string): Elem[] => {
     return out;
 };
 
+/**
+ * By default xmldom also turns U+0085, U+2028 and U+2029 into newlines, which XML 1.0 does not, so a number
+ * padded with one looks valid. U+0085 becomes U+2028 because `trim` and `\s` do not count it as a space.
+ */
+export const normalizeLineEndings = (xml: string): string => xml.replace(/\r\n?/g, '\n').replace(/\u0085/g, '\u2028');
+
 const firstChild = (parent: Elem, name: string): Elem | null => childElements(parent, name)[0] ?? null;
+
+/** Null when the child is missing or repeated. */
+const soleChild = (parent: Elem, name: string): Elem | null => {
+    const [only, ...rivals] = childElements(parent, name);
+    return only && rivals.length === 0 ? only : null;
+};
 
 const childText = (parent: Elem, name: string): string | null => {
     const el = firstChild(parent, name);
@@ -247,6 +920,22 @@ const childInt = (parent: Elem, name: string): number | null => {
     }
     const value = Number.parseInt(text, 10);
     return Number.isFinite(value) ? value : null;
+};
+
+const isWholeNumber = (text: string | null): boolean => text !== null && /^\d+$/.test(text);
+
+/** "1, 2" or "1,3" — the passes of a repeat that an ending or a tie covers. */
+const passNumbers = (text: string | null): number[] =>
+    (text ?? '')
+        .split(',')
+        .map((pass) => Number.parseInt(pass.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n > 0);
+
+const tiePasses = (noteEl: Elem, type: 'start' | 'stop'): TiePasses => {
+    const passes = childElements(noteEl, 'tie')
+        .filter((tie) => tie.getAttribute('type') === type)
+        .map((tie) => passNumbers(tie.getAttribute('time-only')));
+    return passes.some((only) => only.length === 0) || (passes.length > 0 && passes.flat());
 };
 
 /** MIDI pitch from a <pitch> element (null for unpitched). */
@@ -313,6 +1002,7 @@ interface PartParseTarget {
 
 /** Cleffy is piano-first — boost keyboard names, penalize vocal/OCR ghosts. */
 const PIANO_NAME_RE = /\b(piano|pianoforte|pno\.?|kbd|keyboard|clavier)\b/i;
+const SOLE_KEYBOARD_NAME_RE = /^(?:piano|pianoforte|pno\.?|keyboard|clavier)(?:\s+(?:ii?|1|2))?$/i;
 const NOISE_NAME_RE = /\b(voice|vocal|soprano|alto|tenor|bass|choir|chorus|lyrics?)\b/i;
 /** Parts below this fraction of the densest part's pitched notes are treated as noise. */
 const NOISE_PITCHED_FRACTION = 0.1;
@@ -323,6 +1013,7 @@ interface PartCandidate {
     name: string;
     staves: number;
     pitchedNotes: number;
+    cuePitchedNotes: number;
     nameScore: number;
 }
 
@@ -337,7 +1028,7 @@ interface PartCandidate {
  * do not become the play-along timeline.
  */
 export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore => {
-    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    const doc = new DOMParser({ normalizeLineEndings }).parseFromString(xml, 'text/xml');
     const root = doc.documentElement;
     if (!root || root.nodeName !== 'score-partwise') {
         throw new JobError(ERROR_CODES.musicXmlParseFailed, `Unsupported root <${root?.nodeName ?? 'none'}>`);
@@ -357,20 +1048,36 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     const leadStaves = countDeclaredStaves(lead);
 
     // The lead part is the timeline authority: its measures define barlines.
-    const leadResult = parsePart(lead, { fallbackHand: 0, timeline: null, tickOffset, warnings });
-    const notes = [...leadResult.notes];
-    for (const target of targets.slice(1)) {
-        const secondary = parsePart(target.part, {
-            fallbackHand: target.fallbackHand,
-            timeline: leadResult.measures,
+    const leadContext: PartContext = { partId: '0', fallbackHand: 0, timeline: null, tickOffset, warnings };
+    const asWritten = parsePart(lead, leadContext);
+    const secondaries = targets.slice(1).map(({ part, fallbackHand }, index) =>
+        parsePart(part, {
+            partId: String(index + 1),
+            fallbackHand,
+            timeline: asWritten.measures,
             tickOffset,
             warnings,
-        });
+        }),
+    );
+    // What a longer tie would run into is only known once every part is placed.
+    const overrunBridges = findOverrunBridges(asWritten, secondaries);
+    const leadResult =
+        overrunBridges.size > 0 ? placeAndEmit(asWritten.raws, { ...leadContext, overrunBridges }) : asWritten;
+    const notes = [...leadResult.notes];
+    for (const secondary of secondaries) {
         notes.push(...secondary.notes);
+        leadResult.measureTies.forEach((ties, measure) => {
+            const added = secondary.measureTies[measure];
+            ties.atoms.push(...(added?.atoms ?? []));
+            ties.pads.push(...(added?.pads ?? []));
+        });
     }
 
     if (leadStaves < 2 && targets.length === 1) {
         warnings.add('single_staff_all_rh');
+    }
+    if ([leadResult, ...secondaries].some(reattacksTieStop) && playsStraightThrough(root)) {
+        warnings.add('check_tie_stop');
     }
 
     notes.sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p);
@@ -382,6 +1089,23 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     for (const note of notes) {
         totalTicks = Math.max(totalTicks, note.t + note.d);
     }
+    const noteWarnings: { code: NoteWarningCode; measure: number }[] = [];
+    for (const partResult of [leadResult, ...secondaries]) {
+        for (let pos = 0; pos < partResult.raws.length; pos++) {
+            const raw = partResult.raws[pos];
+            const measureTick = partResult.measures[pos]?.tick;
+            if (!raw || measureTick === undefined) {
+                continue;
+            }
+            for (const { code, rel } of raw.noteWarnings) {
+                const start = measureTick + rel;
+                noteWarnings.push({
+                    code,
+                    measure: leadResult.measures.findIndex((m) => start >= m.tick && start < m.tick + m.dTicks),
+                });
+            }
+        }
+    }
     return {
         notes,
         measures: leadResult.measures,
@@ -390,13 +1114,36 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         clefs: leadResult.clefs,
         tempos: leadResult.tempos,
         holds: leadResult.holds,
+        restHolds: leadResult.restHolds,
+        movementTempos: [leadResult.tempoFacts],
+        tempoBars: leadResult.tempoBars,
+        barFills: leadResult.barFills,
         repeats: leadResult.repeats,
+        measureTies: leadResult.measureTies,
         defaultBpm: leadResult.defaultBpm,
         totalTicks,
         warnings: [...warnings],
+        ...groupNoteWarnings(noteWarnings),
         openTiesAtEnd: leadResult.openTiesAtEnd,
+        openingMeterUnverified: leadResult.openingMeterUnverified,
     };
 };
+
+const reattacksTieStop = ({ raws, unmatchedStops }: PartResult): boolean => {
+    const [, ...afterOpeningBar] = raws;
+    return afterOpeningBar.some((raw) => raw.events.some((ev) => ev.k === 'note' && unmatchedStops.has(ev)));
+};
+
+const JUMP_ELEMENTS = new Set(['repeat', 'ending', 'measure-repeat', 'segno', 'coda']);
+const JUMP_ATTRIBUTES = ['segno', 'coda', 'dalsegno', 'tocoda', 'fine', 'forward-repeat', 'time-only'];
+
+const playsStraightThrough = (root: Elem): boolean =>
+    !Array.from(root.getElementsByTagName('*')).some(
+        (element) =>
+            JUMP_ELEMENTS.has(element.nodeName) ||
+            JUMP_ATTRIBUTES.some((name) => element.hasAttribute(name)) ||
+            (element.getAttribute('dacapo') ?? 'no') !== 'no',
+    );
 
 /**
  * Choose which MusicXML parts feed playback/fingering.
@@ -405,6 +1152,9 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
  * 2. Else densest non-noise single-staff parts, pairing a second as LH when present.
  * 3. Noise = sparse pitched content (< 10% of max) and/or vocal-ish names when a
  *    denser part exists — never merge those notes into the piano timeline.
+ *
+ * In a two-part score, a part chosen by rule 1 whose pitches are all cues gives
+ * way to the other part when that one is clearly a playable keyboard (#1733).
  */
 const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): PartParseTarget[] => {
     const names = partNameById(root);
@@ -412,7 +1162,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         const id = part.getAttribute('id') ?? '';
         const name = names.get(id) ?? '';
         const staves = countDeclaredStaves(part);
-        const pitchedNotes = countPitchedNotes(part);
+        const { pitchedNotes, cuePitchedNotes } = countPartPitches(part);
         let nameScore = 0;
         if (PIANO_NAME_RE.test(name)) {
             nameScore += 2;
@@ -420,7 +1170,7 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
         if (NOISE_NAME_RE.test(name)) {
             nameScore -= 2;
         }
-        return { part, index, name, staves, pitchedNotes, nameScore };
+        return { part, index, name, staves, pitchedNotes, cuePitchedNotes, nameScore };
     });
 
     const maxPitched = Math.max(0, ...candidates.map((c) => c.pitchedNotes));
@@ -430,14 +1180,15 @@ const selectPartTargets = (root: Elem, parts: Elem[], warnings: Set<string>): Pa
     const rank = (a: PartCandidate, b: PartCandidate): number =>
         b.pitchedNotes - a.pitchedNotes || b.nameScore - a.nameScore || b.staves - a.staves || a.index - b.index;
 
-    const grands = candidates
-        .filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c)))
-        .sort(rank);
+    const grands = candidates.filter((c) => c.staves >= 2 || (c.nameScore > 0 && !isNoise(c))).sort(rank);
 
     let selected: PartCandidate[];
     if (grands[0]) {
         // Piano product rule: one grand/piano timeline — do not pair leftover Voices.
-        selected = [grands[0]];
+        const winner = grands[0];
+        const alternative =
+            candidates.length === 2 && isCueOnly(winner) ? candidates.find((c) => c !== winner) : undefined;
+        selected = [alternative && isPlayableKeyboard(alternative) ? alternative : winner];
     } else {
         const usable = candidates.filter((c) => !isNoise(c));
         const pool = (usable.length > 0 ? usable : candidates).slice().sort(rank);
@@ -492,31 +1243,222 @@ const countDeclaredStaves = (part: Elem): number => {
     return staves;
 };
 
-/** Pitched (non-rest) note elements — used only for part ranking, not playback. */
-const countPitchedNotes = (part: Elem): number => {
-    let count = 0;
+const countPartPitches = (part: Elem): Pick<PartCandidate, 'pitchedNotes' | 'cuePitchedNotes'> => {
+    let pitchedNotes = 0;
+    let cuePitchedNotes = 0;
     for (const measure of childElements(part, 'measure')) {
         for (const noteEl of childElements(measure, 'note')) {
             if (firstChild(noteEl, 'rest') || firstChild(noteEl, 'grace')) {
                 continue;
             }
             if (firstChild(noteEl, 'pitch')) {
-                count += 1;
+                pitchedNotes += 1;
+                if (firstChild(noteEl, 'cue')) {
+                    cuePitchedNotes += 1;
+                }
             }
         }
     }
-    return count;
+    return { pitchedNotes, cuePitchedNotes };
+};
+
+const isCueOnly = (c: PartCandidate): boolean => c.pitchedNotes > 0 && c.cuePitchedNotes === c.pitchedNotes;
+
+const isPlayableKeyboard = (c: PartCandidate): boolean =>
+    c.nameScore > 0 &&
+    SOLE_KEYBOARD_NAME_RE.test(c.name) &&
+    hasOneOrTwoStaves(c.part) &&
+    hasUndamagedSoundingNote(c.part);
+
+/** Every declared count must be exactly 1 or 2; a part that declares none has one staff. */
+const hasOneOrTwoStaves = (part: Elem): boolean =>
+    childElements(part, 'measure')
+        .flatMap((measure) => childElements(measure, 'attributes'))
+        .filter((attributes) => firstChild(attributes, 'staves') !== null)
+        .every((attributes) => isIntegerWithin(soleChild(attributes, 'staves'), 1, 2));
+
+/** A number as the score writes it, and as `childInt` reads it for playback: `12.75` plays as 12. */
+interface PlayedNumber {
+    written: number;
+    exact: PositiveDecimal;
+    played: number;
+}
+
+/** Null when the number is missing, repeated, damaged, too large or plays as less than 1. */
+const playedNumber = (parent: Elem, name: string): PlayedNumber | null => {
+    const element = soleChild(parent, name);
+    const exact = element && exactPositiveDecimal(element);
+    const played = childInt(parent, name);
+    return exact && played !== null && played > 0 && Number.isSafeInteger(played)
+        ? { written: Number(element.textContent), exact, played }
+        : null;
+};
+
+const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNumber): boolean => {
+    if (!duration) {
+        return false;
+    }
+    const ticks = ticksOf(duration.played, divisions.played);
+    return ticks > 0 && ticks === ticksOf(duration.written, divisions.written);
+};
+
+interface WrittenLength {
+    duration: PlayedNumber;
+    divisions: PlayedNumber;
+}
+
+/** Exact, because ticks hide small differences and dividing decimals can make equal lengths differ. */
+const isLonger = (a: WrittenLength, b: WrittenLength): boolean => {
+    const crossed = (x: WrittenLength, y: WrittenLength): bigint =>
+        x.duration.exact.digits *
+        y.divisions.exact.digits *
+        10n ** BigInt(y.duration.exact.scale + x.divisions.exact.scale);
+    return crossed(a, b) > crossed(b, a);
+};
+
+/**
+ * Whether scanPart would emit at least one main note whose pitch, staff and length are read whole.
+ * scanPart also plays `12abc` as 12, which is too weak a reason to switch parts. Decimal divisions are
+ * the unit of every length after them, so there each one must survive being read as whole numbers.
+ * A chord tone counts when it joins an undamaged note at least as long, as verified scores require.
+ */
+const hasUndamagedSoundingNote = (part: Elem): boolean => {
+    let found = false;
+    let staves = 1;
+    let divisions: PlayedNumber | null = { written: 1, exact: { digits: 1n, scale: 0 }, played: 1 };
+    for (const measure of childElements(part, 'measure')) {
+        /** Length of the note a chord tone would join. */
+        let joined: WrittenLength | null = null;
+        for (const child of childElements(measure)) {
+            if (child.nodeName === 'attributes') {
+                staves = childInt(child, 'staves') ?? staves;
+                if (firstChild(child, 'divisions')) {
+                    divisions = playedNumber(child, 'divisions');
+                }
+            } else if (['note', 'backup', 'forward'].includes(child.nodeName)) {
+                const duration = playedNumber(child, 'duration');
+                const keepsLength = divisions !== null && playsAtWrittenLength(duration, divisions);
+                if (!keepsLength && divisions?.written !== divisions?.played && firstChild(child, 'duration')) {
+                    return false;
+                }
+                const length: WrittenLength | null =
+                    duration && divisions && child.nodeName === 'note' && isUndamagedTimedNote(child, staves)
+                        ? { duration, divisions }
+                        : null;
+                if (!firstChild(child, 'chord')) {
+                    joined = length;
+                }
+                found ||=
+                    keepsLength && isSounding(child) && length !== null && joined !== null && !isLonger(length, joined);
+            }
+        }
+    }
+    return found;
+};
+
+const isSounding = (note: Elem): boolean => firstChild(note, 'pitch') !== null && firstChild(note, 'cue') === null;
+
+/** A cue or rest can pass too: a chord tone may join one. */
+const isUndamagedTimedNote = (note: Elem, staves: number): boolean => {
+    const [kind, ...rivals] = ['pitch', 'rest', 'unpitched'].flatMap((name) => childElements(note, name));
+    return (
+        kind !== undefined &&
+        rivals.length === 0 &&
+        firstChild(note, 'grace') === null &&
+        (firstChild(note, 'staff') === null || isIntegerWithin(soleChild(note, 'staff'), 1, staves)) &&
+        (kind.nodeName !== 'pitch' || isUndamagedPitch(kind))
+    );
+};
+
+const isUndamagedPitch = (pitch: Elem): boolean => {
+    const step = soleChild(pitch, 'step');
+    const alter = soleChild(pitch, 'alter');
+    return (
+        step !== null &&
+        isWrittenAs(step, STEP_RE) &&
+        isIntegerWithin(soleChild(pitch, 'octave'), 0, 9) &&
+        (alter ? isWrittenAs(alter, SIGNED_DECIMAL_RE) : firstChild(pitch, 'alter') === null) &&
+        midiFromPitch(pitch) !== null
+    );
+};
+
+const NON_NOTE_PADDING_SPACE_RE = /[^\S \t\r\n\u2028\u2029]/;
+
+const hasSoleText = (el: Elem | null, pattern: RegExp): el is Elem => {
+    if (el === null || childElements(el).length > 0) {
+        return false;
+    }
+    const text = el.textContent ?? '';
+    return pattern.test(text) && !NON_NOTE_PADDING_SPACE_RE.test(text);
+};
+
+const isUncertainTimedNote = (note: Elem): boolean => {
+    const [kind, ...rivals] = ['pitch', 'unpitched'].flatMap((name) => childElements(note, name));
+    if (!kind || kind.nodeName !== 'pitch' || rivals.length > 0) {
+        return true;
+    }
+    const step = soleChild(kind, 'step');
+    const octaveEl = soleChild(kind, 'octave');
+    const alter = soleChild(kind, 'alter');
+    const durationEl = soleChild(note, 'duration');
+    if (
+        !hasSoleText(step, STEP_RE) ||
+        !hasSoleText(octaveEl, SIGNED_INTEGER_RE) ||
+        (alter ? !hasSoleText(alter, SIGNED_DECIMAL_RE) : firstChild(kind, 'alter') !== null) ||
+        !hasSoleText(durationEl, WHOLE_DECIMAL_RE)
+    ) {
+        return true;
+    }
+    const octave = Number(octaveEl.textContent);
+    const duration = Number(durationEl.textContent);
+    return (
+        !Number.isSafeInteger(octave) || octave < 0 || octave > 9 || !Number.isSafeInteger(duration) || duration <= 0
+    );
+};
+
+const isHidden = (el: Elem): boolean => el.getAttribute('print-object')?.trim().toLowerCase() === 'no';
+
+const hasVisibleRestFermata = (note: Elem, rest: Elem): boolean =>
+    !isHidden(note) &&
+    !isHidden(rest) &&
+    childElements(note, 'notations').some(
+        (notations) => !isHidden(notations) && childElements(notations, 'fermata').some((el) => !isHidden(el)),
+    );
+
+const hasValidDuration = (note: Elem): boolean => {
+    const durationEl = soleChild(note, 'duration');
+    return durationEl !== null && exactPositiveDecimal(durationEl) !== null;
+};
+
+const holdBeats = (durTicks: number): number => Math.min(4, Math.max(0.5, durTicks / TICKS_PER_QUARTER));
+
+const longestHoldPerTick = (holds: readonly ScoreHold[]): ScoreHold[] => {
+    const byTick = new Map<number, ScoreHold>();
+    for (const hold of holds) {
+        const existing = byTick.get(hold.tick);
+        if (!existing || hold.beats > existing.beats) {
+            byTick.set(hold.tick, hold);
+        }
+    }
+    return [...byTick.values()].sort((a, b) => a.tick - b.tick);
 };
 
 interface PartContext {
+    /** Keeps this part's ties apart from the other parts'. */
+    partId: string;
     fallbackHand: 0 | 1;
     /** Barline authority from the lead part (secondary parts snap to it). */
     timeline: Array<{ n: number; tick: number; dTicks: number }> | null;
+    overrunBridges?: ReadonlyMap<NoteEvent, number>;
     tickOffset: number;
     warnings: Set<string>;
 }
 
 interface PartResult {
+    raws: readonly RawMeasure[];
+    meterVerdicts: readonly MeterVerdict[];
+    /** Tie stops that found no tie to continue and so were attacked. */
+    unmatchedStops: ReadonlySet<NoteEvent>;
     notes: ScoreNote[];
     measures: Array<{ n: number; tick: number; dTicks: number }>;
     timeSignatures: ScoreTimeSig[];
@@ -524,9 +1466,15 @@ interface PartResult {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    restHolds: ScoreHold[];
+    tempoFacts: MovementTempoFacts;
+    tempoBars: TempoBar[];
+    barFills: BarFill[];
     repeats: MeasureRepeatMarks[];
+    measureTies: MeasureTieData[];
     defaultBpm: number | null;
     openTiesAtEnd: number;
+    openingMeterUnverified: boolean;
 }
 
 /**
@@ -552,20 +1500,27 @@ type RawEvent =
           staff: number;
           voice: string;
           chord: boolean;
-          tieStart: boolean;
-          tieStop: boolean;
+          tieStart: TiePasses;
+          tieStop: TiePasses;
+          /** True when any of its ties has a `time-only`, readable or not. */
+          tieLimited: boolean;
           arts: ArtSet;
           fermata: boolean;
       }
-    | { k: 'grace'; rel: number; midi: number; staff: number }
+    | { k: 'restFermata'; rel: number; dur: number }
+    | { k: 'grace'; rel: number; midi: number; staff: number; voice: string }
     | { k: 'dyn'; rel: number; staff: EventStaff; v: number }
     | { k: 'accentDyn'; rel: number; staff: EventStaff; toPiano: boolean }
     | { k: 'wedge'; rel: number; staff: EventStaff; dir: 'crescendo' | 'diminuendo' | 'stop'; num: number }
-    | { k: 'tempo'; rel: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
+    | { k: 'tempo'; rel: number; offsetTicks?: number; qbpm: number; src: 'sound' | 'metronome' | 'word' }
     | { k: 'gradual'; rel: number; kind: 'rit' | 'accel' | 'atempo' }
-    | { k: 'time'; rel: number; num: number; den: number }
+    /** `exact` is false when `num` or `den` is only the leading digits of a damaged field, such as `4?`. */
+    | { k: 'time'; rel: number; num: number; den: number; exact: boolean }
     | { k: 'key'; rel: number; fifths: number }
     | { k: 'clef'; rel: number; staff: 0 | 1; sign: 'G' | 'F' | 'C'; line: number };
+
+type NoteEvent = Extract<RawEvent, { k: 'note' }>;
+type TimeEvent = Extract<RawEvent, { k: 'time' }>;
 
 /**
  * Repeat structure engraved on a measure's barlines. Service-side only — this
@@ -576,8 +1531,8 @@ export interface MeasureRepeatMarks {
     repeatForward: boolean;
     /** `:|` */
     repeatBackward: boolean;
-    /** <repeat times>, i.e. total passes; 2 unless stated. */
-    repeatTimes: number;
+    /** <repeat times>, i.e. total passes; 2 unless stated, null when stated but unsupported. */
+    repeatTimes: number | null;
     /** Volta passes this bar belongs to, e.g. [1] or [1,3]; null when not in one. */
     endingStart: number[] | null;
     /** A volta bracket closes here. */
@@ -592,6 +1547,25 @@ const NO_REPEAT_MARKS: MeasureRepeatMarks = {
     endingStop: false,
 };
 
+export const isSupportedRepeatTimes = (times: number | null): times is number =>
+    times !== null && Number.isInteger(times) && times >= 2 && times <= 16;
+
+const REPEAT_TIMES_RE = /^\s*\+?\d+\s*$/;
+
+const parseRepeatTimes = (text: string): number | null => {
+    const times = REPEAT_TIMES_RE.test(text) ? Number(text) : null;
+    return isSupportedRepeatTimes(times) ? times : null;
+};
+
+/**
+ * Bar lengths in ticks by staff, for the staves with a meter of their own and for the rest.
+ * Null from a damaged, unreadable or mid-bar signature until the next clean one.
+ */
+interface StaffMeters {
+    shared: number | null;
+    own: ReadonlyMap<number, number | null>;
+}
+
 /** Pass-1 output for one <measure>. Nothing here is padded or velocity-resolved. */
 interface RawMeasure {
     /** Position in the part's <measure> list — how secondary parts index the timeline. */
@@ -603,13 +1577,130 @@ interface RawMeasure {
     contentTicks: number;
     /** Signature in force after this measure's own <attributes>. */
     sig: { num: number; den: number };
+    meters: StaffMeters;
+    voiceEnds: ReadonlyMap<string, number>;
+    unnamedForwardEnd: number;
     /** Document order, preserved: resolution may reorder, scanning must not. */
     events: RawEvent[];
+    noteWarnings: { code: NoteWarningCode; rel: number }[];
     repeat: MeasureRepeatMarks;
 }
 
 /** The optional <staff> child of a <direction>; null when unattributed. */
 const directionStaff = (direction: Elem): EventStaff => childInt(direction, 'staff');
+
+const STANDALONE_SOUND_TEMPO_RE = /^\s*\+?(\d+(\.\d*)?|\.\d+)\s*$/;
+
+const standaloneSoundTempo = (sound: Elem): number | null => {
+    if (firstChild(sound, 'offset') !== null || sound.hasAttribute('time-only')) {
+        return null;
+    }
+    const tempoAttr = sound.getAttribute('tempo');
+    if (tempoAttr === null || !STANDALONE_SOUND_TEMPO_RE.test(tempoAttr)) {
+        return null;
+    }
+    const parsed = Number(tempoAttr);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        return null;
+    }
+    return Math.round(parsed);
+};
+
+const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+const SIGNED_DECIMAL_RE = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/;
+const STEP_RE = /^\s*[A-G]\s*$/;
+const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
+/** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
+const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
+
+/** Whether the element holds only text that `pattern` allows. */
+const isWrittenAs = (element: Elem, pattern: RegExp): boolean => {
+    const text = element.textContent ?? '';
+    return childElements(element).length === 0 && pattern.test(text) && !NON_XML_SPACE_RE.test(text);
+};
+
+/** Null unless the element holds only a safe integer written as `pattern` allows. */
+const exactInteger = (element: Elem, pattern: RegExp): number | null => {
+    if (!isWrittenAs(element, pattern)) {
+        return null;
+    }
+    const value = Number(element.textContent);
+    return Number.isSafeInteger(value) ? value : null;
+};
+
+const isIntegerWithin = (element: Elem | null, min: number, max: number): boolean => {
+    const value = element && exactInteger(element, SIGNED_INTEGER_RE);
+    return value !== null && value >= min && value <= max;
+};
+
+/** Null when damaged: `childInt` still reads `8?` as 8 for notes, but an offset must not rely on it. */
+const exactDivisions = (declarations: readonly Elem[]): number | null => {
+    const [declared, ...rivals] = declarations;
+    return declared && rivals.length === 0 ? exactInteger(declared, WHOLE_DECIMAL_RE) || null : null;
+};
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/offset/ */
+const directionTempoOffsetTicks = (direction: Elem, divisions: number | null): number | undefined => {
+    const [sound, ...otherSounds] = childElements(direction, 'sound');
+    const [offset, ...otherOffsets] = childElements(direction, 'offset');
+    if (!sound || !offset || otherSounds.length > 0 || otherOffsets.length > 0) {
+        return undefined;
+    }
+    if (
+        standaloneSoundTempo(sound) === null ||
+        // MusicXML does not define `time-only` on these two, so there it is damage.
+        [direction, offset].some((element) => element.hasAttribute('time-only')) ||
+        NON_XML_SPACE_RE.test(sound.getAttribute('tempo') ?? '') ||
+        offset.getAttribute('sound') !== 'yes'
+    ) {
+        return undefined;
+    }
+    const count = exactInteger(offset, SIGNED_INTEGER_RE);
+    if (count === null || divisions === null) {
+        return undefined;
+    }
+    // Reduced first: `count * TICKS_PER_QUARTER` can pass the safe integers when the result does not.
+    const shared = gcd(TICKS_PER_QUARTER, divisions);
+    const ticks = (count / (divisions / shared)) * (TICKS_PER_QUARTER / shared);
+    return count % (divisions / shared) === 0 && Number.isSafeInteger(ticks) ? ticks : undefined;
+};
+
+const readTime = (time: Elem, rel: number): TimeEvent | null => {
+    const num = childInt(time, 'beats');
+    const den = childInt(time, 'beat-type');
+    if (!num || !den) {
+        return null;
+    }
+    const exact =
+        childElements(time, 'beats').length === 1 &&
+        childElements(time, 'beat-type').length === 1 &&
+        isWholeNumber(childText(time, 'beats')) &&
+        isWholeNumber(childText(time, 'beat-type'));
+    return { k: 'time', rel, num, den, exact };
+};
+
+/** The meters in force after `times`. One without a staff `number` replaces every staff's. */
+const declareMeters = (before: StaffMeters, times: readonly Elem[], rel: number): StaffMeters => {
+    const declared = times.map((time) => {
+        const number = time.getAttribute('number');
+        const staff = isWholeNumber(number) ? Number(number) : null;
+        const event = readTime(time, rel);
+        const readable = event !== null && isUsableMeter(event) && (number === null || staff !== null);
+        return { staff, ticks: readable ? barTicksOf(event) : null };
+    });
+    const soleMeterFor = (staff: number | null): number | null => {
+        const [meter, ...rivals] = declared.filter((each) => each.staff === staff);
+        return meter && rivals.length === 0 ? meter.ticks : null;
+    };
+    const resets = declared.some(({ staff }) => staff === null);
+    const own = new Map(resets ? [] : before.own);
+    for (const { staff } of declared) {
+        if (staff !== null) {
+            own.set(staff, soleMeterFor(staff));
+        }
+    }
+    return { shared: resets ? soleMeterFor(null) : before.shared, own };
+};
 
 /**
  * Pass 1 — the only place that knows about document order. Emits measure-RELATIVE
@@ -619,12 +1710,13 @@ const directionStaff = (direction: Elem): EventStaff => childInt(direction, 'sta
 const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     const raws: RawMeasure[] = [];
     let divisions = 1;
+    let offsetDivisions: number | null = divisions;
     let currentSig = { num: 4, den: 4 };
+    let meters: StaffMeters = { shared: null, own: new Map() };
     let runningNumber: number | null = null;
-    /** Open slurs per staff — phrasing runs across barlines. */
-    const slurDepth = new Map<number, number>();
-    /** Last non-chord articulation per staff, for chord members to inherit. */
-    const lastArts = new Map<number, ArtSet>();
+    /** Spans the whole part — phrasing runs across barlines. */
+    const slurSlots: SlurSlot[] = [];
+    const unvoicedByStaff = new Map<number, ScorePosition[]>();
 
     const measureElems = childElements(part, 'measure');
     for (let index = 0; index < measureElems.length; index++) {
@@ -633,10 +1725,18 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             continue;
         }
         const events: RawEvent[] = [];
+        const noteWarnings: RawMeasure['noteWarnings'] = [];
         const repeat: MeasureRepeatMarks = { ...NO_REPEAT_MARKS };
         let cursor = 0;
         let maxCursor = 0;
         let lastNoteStart = 0;
+        let slot: SlurSlot | null = null;
+        const orphanChordTones: SlurTone[] = [];
+        const voiceEnds = new Map<string, number>();
+        let unnamedForwardEnd = 0;
+        const extendVoice = (voice: string, end: number): void => {
+            voiceEnds.set(voice, Math.max(voiceEnds.get(voice) ?? 0, end));
+        };
 
         for (const child of childElements(measure)) {
             switch (child.nodeName) {
@@ -645,15 +1745,17 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     if (declaredDivisions && declaredDivisions > 0) {
                         divisions = declaredDivisions;
                     }
-                    const time = firstChild(child, 'time');
-                    if (time) {
-                        const num = childInt(time, 'beats');
-                        const den = childInt(time, 'beat-type');
-                        if (num && den) {
-                            currentSig = { num, den };
-                            events.push({ k: 'time', rel: cursor, num, den });
-                        }
+                    const declarations = childElements(child, 'divisions');
+                    if (declarations.length > 0) {
+                        offsetDivisions = exactDivisions(declarations);
                     }
+                    const times = childElements(child, 'time');
+                    const event = times[0] ? readTime(times[0], cursor) : null;
+                    if (event) {
+                        currentSig = { num: event.num, den: event.den };
+                        events.push(event);
+                    }
+                    meters = declareMeters(meters, times, cursor);
                     const key = firstChild(child, 'key');
                     if (key) {
                         const fifths = childInt(key, 'fifths');
@@ -688,16 +1790,23 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm === null) {
-                        const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
-                        const perMinute = metronome ? childText(metronome, 'per-minute') : null;
-                        const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
-                        if (Number.isFinite(parsed) && parsed > 0) {
-                            qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                        const tied = tiedMetronomeBpm(child);
+                        if (tied !== null) {
+                            qbpm = tied;
                             tempoSrc = 'metronome';
+                        } else {
+                            const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
+                            const perMinute = metronome ? childText(metronome, 'per-minute') : null;
+                            const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                                qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                                tempoSrc = 'metronome';
+                            }
                         }
                     }
                     if (qbpm !== null) {
-                        events.push({ k: 'tempo', rel: cursor, qbpm, src: tempoSrc });
+                        const offsetTicks = directionTempoOffsetTicks(child, offsetDivisions);
+                        events.push({ k: 'tempo', rel: cursor, offsetTicks, qbpm, src: tempoSrc });
                     }
 
                     const wordsForTempo = child.getElementsByTagName('words').item(0) as Elem | null;
@@ -774,6 +1883,13 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     }
                     break;
                 }
+                case 'sound': {
+                    const qbpm = standaloneSoundTempo(child);
+                    if (qbpm !== null) {
+                        events.push({ k: 'tempo', rel: cursor, qbpm, src: 'sound' });
+                    }
+                    break;
+                }
                 case 'backup': {
                     const dur = childInt(child, 'duration') ?? 0;
                     cursor = Math.max(0, cursor - ticksOf(dur, divisions));
@@ -782,6 +1898,12 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                 case 'forward': {
                     const dur = childInt(child, 'duration') ?? 0;
                     cursor += ticksOf(dur, divisions);
+                    const voice = childText(child, 'voice');
+                    if (voice) {
+                        extendVoice(voice, cursor);
+                    } else {
+                        unnamedForwardEnd = Math.max(unnamedForwardEnd, cursor);
+                    }
                     maxCursor = Math.max(maxCursor, cursor);
                     break;
                 }
@@ -794,9 +1916,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                             repeat.repeatForward = true;
                         } else if (direction === 'backward') {
                             repeat.repeatBackward = true;
-                            const times = Number.parseInt(repeatEl.getAttribute('times') ?? '', 10);
-                            if (Number.isFinite(times) && times >= 2 && times <= 16) {
-                                repeat.repeatTimes = times;
+                            if (repeatEl.hasAttribute('times') && repeat.repeatTimes !== null) {
+                                repeat.repeatTimes = parseRepeatTimes(repeatEl.getAttribute('times') ?? '');
                             }
                         }
                     }
@@ -804,11 +1925,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     if (endingEl) {
                         const type = (endingEl.getAttribute('type') ?? '').toLowerCase();
                         if (type === 'start') {
-                            // "1, 2" or "1,3" — the passes this bracket covers.
-                            const passes = (endingEl.getAttribute('number') ?? '')
-                                .split(',')
-                                .map((part) => Number.parseInt(part.trim(), 10))
-                                .filter((n) => Number.isFinite(n) && n > 0);
+                            const passes = passNumbers(endingEl.getAttribute('number'));
                             repeat.endingStart = passes.length > 0 ? passes : [1];
                         } else if (type === 'stop' || type === 'discontinue') {
                             // "discontinue" is an open-ended bracket; for playback
@@ -819,59 +1936,90 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     break;
                 }
                 case 'note': {
+                    const isCue = firstChild(child, 'cue') !== null;
                     if (firstChild(child, 'grace')) {
-                        const gracePitch = firstChild(child, 'pitch');
-                        const graceMidi = gracePitch ? midiFromPitch(gracePitch) : null;
-                        if (graceMidi !== null) {
-                            events.push({
-                                k: 'grace',
-                                rel: cursor,
-                                midi: graceMidi,
-                                staff: childInt(child, 'staff') ?? 1,
-                            });
+                        if (!isCue) {
+                            const gracePitch = firstChild(child, 'pitch');
+                            const graceMidi = gracePitch ? midiFromPitch(gracePitch) : null;
+                            if (graceMidi !== null) {
+                                events.push({
+                                    k: 'grace',
+                                    rel: cursor,
+                                    midi: graceMidi,
+                                    staff: childInt(child, 'staff') ?? 1,
+                                    voice: childText(child, 'voice') ?? '1',
+                                });
+                            }
                         }
                         break;
                     }
                     const isChord = firstChild(child, 'chord') !== null;
                     const durTicks = ticksOf(childInt(child, 'duration') ?? 0, divisions);
                     const start = isChord ? lastNoteStart : cursor;
-                    const isRest = firstChild(child, 'rest') !== null;
+                    const restEl = firstChild(child, 'rest');
+                    const isRest = restEl !== null || isCue;
+                    const namedVoice = childText(child, 'voice');
+                    const voice = namedVoice ?? '1';
+                    extendVoice(voice, start + durTicks);
 
                     const noteStaff = childInt(child, 'staff') ?? 1;
-                    let arts = lastArts.get(noteStaff) ?? PLAIN_ART;
                     if (!isChord) {
-                        // A slur's LAST note is its release, so it is not "under"
-                        // the slur for gating — that is what lets a phrase end.
-                        const slurs = slurTypesOf(child);
-                        const starts = slurs.filter((t) => t === 'start').length;
-                        const stops = slurs.filter((t) => t === 'stop').length;
-                        const depth = slurDepth.get(noteStaff) ?? 0;
-                        const underSlur = (depth > 0 || starts > 0) && stops === 0;
-                        slurDepth.set(noteStaff, Math.max(0, depth + starts - stops));
-                        arts = articulationOf(markNames(child, 'articulations'), underSlur);
-                        // Chord members carry the marking of the note they hang off.
-                        lastArts.set(noteStaff, arts);
+                        slot = {
+                            order: slurSlots.length,
+                            measure: index,
+                            rel: start,
+                            staff: noteStaff,
+                            voice: namedVoice || null,
+                            slurs: isCue ? [] : slurMarksOf(child),
+                            tones: [],
+                        };
+                        slurSlots.push(slot);
                     }
 
-                    if (!isRest && durTicks > 0) {
+                    if (!isRest) {
+                        if (!namedVoice) {
+                            const positions = unvoicedByStaff.get(noteStaff) ?? [];
+                            positions.push({ measure: index, rel: start });
+                            unvoicedByStaff.set(noteStaff, positions);
+                        }
+                        const arts: ArtSet = { gate: GATE_DEFAULT, boost: 0 };
+                        (slot?.tones ?? orphanChordTones).push({ marks: markNames(child, 'articulations'), arts });
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
-                        if (midi !== null) {
-                            const tieTypes = childElements(child, 'tie').map((tie) => tie.getAttribute('type'));
+                        if (midi !== null && durTicks > 0) {
+                            if (isUncertainTimedNote(child)) {
+                                ctx.warnings.add('uncertain_timed_note');
+                                noteWarnings.push({ code: 'uncertain_timed_note', rel: start });
+                            }
                             events.push({
                                 k: 'note',
                                 rel: start,
                                 dur: durTicks,
                                 midi,
                                 staff: noteStaff,
-                                voice: childText(child, 'voice') ?? '1',
+                                voice,
                                 chord: isChord,
-                                tieStart: tieTypes.includes('start'),
-                                tieStop: tieTypes.includes('stop'),
+                                tieStart: tiePasses(child, 'start'),
+                                tieStop: tiePasses(child, 'stop'),
+                                tieLimited: childElements(child, 'tie').some((tie) => tie.hasAttribute('time-only')),
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
                             });
+                        } else if (midi !== null) {
+                            ctx.warnings.add('missing_duration');
+                        } else if (pitch !== null) {
+                            ctx.warnings.add('dropped_pitch');
+                            noteWarnings.push({ code: 'dropped_pitch', rel: start });
                         }
+                    } else if (
+                        restEl !== null &&
+                        !isCue &&
+                        !isChord &&
+                        durTicks > 0 &&
+                        hasValidDuration(child) &&
+                        hasVisibleRestFermata(child, restEl)
+                    ) {
+                        events.push({ k: 'restFermata', rel: start, dur: durTicks });
                     }
                     if (!isChord) {
                         lastNoteStart = start;
@@ -885,6 +2033,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             }
         }
 
+        articulate(orphanChordTones, false);
+
         const numberAttr = measure.getAttribute('number');
         const parsedNumber = numberAttr ? Number.parseInt(numberAttr, 10) : NaN;
         const displayNumber: number = Number.isFinite(parsedNumber) ? parsedNumber : (runningNumber ?? 0) + 1;
@@ -896,17 +2046,18 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             isPickup: measure.getAttribute('implicit') === 'yes' || displayNumber === 0,
             contentTicks: maxCursor,
             sig: { ...currentSig },
+            meters,
+            voiceEnds,
+            unnamedForwardEnd,
             events,
+            noteWarnings,
             repeat,
         });
     }
 
+    resolveSlurs(slurSlots, unvoicedByStaff);
     return raws;
 };
-
-/** Notated bar length of a signature, in ticks. */
-const barTicksOf = (sig: { num: number; den: number }): number =>
-    Math.max(1, Math.round(sig.num * ((TICKS_PER_QUARTER * 4) / sig.den)));
 
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
@@ -925,7 +2076,14 @@ const METER_RATIOS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 const MAX_METER_NUM = 32;
-const VALID_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
+const OPENING_METER_DENOMINATORS = new Set([1, 2, 4, 8, 16, 32]);
+const CORRECTION_DENOMINATORS = new Set([1, 2, 4, 8, 16]);
+
+const isUsableMeter = (ev: TimeEvent): boolean =>
+    ev.rel === 0 && ev.exact && ev.num > 0 && ev.num <= MAX_METER_NUM && OPENING_METER_DENOMINATORS.has(ev.den);
+
+const opensWithUsableMeter = (raw: RawMeasure | undefined): boolean =>
+    raw?.events.some((ev) => ev.k === 'time' && isUsableMeter(ev)) ?? false;
 
 /** Apply a ratio to a signature, preferring to move the numerator. */
 const resignature = (
@@ -941,7 +2099,7 @@ const resignature = (
     }
     if ((sig.den * rd) % rn === 0) {
         const den = (sig.den * rd) / rn;
-        if (VALID_DENOMINATORS.has(den)) {
+        if (CORRECTION_DENOMINATORS.has(den)) {
             return { num: sig.num, den };
         }
     }
@@ -955,6 +2113,7 @@ interface MeterVerdict {
     to: number;
     sig: { num: number; den: number };
     corrected: boolean;
+    suspect: boolean;
 }
 
 const MIN_METER_VOTES = 8;
@@ -977,14 +2136,9 @@ const MIN_OVER_MODAL_COUNT = 6;
  * bar, so a genuinely correct signature is seldom exceeded; a wrong one is
  * exceeded constantly, and those excesses cluster at the true bar length.
  */
-const judgeSpan = (
-    raws: readonly RawMeasure[],
-    from: number,
-    to: number,
-    warnings: Set<string>,
-): MeterVerdict => {
+const judgeSpan = (raws: readonly RawMeasure[], from: number, to: number, warnings: Set<string>): MeterVerdict => {
     const declared = raws[from]?.sig ?? { num: 4, den: 4 };
-    const fallback: MeterVerdict = { from, to, sig: declared, corrected: false };
+    const fallback: MeterVerdict = { from, to, sig: declared, corrected: false, suspect: false };
     const expected = barTicksOf(declared);
 
     // Pickups are legitimately short, and so is the final bar of a part.
@@ -1030,10 +2184,10 @@ const judgeSpan = (
     if (!corrected) {
         // Noticed and did not act — worth far more to the reader than silence.
         warnings.add('meter_suspect');
-        return fallback;
+        return { ...fallback, suspect: true };
     }
     warnings.add('meter_corrected');
-    return { from, to, sig: corrected, corrected: true };
+    return { from, to, sig: corrected, corrected: true, suspect: false };
 };
 
 /**
@@ -1070,98 +2224,6 @@ const effectiveSigs = (raws: readonly RawMeasure[], verdicts: readonly MeterVerd
     return sigs;
 };
 
-type TempoMark =
-    | { tick: number; kind: 'abs'; bpm: number; src: 'sound' | 'metronome' | 'word' }
-    | { tick: number; kind: 'rit' | 'accel' | 'atempo' };
-
-/**
- * Turn tempo marks into a stepwise map.
- *
- * Gradual changes are pre-discretized here, one point per beat, rather than
- * represented as ramps in the schema. That keeps the reader's tick-to-seconds
- * conversion a plain prefix sum — exactly invertible, with no closed-form
- * integral to get wrong — and puts the only awkward arithmetic somewhere it can
- * be tested in isolation. At one point per beat the steps are inaudible.
- */
-const resolveTempos = (
-    marks: readonly TempoMark[],
-    endTick: number,
-    barTicksAt: (tick: number) => number,
-    beatTicksAt: (tick: number) => number,
-    warnings: Set<string>,
-): ScoreTempo[] => {
-    // A printed number anywhere in the movement beats a word everywhere in it.
-    const hasPrinted = marks.some((m) => m.kind === 'abs' && m.src !== 'word');
-    const usable = marks
-        .filter((m) => !(m.kind === 'abs' && m.src === 'word' && hasPrinted))
-        .slice()
-        .sort((a, b) => a.tick - b.tick);
-    if (usable.length === 0) {
-        return [];
-    }
-    if (usable.some((m) => m.kind === 'abs' && m.src === 'word')) {
-        warnings.add('tempo_inferred');
-    }
-
-    const out: ScoreTempo[] = [];
-    const push = (tick: number, bpm: number, src?: ScoreTempo['src']): void => {
-        const rounded = Math.round(Math.min(400, Math.max(10, bpm)));
-        const last = out[out.length - 1];
-        if (last && last.tick === tick) {
-            last.bpm = rounded;
-            return;
-        }
-        if (last && last.bpm === rounded) {
-            return;
-        }
-        out.push({ tick, bpm: rounded, ...(src ? { src } : {}) });
-    };
-
-    let current: number | null = null;
-    /** The last tempo that was actually printed — what "a tempo" returns to. */
-    let steady: number | null = null;
-
-    for (let i = 0; i < usable.length; i++) {
-        const mark = usable[i];
-        if (!mark) {
-            continue;
-        }
-        if (mark.kind === 'abs') {
-            push(mark.tick, mark.bpm, mark.src);
-            current = mark.bpm;
-            steady = mark.bpm;
-            continue;
-        }
-        if (mark.kind === 'atempo') {
-            if (steady !== null) {
-                push(mark.tick, steady, 'ramp');
-                current = steady;
-            }
-            continue;
-        }
-        if (current === null) {
-            // A rit. before any tempo is known has nothing to bend.
-            continue;
-        }
-        const next = usable[i + 1];
-        const limit = mark.tick + GRADUAL_TEMPO_BARS * barTicksAt(mark.tick);
-        const spanEnd = Math.min(endTick, limit, next ? next.tick : Number.POSITIVE_INFINITY);
-        const step = Math.max(1, beatTicksAt(mark.tick));
-        const from: number = current;
-        const target: number = from * (mark.kind === 'rit' ? RITARDANDO_FACTOR : ACCELERANDO_FACTOR);
-        // Reach the target on the LAST beat inside the span, not at its edge:
-        // a rit. is at its slowest just before the a tempo, and a point sitting
-        // exactly on the next mark would be overwritten by it anyway.
-        const reachBy = Math.max(step, spanEnd - mark.tick - step);
-        for (let tick = mark.tick + step; tick < spanEnd; tick += step) {
-            const progress = Math.min(1, (tick - mark.tick) / reachBy);
-            push(tick, from + (target - from) * progress, 'ramp');
-        }
-        current = target;
-    }
-    return out;
-};
-
 /** Where a measure sits once padding is settled. */
 interface MeasurePlacement {
     tick: number;
@@ -1178,9 +2240,11 @@ interface MeasurePlacement {
 const placeMeasures = (
     raws: readonly RawMeasure[],
     sigs: ReadonlyArray<{ num: number; den: number }>,
+    fills: readonly BarFill[],
     ctx: PartContext,
 ): MeasurePlacement[] => {
     const out: MeasurePlacement[] = [];
+    const underfull = underfullBars(fills);
     let measureStart = ctx.tickOffset;
 
     for (let pos = 0; pos < raws.length; pos++) {
@@ -1210,7 +2274,7 @@ const placeMeasures = (
             }
         } else if (length <= 0) {
             length = expected;
-        } else if (!raw.isPickup && length < expected) {
+        } else if (underfull.has(pos)) {
             pad = expected - length;
             ctx.warnings.add('measure_underfull');
             length = expected;
@@ -1223,6 +2287,122 @@ const placeMeasures = (
         measureStart += length;
     }
     return out;
+};
+
+const MAX_OVERRUN_BRIDGE_TICKS = 480;
+
+const endOf = (note: NoteEvent): number => note.rel + note.dur;
+
+const notesIn = (raw: RawMeasure): NoteEvent[] => raw.events.filter((ev) => ev.k === 'note');
+
+const printsRepeat = ({ repeat }: RawMeasure): boolean =>
+    repeat.repeatForward || repeat.repeatBackward || repeat.endingStart !== null || repeat.endingStop;
+
+const oneVoiceSoundsFrom = (raw: RawMeasure, from: number): boolean => {
+    const reached = new Map<string, number>();
+    for (const note of notesIn(raw).sort((a, b) => a.rel - b.rel)) {
+        const end = reached.get(note.voice) ?? from;
+        if (note.rel <= end) {
+            reached.set(note.voice, Math.max(end, endOf(note)));
+        }
+    }
+    return [...reached.values()].some((end) => end >= raw.contentTicks);
+};
+
+/** The bar length of each staff with notes in this bar. */
+const metersSounding = (raw: RawMeasure): Array<number | null> =>
+    notesIn(raw).map(({ staff }) => {
+        const own = raw.meters.own.get(staff);
+        return own === undefined ? raw.meters.shared : own;
+    });
+
+/**
+ * The lead part's tie starts that end at their bar's nominal barline while
+ * another voice delays the next downbeat, each with the ticks of that delay.
+ * Anything ambiguous is left out, and its tie then adds only written lengths.
+ */
+const findOverrunBridges = (lead: PartResult, secondaries: readonly PartResult[]): Map<NoteEvent, number> => {
+    const bridges = new Map<NoteEvent, number>();
+    const parts = [lead, ...secondaries];
+    if (parts.some(({ raws }) => raws.some(printsRepeat))) {
+        return bridges;
+    }
+    const { raws } = lead;
+    const tickOf = (part: PartResult, pos: number): number => part.measures[pos]?.tick ?? 0;
+
+    /** Whether another note of the pitch is played or written at any point of the longer tie. */
+    const pitchRecurs = (start: NoteEvent, stop: NoteEvent, pos: number): boolean => {
+        const from = tickOf(lead, pos) + start.rel;
+        const to = tickOf(lead, pos + 1) + endOf(stop);
+        const overlaps = (tick: number, length: number): boolean => tick < to && tick + length > from;
+        const played = parts.flatMap(({ notes }) => notes.filter((n) => n.p === start.midi && overlaps(n.t, n.d)));
+        const writtenBeside = (part: PartResult): boolean =>
+            part.raws.some((raw, at) =>
+                notesIn(raw).some(
+                    (note) =>
+                        note.midi === start.midi &&
+                        note !== start &&
+                        note !== stop &&
+                        overlaps(tickOf(part, at) + note.rel, note.dur),
+                ),
+            );
+        // The tied note itself is the one that is always played.
+        return played.length > 1 || parts.some(writtenBeside);
+    };
+    const hasRivalStop = (stop: NoteEvent, pos: number): boolean =>
+        parts.some((part) =>
+            part.raws[pos]?.events.some(
+                (ev) => ev.k === 'note' && ev.midi === stop.midi && part.unmatchedStops.has(ev),
+            ),
+        );
+
+    for (const { from, to, sig, corrected, suspect } of lead.meterVerdicts) {
+        const expected = barTicksOf(sig);
+        for (let pos = from; pos <= to && !corrected && !suspect; pos++) {
+            const raw = raws[pos];
+            const next = raws[pos + 1];
+            if (!raw || !next || raw.isPickup || next.isPickup) {
+                continue;
+            }
+            const overrun = raw.contentTicks - expected;
+            if (overrun <= TIE_SLACK_TICKS || overrun > MAX_OVERRUN_BRIDGE_TICKS) {
+                continue;
+            }
+            if (metersSounding(raw).some((ticks) => ticks !== expected) || metersSounding(next).includes(null)) {
+                continue;
+            }
+            for (const start of notesIn(raw)) {
+                const stop = notesIn(next).find(
+                    (note) =>
+                        note.rel === 0 &&
+                        note.midi === start.midi &&
+                        note.staff === start.staff &&
+                        note.voice === start.voice &&
+                        note.tieStop === true &&
+                        note.tieStart === false,
+                );
+                if (!stop || start.tieStart !== true || start.tieStop !== false || endOf(start) !== expected) {
+                    continue;
+                }
+                const ownVoiceIsDone = raw.voiceEnds.get(start.voice) === expected && raw.unnamedForwardEnd <= expected;
+                const graceIntervenes =
+                    raw.events.some((ev) => ev.k === 'grace' && ev.voice === start.voice && ev.rel >= expected) ||
+                    next.events.some((ev) => ev.k === 'grace' && ev.voice === start.voice && ev.rel === 0);
+                if (
+                    !start.tieLimited &&
+                    !stop.tieLimited &&
+                    ownVoiceIsDone &&
+                    !graceIntervenes &&
+                    oneVoiceSoundsFrom(raw, expected) &&
+                    !pitchRecurs(start, stop, pos) &&
+                    !hasRivalStop(stop, pos + 1)
+                ) {
+                    bridges.set(start, overrun);
+                }
+            }
+        }
+    }
+    return bridges;
 };
 
 /**
@@ -1333,9 +2513,7 @@ const buildRamps = (
         } else {
             const grown = vFrom * (span.dir === 'crescendo' ? HAIRPIN_GROWTH : HAIRPIN_DECAY);
             vTo = roundVelocity(
-                span.dir === 'crescendo'
-                    ? clampVelocity(grown)
-                    : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
+                span.dir === 'crescendo' ? clampVelocity(grown) : Math.max(HAIRPIN_FLOOR, clampVelocity(grown)),
             );
             // Materialise the arrival, so the very next note holds it instead of
             // snapping back to where the hairpin started.
@@ -1497,7 +2675,7 @@ const resolveDynamics = (
     /** Staves that have been given a dynamic of their own, and keep it. */
     const independent = new Set<number>();
 
-    for (let i = 0; i < marks.length; ) {
+    for (let i = 0; i < marks.length;) {
         const first = marks[i];
         if (!first) {
             break;
@@ -1577,6 +2755,16 @@ const resolveDynamics = (
     return { curves, accents };
 };
 
+interface PendingGrace {
+    /** Where it is written, in ticks from the barline. */
+    rel: number;
+    midi: number;
+    hand: 0 | 1;
+    staff: number;
+    voice: string;
+    writtenIn: { tick: number; dTicks: number; atoms: TieAtom[] };
+}
+
 /**
  * Pass 2 — assign absolute ticks, merge ties, pad, and resolve velocities.
  * Events are walked in document order, which is what dynamics currently key off;
@@ -1584,23 +2772,52 @@ const resolveDynamics = (
  * (tick, staff) lookup without touching the scanner again.
  */
 const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult => {
-    const notes: ScoreNote[] = [];
+    const openingMeterUnverified = !opensWithUsableMeter(raws[0]);
+    const merger = createTieMerger(ctx.tickOffset);
+    const measureTies: MeasureTieData[] = [];
+    const unmatchedStops = new Set<NoteEvent>();
     const measures: Array<{ n: number; tick: number; dTicks: number }> = [];
     const timeSignatures: ScoreTimeSig[] = [];
     const keySignatures: ScoreKeySig[] = [];
     const clefs: ScoreClef[] = [];
-    const tempoMarks: TempoMark[] = [];
+    const tempoBars: TempoBar[] = [];
     const holds: ScoreHold[] = [];
+    const restHolds: ScoreHold[] = [];
 
     /** Grace notes buffered until their principal note arrives. */
-    let pendingGraces: Array<{ midi: number; hand: 0 | 1 }> = [];
-    /** Ties still waiting for their stop, keyed by staff:voice:midi. */
-    const openTies = new Map<string, ScoreNote>();
+    let pendingGraces: PendingGrace[] = [];
+    /** The tick a grace note is written at. A bar can overrun its barline, but no grace note leads out of it later. */
+    const writtenAt = ({ rel, writtenIn }: PendingGrace, mainIn?: PendingGrace['writtenIn']): number =>
+        writtenIn.tick + (writtenIn === mainIn ? rel : Math.min(rel, writtenIn.dTicks));
+    /** `main` is the tick of the main note, or of the rest that `grace` leads into; `lead.at` is a tick too. */
+    const crush = (grace: PendingGrace, main: number, sustained: number | undefined, lead: GraceLead): TieAtom => ({
+        rel: main - grace.writtenIn.tick,
+        grace: { ...lead, at: lead.at - grace.writtenIn.tick },
+        dur: GRACE_TICKS,
+        p: grace.midi,
+        h: grace.hand,
+        v: roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) * 0.8)),
+        gate: GATE_LEGATO,
+        tieStart: false,
+        tieStop: false,
+        part: ctx.partId,
+        staff: grace.staff,
+        voice: grace.voice,
+    });
 
     // Secondary parts take their barlines from the lead, so only the lead's
     // signatures are worth second-guessing.
-    const sigs = ctx.timeline ? raws.map((raw) => raw.sig) : effectiveSigs(raws, reconcileMeter(raws, ctx.warnings));
-    const placements = placeMeasures(raws, sigs, ctx);
+    const verdicts = ctx.timeline ? [] : reconcileMeter(raws, ctx.warnings);
+    const sigs = effectiveSigs(raws, verdicts);
+    const barFills = raws.map((raw, pos): BarFill => ({
+        opensMovement: pos === 0,
+        contentTicks: raw.contentTicks,
+        expectedTicks: barTicksOf(sigs[pos] ?? raw.sig),
+        isPickup: raw.isPickup,
+        repeatForward: raw.repeat.repeatForward,
+        repeatBackward: raw.repeat.repeatBackward,
+    }));
+    const placements = placeMeasures(raws, sigs, barFills, ctx);
 
     let staffCount = 1;
     for (const raw of raws) {
@@ -1612,6 +2829,31 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     }
     const { curves, accents } = resolveDynamics(raws, placements, sigs, staffCount, ctx.warnings);
     const curveFor = (staff: number): DynamicCurve | undefined => curves.get(staff) ?? curves.get(1);
+    const mainNote = (ev: NoteEvent, measureStart: number): TieAtom => {
+        const start = measureStart + ev.rel;
+        const sustained = velocityAt(curveFor(ev.staff), start);
+        // Velocity is now a pure function of (staff, tick), so every
+        // member of a chord gets the same value for free. An sf-family
+        // direction and a printed accent on the same attack take the
+        // LARGER boost, never the sum — stacking them overshoots.
+        const boost = Math.max(accents.has(`${ev.staff}:${start}`) ? 0.2 : 0, ev.arts.boost);
+        const velocity = boost > 0 ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost)) : sustained;
+        const overrunBridge = ctx.overrunBridges?.get(ev);
+        return {
+            rel: ev.rel,
+            dur: ev.dur,
+            p: ev.midi,
+            h: ev.staff >= 2 ? 1 : ctx.fallbackHand,
+            ...(velocity !== undefined ? { v: velocity } : {}),
+            gate: ev.arts.gate,
+            tieStart: ev.tieStart,
+            tieStop: ev.tieStop,
+            part: ctx.partId,
+            staff: ev.staff,
+            voice: ev.voice,
+            ...(overrunBridge !== undefined ? { overrunBridge } : {}),
+        };
+    };
 
     for (let pos = 0; pos < raws.length; pos++) {
         const raw = raws[pos];
@@ -1621,6 +2863,21 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         }
         const sig = sigs[pos] ?? raw.sig;
         const measureStart = place.tick;
+        const atoms: TieAtom[] = [];
+        const tempoMarks: TempoBar['marks'] = [];
+        const written = { tick: measureStart, dTicks: place.dTicks, atoms };
+        merger.startBar({
+            tick: measureStart,
+            pass: 1,
+            seamBefore: false,
+            nextJump: Infinity,
+            runEnd: Infinity,
+            stops: raw.events.flatMap((ev) => (ev.k === 'note' ? [{ ...ev, p: ev.midi, part: ctx.partId }] : [])),
+        });
+        const mainNotes = new Map(
+            raw.events.flatMap((ev) => (ev.k === 'note' ? [[ev, mainNote(ev, measureStart)] as const] : [])),
+        );
+        const continued = merger.mergeBarNotes([...mainNotes.values()]);
 
         for (const ev of raw.events) {
             switch (ev.k) {
@@ -1656,11 +2913,13 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     break;
                 }
                 case 'tempo': {
-                    tempoMarks.push({ tick: measureStart + ev.rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
+                    const target = ev.rel + (ev.offsetTicks ?? 0);
+                    const rel = target >= 0 && target < place.dTicks ? target : ev.rel;
+                    tempoMarks.push({ rel, kind: 'abs', bpm: ev.qbpm, src: ev.src });
                     break;
                 }
                 case 'gradual': {
-                    tempoMarks.push({ tick: measureStart + ev.rel, kind: ev.kind });
+                    tempoMarks.push({ rel: ev.rel, kind: ev.kind });
                     break;
                 }
                 case 'dyn':
@@ -1669,131 +2928,89 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     break;
                 case 'grace': {
                     // Buffer graces; they crush in just before their principal.
-                    if (pendingGraces.length < 8) {
+                    if (pendingGraces.filter((grace) => grace.voice === ev.voice).length < 8) {
                         pendingGraces.push({
+                            rel: ev.rel,
                             midi: ev.midi,
                             hand: ev.staff >= 2 ? 1 : ctx.fallbackHand,
+                            staff: ev.staff,
+                            voice: ev.voice,
+                            writtenIn: written,
                         });
                     }
                     break;
                 }
                 case 'note': {
                     const start = measureStart + ev.rel;
-                    const hand: 0 | 1 = ev.staff >= 2 ? 1 : ctx.fallbackHand;
-                    const tieKey = `${ev.staff}:${ev.voice}:${ev.midi}`;
-
-                    // A tie-stop must continue a note of the same pitch that ends
-                    // exactly where this one starts. Match by key first, but fall
-                    // back on that musical adjacency — Audiveris renumbers voices
-                    // across system breaks, and a missed merge re-attacks a held note.
-                    const resolveOpenTie = (): string | null => {
-                        if (openTies.has(tieKey)) {
-                            return tieKey;
-                        }
-                        let crossStaff: string | null = null;
-                        for (const [key, open] of openTies) {
-                            const parts = key.split(':');
-                            if (parts[2] !== String(ev.midi) || Math.abs(open.t + open.d - start) > 2) {
-                                continue;
-                            }
-                            if (parts[0] === String(ev.staff)) {
-                                return key;
-                            }
-                            crossStaff = crossStaff ?? key;
-                        }
-                        return crossStaff;
-                    };
-
-                    const openKey = ev.tieStop ? resolveOpenTie() : null;
-                    if (openKey) {
-                        const open = openTies.get(openKey);
-                        if (open) {
-                            open.d += ev.dur;
-                            openTies.delete(openKey);
-                            if (ev.tieStart) {
-                                // Chain continues under this note's identity.
-                                openTies.set(tieKey, open);
-                            } else {
-                                // A tie chain is one sounding event: gate it once,
-                                // here, from the marking that closes it. Doing it
-                                // per link would also corrupt resolveOpenTie above,
-                                // which matches on where an open note ENDS.
-                                open.d = gateDuration(open.d, ev.arts.gate);
-                            }
-                        }
+                    const atom = mainNotes.get(ev)!;
+                    atoms.push(atom);
+                    if (continued.has(atom)) {
                         break;
                     }
+                    if (ev.tieStop !== false) {
+                        unmatchedStops.add(ev);
+                    }
 
-                    const sustained = velocityAt(curveFor(ev.staff), start);
-                    if (!ev.chord && pendingGraces.length > 0) {
+                    if (!ev.chord) {
                         // Crush buffered graces just before this attack, stealing
                         // time from what came before (they may reach back across
-                        // the barline — that's correct).
-                        const count = pendingGraces.length;
-                        pendingGraces.forEach((grace, i) => {
-                            notes.push({
-                                t: Math.max(ctx.tickOffset, start - GRACE_TICKS * (count - i)),
-                                d: GRACE_TICKS,
-                                p: grace.midi,
-                                h: grace.hand,
-                                v: roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) * 0.8)),
+                        // the barline — that's correct). A <backup> can put another
+                        // voice's earlier note next; that is not their main note.
+                        const leadsHere = (grace: PendingGrace): boolean => writtenAt(grace, written) <= start;
+                        const graces = pendingGraces.filter(leadsHere);
+                        const sustained = velocityAt(curveFor(ev.staff), start);
+                        graces.forEach((grace, i) => {
+                            const graceAtom = crush(grace, start, sustained, {
+                                at: writtenAt(grace, written),
+                                place: graces.length - i,
+                                count: graces.length,
+                                attached: true,
                             });
+                            // A grace note repeats with the bar it is written in, which a jump
+                            // can part from the bar its main note is in.
+                            grace.writtenIn.atoms.push(graceAtom);
+                            merger.attack(graceAtom, grace.writtenIn.tick);
                         });
-                        pendingGraces = [];
+                        pendingGraces = pendingGraces.filter((grace) => !leadsHere(grace));
                     }
-                    // Velocity is now a pure function of (staff, tick), so every
-                    // member of a chord gets the same value for free. An sf-family
-                    // direction and a printed accent on the same attack take the
-                    // LARGER boost, never the sum — stacking them overshoots.
-                    const boost = Math.max(accents.has(`${ev.staff}:${start}`) ? 0.2 : 0, ev.arts.boost);
-                    const velocity =
-                        boost > 0
-                            ? roundVelocity(clampVelocity((sustained ?? DEFAULT_VELOCITY) + boost))
-                            : sustained;
-                    const note: ScoreNote = {
-                        t: start,
-                        // Held notes are gated when their chain closes, not here.
-                        d: ev.tieStart ? ev.dur : gateDuration(ev.dur, ev.arts.gate),
-                        p: ev.midi,
-                        h: hand,
-                        ...(velocity !== undefined ? { v: velocity } : {}),
-                    };
-                    notes.push(note);
                     if (ev.fermata) {
                         // Hold on ARRIVING at the onset, so the note itself still
                         // starts on time and everything sounding across it rings on.
-                        holds.push({ tick: start, beats: Math.min(4, Math.max(0.5, ev.dur / TICKS_PER_QUARTER)) });
-                    }
-                    if (ev.tieStart) {
-                        openTies.set(tieKey, note);
+                        holds.push({ tick: start, beats: holdBeats(ev.dur) });
                     }
                     break;
                 }
+                case 'restFermata':
+                    restHolds.push({ tick: measureStart + ev.rel, beats: holdBeats(ev.dur) });
+                    break;
                 default:
                     break;
             }
         }
 
-        // Extend open ties across inserted padding so a tie-stop in the next bar
-        // still lands after the real sounding content, not inside the pad.
-        if (place.pad > 0) {
-            for (const open of openTies.values()) {
-                open.d += place.pad;
-            }
-        }
+        const pads = place.pad > 0 ? [{ part: ctx.partId, pad: place.pad }] : [];
+        merger.endBar(pads);
+        measureTies.push({ atoms, pads });
 
         measures.push({ n: raw.n, tick: place.tick, dTicks: place.dTicks });
+        tempoBars.push({ opensMovement: tempoBars.length === 0, dTicks: place.dTicks, sig, marks: tempoMarks });
     }
-
-    // A tie whose stop was never engraved never reached its gating point. Close
-    // it out with the plain gate so it does not sound longer than its neighbours.
-    for (const open of openTies.values()) {
-        open.d = gateDuration(open.d, GATE_DEFAULT);
-    }
+    const openTiesAtEnd = merger.finish();
 
     if (pendingGraces.length > 0) {
         // Graces with no principal note to attach to (OMR tail damage).
         ctx.warnings.add('grace_notes_skipped');
+        // A repeat can still jump from one back to a main note. It then sounds where it
+        // is written, so that a rest after it stays silent.
+        for (const grace of pendingGraces) {
+            const at = writtenAt(grace);
+            const together = pendingGraces.filter((other) => writtenAt(other) === at);
+            const place = together.length - together.indexOf(grace);
+            const sustained = velocityAt(curveFor(grace.staff), at - GRACE_TICKS * place);
+            grace.writtenIn.atoms.push(
+                crush(grace, at, sustained, { at, place, count: together.length, attached: false }),
+            );
+        }
     }
 
     if (timeSignatures.length === 0 && !ctx.timeline) {
@@ -1801,46 +3018,28 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         timeSignatures.push({ tick: ctx.tickOffset, num: finalSig.num, den: finalSig.den });
     }
 
-    const lastMeasure = measures[measures.length - 1];
-    const endTick = lastMeasure ? lastMeasure.tick + lastMeasure.dTicks : ctx.tickOffset;
-    const sigAtTick = (tick: number): { num: number; den: number } => {
-        for (let pos = measures.length - 1; pos >= 0; pos--) {
-            if ((measures[pos]?.tick ?? 0) <= tick) {
-                return sigs[pos] ?? { num: 4, den: 4 };
-            }
-        }
-        return sigs[0] ?? { num: 4, den: 4 };
-    };
-    const tempos = ctx.timeline
-        ? []
-        : resolveTempos(
-              tempoMarks,
-              endTick,
-              (tick) => barTicksOf(sigAtTick(tick)),
-              (tick) => Math.round((TICKS_PER_QUARTER * 4) / sigAtTick(tick).den),
-              ctx.warnings,
-          );
-
-    // Dedupe holds: a fermata over a chord is one pause, not one per note.
-    const holdByTick = new Map<number, ScoreHold>();
-    for (const hold of holds) {
-        const existing = holdByTick.get(hold.tick);
-        if (!existing || hold.beats > existing.beats) {
-            holdByTick.set(hold.tick, hold);
-        }
-    }
+    const { tempos, facts: tempoFacts } = resolveTempos(ctx.timeline ? [] : tempoBars, ctx.tickOffset, ctx.warnings);
 
     return {
-        notes,
+        raws,
+        meterVerdicts: verdicts,
+        unmatchedStops,
+        notes: merger.notes,
         measures,
         timeSignatures,
         keySignatures,
         clefs,
         tempos,
-        holds: [...holdByTick.values()].sort((a, b) => a.tick - b.tick),
+        holds: longestHoldPerTick(holds),
+        restHolds: longestHoldPerTick(restHolds),
+        tempoFacts,
+        tempoBars,
+        barFills,
         repeats: raws.map((raw) => raw.repeat),
+        measureTies,
         defaultBpm: tempos[0]?.bpm ?? null,
-        openTiesAtEnd: openTies.size,
+        openTiesAtEnd,
+        openingMeterUnverified,
     };
 };
 
@@ -1875,6 +3074,130 @@ const beatUnitToQuarters = (metronome: Elem | null): number => {
     return factor;
 };
 
+const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
+
+type DyadicQuarters = { num: bigint; shift: number };
+type PositiveDecimal = { digits: bigint; scale: number };
+
+const addDyadic = (a: DyadicQuarters, b: DyadicQuarters): DyadicQuarters =>
+    a.shift >= b.shift
+        ? { num: a.num + (b.num << BigInt(a.shift - b.shift)), shift: a.shift }
+        : { num: (a.num << BigInt(b.shift - a.shift)) + b.num, shift: b.shift };
+
+const hasNonWhitespaceText = (parent: Elem): boolean => {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+        const node = parent.childNodes[i];
+        if (node && (node.nodeType === 3 || node.nodeType === 4) && !XML_WHITESPACE_RE.test(node.nodeValue ?? '')) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): DyadicQuarters | null => {
+    const raw = unitEl.textContent ?? '';
+    if (childElements(unitEl).length > 0 || NON_XML_SPACE_RE.test(raw)) {
+        return null;
+    }
+    const unit = raw.trim().toLowerCase();
+    const base = Object.hasOwn(BEAT_UNIT_QUARTERS, unit) ? BEAT_UNIT_QUARTERS[unit] : undefined;
+    if (base === undefined) {
+        return null;
+    }
+    for (const dot of dots) {
+        if (childElements(dot).length > 0 || (dot.textContent ?? '') !== '') {
+            return null;
+        }
+    }
+    const dotCount = dots.length;
+    return {
+        num: BigInt(base * 32) * ((1n << BigInt(dotCount + 1)) - 1n),
+        shift: 5 + dotCount,
+    };
+};
+
+const beatUnitTiedGroupQuarters = (group: Elem): DyadicQuarters | null => {
+    if (hasNonWhitespaceText(group)) {
+        return null;
+    }
+    const [unitEl, ...dots] = childElements(group);
+    if (!unitEl || unitEl.nodeName !== 'beat-unit' || dots.some((el) => el.nodeName !== 'beat-unit-dot')) {
+        return null;
+    }
+    return dottedBeatUnitQuarters(unitEl, dots);
+};
+
+const exactPositiveDecimal = (element: Elem): PositiveDecimal | null => {
+    const text = element.textContent ?? '';
+    if (childElements(element).length > 0 || !STANDALONE_SOUND_TEMPO_RE.test(text) || NON_XML_SPACE_RE.test(text)) {
+        return null;
+    }
+    const value = Number(text);
+    if (!Number.isFinite(value) || value <= 0) {
+        return null;
+    }
+    const normalized = text.trim().replace(/^\+/, '');
+    const dot = normalized.indexOf('.');
+    if (dot === -1) {
+        return { digits: BigInt(normalized), scale: 0 };
+    }
+    const frac = normalized.slice(dot + 1).replace(/0+$/, '');
+    return { digits: BigInt(normalized.slice(0, dot) + frac), scale: frac.length };
+};
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/beat-unit-tied/ */
+const tiedMetronomeBpm = (direction: Elem): number | null => {
+    const allMetronomes = direction.getElementsByTagName('metronome');
+    if (allMetronomes.length !== 1) {
+        return null;
+    }
+    const metronome = allMetronomes.item(0) as Elem | null;
+    if (
+        !metronome ||
+        metronome.parentNode?.nodeName !== 'direction-type' ||
+        metronome.parentNode.parentNode !== direction ||
+        hasNonWhitespaceText(metronome)
+    ) {
+        return null;
+    }
+    const children = childElements(metronome);
+    const primaryUnit = children[0];
+    if (!primaryUnit || primaryUnit.nodeName !== 'beat-unit') {
+        return null;
+    }
+    let index = 1;
+    const primaryDots: Elem[] = [];
+    for (let el = children[index]; el?.nodeName === 'beat-unit-dot'; el = children[++index]) {
+        primaryDots.push(el);
+    }
+    const primaryQuarters = dottedBeatUnitQuarters(primaryUnit, primaryDots);
+    if (primaryQuarters === null) {
+        return null;
+    }
+    let totalQuarters = primaryQuarters;
+    let tiedCount = 0;
+    for (let el = children[index]; el?.nodeName === 'beat-unit-tied'; el = children[++index]) {
+        const tiedQuarters = beatUnitTiedGroupQuarters(el);
+        if (tiedQuarters === null) {
+            return null;
+        }
+        totalQuarters = addDyadic(totalQuarters, tiedQuarters);
+        tiedCount++;
+    }
+    const perMinuteEl = children[index];
+    if (tiedCount === 0 || !perMinuteEl || perMinuteEl.nodeName !== 'per-minute' || index !== children.length - 1) {
+        return null;
+    }
+    const rate = exactPositiveDecimal(perMinuteEl);
+    if (rate === null) {
+        return null;
+    }
+    const numerator = rate.digits * totalQuarters.num;
+    const denominator = (10n ** BigInt(rate.scale)) << BigInt(totalQuarters.shift);
+    const qbpm = Number((numerator * 2n + denominator) / (denominator * 2n));
+    return Number.isFinite(qbpm) ? qbpm : null;
+};
+
 /**
  * Parse one or more exported .mxl files (Audiveris writes one per detected
  * movement) into a single tick-continuous MusicalScore.
@@ -1883,6 +3206,11 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     if (files.length === 0) {
         throw new JobError(ERROR_CODES.musicXmlParseFailed, 'No MusicXML produced');
     }
+    const measureTies: MeasureTieData[] = [];
+    const movementTempos: MovementTempoFacts[] = [];
+    const tempoBars: TempoBar[] = [];
+    const barFills: BarFill[] = [];
+    const restHolds: ScoreHold[] = [];
     const combined: MusicalScore = {
         notes: [],
         measures: [],
@@ -1891,15 +3219,39 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         clefs: [],
         tempos: [],
         holds: [],
+        restHolds,
+        movementTempos,
+        tempoBars,
+        barFills,
         repeats: [],
+        measureTies,
         defaultBpm: null,
         totalTicks: 0,
         warnings: [],
         openTiesAtEnd: 0,
+        openingMeterUnverified: false,
     };
     const warnings = new Set<string>();
-    for (const file of files) {
+    const noteWarnings: { code: NoteWarningCode; measure: number }[] = [];
+    for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
+        const firstMeasure = combined.measures.length;
+        for (const facts of parsed.movementTempos ?? []) {
+            movementTempos.push({
+                ...facts,
+                firstMeasure,
+                lastRelativeBeforeRate:
+                    facts.lastRelativeBeforeRate === null ? null : facts.lastRelativeBeforeRate + firstMeasure,
+                markedDownbeats: facts.markedDownbeats.map((bar) => bar + firstMeasure),
+            });
+        }
+        for (const code of NOTE_WARNING_CODES) {
+            for (const measure of parsed.noteWarningMeasures?.[code] ?? []) {
+                noteWarnings.push({ code, measure: measure < 0 ? measure : measure + firstMeasure });
+            }
+        }
+        tempoBars.push(...(parsed.tempoBars ?? []));
+        barFills.push(...(parsed.barFills ?? []));
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
         combined.timeSignatures.push(...parsed.timeSignatures);
@@ -1909,10 +3261,19 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         // vivace and an Andantino playing at identical speeds.
         combined.tempos.push(...parsed.tempos);
         combined.holds.push(...parsed.holds);
+        restHolds.push(...(parsed.restHolds ?? []));
         combined.repeats.push(...parsed.repeats);
+        // A tie left open in one movement must not be continued by the next.
+        const inMovement = <T extends { part: string }>(item: T): T => ({ ...item, part: `${index}:${item.part}` });
+        for (const { atoms, pads } of parsed.measureTies ?? []) {
+            measureTies.push({ atoms: atoms.map(inMovement), pads: pads.map(inMovement) });
+        }
         combined.defaultBpm = combined.defaultBpm ?? parsed.defaultBpm;
         combined.totalTicks = parsed.totalTicks;
         combined.openTiesAtEnd = parsed.openTiesAtEnd;
+        if (index === 0) {
+            combined.openingMeterUnverified = parsed.openingMeterUnverified;
+        }
         parsed.warnings.forEach((warning) => warnings.add(warning));
     }
     if (files.length > 1) {
@@ -1920,5 +3281,5 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     }
     combined.warnings = [...warnings];
     combined.notes.sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p);
-    return combined;
+    return { ...combined, ...groupNoteWarnings(noteWarnings) };
 };

@@ -193,6 +193,25 @@ describe('fetchLibraryBootstrap', () => {
         spy.mockRestore();
     });
 
+    it('refreshes a Library snapshot after reloading a page with a larger old mutation counter', async () => {
+        const user = 'previous-session';
+        await writeCachedLibraryList(user, listSnapshot('old'));
+        await getDb().libraryList.update(user, { writtenAtEpoch: libraryMutationEpoch() + 100 });
+        rpc.mockResolvedValueOnce({ data: payload('fresh'), error: null });
+        await fetchLibraryBootstrap(user);
+        await vi.waitFor(async () => expect((await readCachedLibraryList(user))?.documents[0]?.title).toBe('fresh'));
+        const imported = { ...payload('added').documents[0]!, id: 'new' } as DocumentRow;
+        await prependCachedLibraryDocument(user, null, imported);
+        expect((await readCachedLibraryList(user))?.documents.map((d) => d.title)).toEqual(['added', 'fresh']);
+    });
+
+    it('ignores a network reply dispatched before a different tab wrote the snapshot', async () => {
+        const at = Date.now() - 100;
+        await writeCachedLibraryList('second-tab', listSnapshot('changed'));
+        await writeCachedLibraryList('second-tab', listSnapshot('old reply'), libraryMutationEpoch(), at);
+        expect((await readCachedLibraryList('second-tab'))?.documents[0]?.title).toBe('changed');
+    });
+
     it('refuses a persist whose epoch is older than the stored snapshot', async () => {
         noteLibraryMutationCommitted();
         const high = libraryMutationEpoch();

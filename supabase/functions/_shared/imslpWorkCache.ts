@@ -1,5 +1,6 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
+import type { LicenseRow } from './imslpWorkLicenses.ts';
 import { fileBlockKey, type ImslpFileCredits, type ImslpFileMeta } from './imslpFileBlocks.ts';
 
 /** Freshness window for cached IMSLP work editions & parsed file credits. */
@@ -17,8 +18,20 @@ export interface CachedWorkPage {
     credits: Record<string, ImslpFileCredits>;
 }
 
-export const workCacheKey = (title: string): string =>
-    title.trim().replace(/_/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+/**
+ * Canonical MediaWiki title key for `imslp_work_editions_cache`:
+ * IMSLP (MediaWiki with $wgCapitalLinks = true) treats `_` as space, collapses
+ * repeated whitespace, and folds ONLY the first character to uppercase —
+ * subsequent characters are case-sensitive (e.g. `BWV 846a` vs `BWV 846A`),
+ * so lowercasing the whole string could collide two distinct IMSLP pages.
+ */
+export const workCacheKey = (title: string): string => {
+    const normalized = title.trim().replace(/_/g, ' ').replace(/\s+/g, ' ');
+    if (!normalized) {
+        return '';
+    }
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+};
 
 const isFresh = (fetchedAt: unknown, nowMs: number): boolean => {
     if (typeof fetchedAt !== 'string') {
@@ -31,13 +44,15 @@ const isFresh = (fetchedAt: unknown, nowMs: number): boolean => {
 /**
  * Best-effort read of cached work-page editions (excluding licenses, which are
  * always resolved through imslp_file_licenses so license revocations take effect
- * immediately without waiting for work-cache expiry).
+ * immediately without waiting for work-cache expiry). Expired rows are deleted
+ * best-effort on read so stale entries do not accumulate.
  */
 export const readWorkEditionsCache = async (
     admin: SupabaseClient | null,
     title: string,
     nowMs = Date.now(),
-): Promise<CachedWorkPage | null> => {
+    withLicenses = false,
+): Promise<(CachedWorkPage & { licenses?: LicenseRow[] }) | null> => {
     if (!admin) {
         return null;
     }
@@ -46,12 +61,36 @@ export const readWorkEditionsCache = async (
         return null;
     }
     try {
-        const { data, error } = await admin
-            .from('imslp_work_editions_cache')
-            .select('canonical_title, editions, credits, fetched_at')
-            .eq('cache_key', key)
-            .maybeSingle();
-        if (error || !data || !isFresh(data.fetched_at, nowMs)) {
+        // Return only edition metadata and the current license records to the
+        // picker. POST avoids very large .in(filename, ...) URLs on anthologies.
+        // During rolling deployment the existing table read still works.
+        const snapshot = withLicenses ? await admin.rpc('imslp_work_snapshot', { p_key: key }) : null;
+        const { data, error } =
+            snapshot && !snapshot.error
+                ? snapshot
+                : await admin
+                      .from('imslp_work_editions_cache')
+                      .select('canonical_title, editions, credits, fetched_at')
+                      .eq('cache_key', key)
+                      .maybeSingle();
+        if (error || !data) {
+            return null;
+        }
+        if (!isFresh(data.fetched_at, nowMs)) {
+            // Best-effort delete-on-read cleanup of expired cache row.
+            try {
+                const table = admin.from('imslp_work_editions_cache') as unknown as {
+                    delete?: () => { eq: (col: string, val: string) => Promise<unknown> };
+                };
+                if (typeof table.delete === 'function') {
+                    void table
+                        .delete()
+                        .eq('cache_key', key)
+                        .catch(() => undefined);
+                }
+            } catch {
+                // Cleanup is best-effort.
+            }
             return null;
         }
         if (typeof data.canonical_title !== 'string' || !Array.isArray(data.editions)) {
@@ -59,6 +98,7 @@ export const readWorkEditionsCache = async (
         }
         return {
             canonicalTitle: data.canonical_title,
+            ...(Array.isArray(data.licenses) ? { licenses: data.licenses as LicenseRow[] } : {}),
             editions: data.editions as CachedWorkEdition[],
             credits:
                 data.credits && typeof data.credits === 'object'
@@ -67,6 +107,30 @@ export const readWorkEditionsCache = async (
         };
     } catch {
         return null;
+    }
+};
+
+/**
+ * Best-effort periodic sweep deleting all expired rows from
+ * `imslp_work_editions_cache` (older than WORK_CACHE_TTL_MS).
+ */
+export const purgeExpiredWorkEditionsCache = async (
+    admin: SupabaseClient | null,
+    nowMs = Date.now(),
+): Promise<void> => {
+    if (!admin) {
+        return;
+    }
+    const cutoffIso = new Date(nowMs - WORK_CACHE_TTL_MS).toISOString();
+    try {
+        const table = admin.from('imslp_work_editions_cache') as unknown as {
+            delete?: () => { lt: (col: string, val: string) => Promise<unknown> };
+        };
+        if (typeof table.delete === 'function') {
+            await table.delete().lt('fetched_at', cutoffIso);
+        }
+    } catch {
+        // Periodic sweep is best-effort.
     }
 };
 

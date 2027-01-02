@@ -21,4 +21,9 @@ export const features = {
     smartImport: flag(import.meta.env.VITE_FEATURE_SMART_IMPORT),
     /** Share v2: Google-Docs-style sharing (general access link, specific people). Off until Max turns it on. */
     shareV2: flag(import.meta.env.VITE_FEATURE_SHARE_V2),
+    /**
+     * Lesson calls: one-to-one video lesson calls on a score. Off until Max
+     * turns it on; the Edge Functions also need `LESSON_CALL_ENABLED=1`.
+     */
+    lessonCall: flag(import.meta.env.VITE_FEATURE_LESSON_CALL),
 } as const;

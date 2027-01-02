@@ -1,0 +1,1160 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Cleffy • Performance trials</title>
+        <style>
+            :root {
+                --ink: #172649;
+                --soft: #546586;
+                --blue: #2345b6;
+                --pink: #9c2452;
+                --line: #d5dff0;
+                --mist: #f2f6fd;
+                --paper: #fff;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                background: var(--mist);
+                color: var(--ink);
+                font:
+                    16px/1.5 'Avenir Next',
+                    system-ui,
+                    sans-serif;
+                font-variant-numeric: tabular-nums;
+            }
+            main {
+                width: min(1130px, 94%);
+                margin: 0 auto 3rem;
+            }
+            header {
+                display: flex;
+                align-items: center;
+                gap: 16px;
+                padding: 25px 0;
+            }
+            .brand {
+                font:
+                    italic 700 2rem Georgia,
+                    serif;
+                letter-spacing: -1.7px;
+            }
+            header a {
+                margin-left: auto;
+            }
+            a {
+                color: var(--blue);
+                text-underline-offset: 0.2em;
+            }
+            h1,
+            h2,
+            p {
+                margin: 0;
+            }
+            h1 {
+                font-size: clamp(1.9rem, 4vw, 3.3rem);
+                line-height: 1.07;
+                letter-spacing: -0.045em;
+                max-width: 22ch;
+            }
+            h2 {
+                font-size: 1.32rem;
+                letter-spacing: -0.025em;
+            }
+            p {
+                max-width: 70ch;
+            }
+            header,
+            small,
+            footer,
+            .note {
+                color: var(--soft);
+                font-size: 0.89rem;
+            }
+            .brand {
+                color: var(--ink);
+            }
+            .intro {
+                display: grid;
+                gap: 14px;
+                padding: 28px 0 36px;
+            }
+            .intro p {
+                font-size: 1.08rem;
+                max-width: 72ch;
+                color: #384d72;
+            }
+            section {
+                background: white;
+                padding: clamp(16px, 3vw, 36px);
+                border-radius: 18px;
+            }
+            .controls,
+            .foot {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                flex-wrap: wrap;
+            }
+            fieldset {
+                display: flex;
+                gap: 4px;
+                border: 0;
+                margin: 0;
+                padding: 4px;
+                background: var(--mist);
+                border-radius: 10px;
+            }
+            button,
+            select {
+                background: transparent;
+                font: inherit;
+                font-weight: 600;
+                color: var(--ink);
+                padding: 6px 12px;
+                border: 0;
+                border-radius: 7px;
+                cursor: pointer;
+            }
+            select {
+                border: 1px solid var(--line);
+                margin-left: 6px;
+            }
+            button[aria-pressed='true'] {
+                background: var(--ink);
+                color: white;
+            }
+            button:hover:not([aria-pressed='true']) {
+                background: #dce6fd;
+            }
+            :focus-visible {
+                outline: 3px solid #1861c7;
+                outline-offset: 3px;
+            }
+            table {
+                border-collapse: collapse;
+                width: 100%;
+                font-size: 0.94rem;
+            }
+            th,
+            td {
+                padding: 13px 9px;
+                text-align: right;
+                border-bottom: 1px solid #e7ecf5;
+                line-height: 1.35;
+            }
+            th:first-child,
+            td:first-child {
+                text-align: left;
+                padding-left: 0;
+            }
+            th:last-child,
+            td:last-child {
+                padding-right: 0;
+            }
+            thead th {
+                color: var(--soft);
+                font-weight: 500;
+                font-size: 0.85rem;
+                vertical-align: bottom;
+            }
+            td:first-child {
+                font-weight: 550;
+            }
+            .measure {
+                width: 32%;
+            }
+            .staff {
+                position: relative;
+                height: 20px;
+                background: repeating-linear-gradient(180deg, transparent 0 3px, #e0e7f4 3px 4px);
+            }
+            .staff:before,
+            .staff:after {
+                content: '';
+                position: absolute;
+                top: -3px;
+                bottom: -4px;
+                border-left: 1px solid #62769d;
+                left: 20%;
+            }
+            .staff:after {
+                left: 75%;
+                border-color: #819ce4;
+                border-left-style: dashed;
+            }
+            .interval {
+                position: absolute;
+                top: 10px;
+                height: 3px;
+                background: currentColor;
+            }
+            .dot {
+                position: absolute;
+                top: 7px;
+                width: 13px;
+                height: 9px;
+                border-radius: 50%;
+                transform: translateX(-50%) rotate(-28deg);
+                background: currentColor;
+            }
+            .scale {
+                position: relative;
+                display: block;
+                height: 20px;
+                font-size: 12px;
+            }
+            .scale span {
+                position: absolute;
+                transform: translateX(-50%);
+                white-space: nowrap;
+            }
+            .faster {
+                color: var(--blue);
+            }
+            .slower {
+                color: var(--pink);
+            }
+            .speed {
+                font-weight: 700;
+                white-space: nowrap;
+            }
+            .note {
+                padding: 14px 0 10px;
+            }
+            .hosted {
+                margin-top: 20px;
+                overflow-x: auto;
+            }
+            .hosted p {
+                max-width: 90ch;
+            }
+            .hosted td:not(:first-child) {
+                white-space: nowrap;
+            }
+            .hosted table {
+                margin-bottom: 14px;
+            }
+            #browse-summary {
+                font-weight: 600;
+                color: var(--blue);
+                padding-top: 12px;
+            }
+            #browse-rows td {
+                position: relative;
+                padding-top: 8px;
+                padding-bottom: 10px;
+            }
+            #browse-rows .duration {
+                display: block;
+                position: absolute;
+                bottom: 3px;
+                right: 9px;
+                height: 4px;
+                border-radius: 2px;
+                background: var(--soft);
+            }
+            #browse-rows td:nth-child(4) .duration {
+                background: var(--blue);
+            }
+            .details {
+                display: grid;
+                grid-template-columns: 1.1fr 1fr;
+                gap: 2.2rem;
+                padding: 32px 0 25px;
+            }
+            .details h2 {
+                margin-bottom: 7px;
+            }
+            .details p {
+                font-size: 0.97rem;
+            }
+            .details p + p {
+                margin-top: 14px;
+            }
+            details {
+                margin: 1em 0 0;
+            }
+            summary {
+                cursor: pointer;
+                font-weight: 600;
+            }
+            footer {
+                border-top: 1px solid var(--line);
+                padding-top: 20px;
+            }
+            @media (max-width: 780px) {
+                .details {
+                    grid-template-columns: 1fr;
+                }
+                .measure,
+                .samples {
+                    display: none;
+                }
+                th,
+                td {
+                    font-size: 0.83rem;
+                    padding: 11px 4px;
+                }
+                header {
+                    font-size: 0.82rem;
+                }
+                button,
+                select {
+                    font-size: 0.87rem;
+                }
+                section {
+                    padding: 12px;
+                }
+                small {
+                    font-size: 0.76rem;
+                }
+                header time {
+                    display: none;
+                }
+            }
+            @media (max-width: 455px) {
+                .saved {
+                    display: none;
+                }
+                header {
+                    padding-bottom: 10px;
+                }
+                h1 {
+                    font-size: 1.8rem;
+                }
+                header a {
+                    font-size: 0.78rem;
+                }
+                .intro p {
+                    font-size: 0.98rem;
+                }
+                select {
+                    margin-left: 2px;
+                }
+            }
+            @media print {
+                body {
+                    background: white;
+                }
+                main {
+                    width: 100%;
+                }
+                section {
+                    padding: 0;
+                }
+                .staff {
+                    print-color-adjust: exact;
+                }
+                header a,
+                footer a {
+                    display: none;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <header>
+                <span class="brand">Cleffy</span><time datetime="2026-12-21">21 December 2026 UTC</time
+                ><a href="browse.md">Latest report</a>
+            </header>
+            <div class="intro">
+                <h1>Cleffy performance trials</h1>
+                <p>
+                    The last trial measured browsing by filters with an empty search field. Compare the time spent
+                    finding works with the wait for the complete list in signed-in Chrome. Earlier trials cover search,
+                    imports and the PDF viewer.
+                </p>
+            </div>
+            <section class="hosted" aria-labelledby="browse-heading">
+                <div class="controls">
+                    <h2 id="browse-heading">Browse by filter · dev</h2>
+                    <label
+                        >Measure
+                        <select id="browse-metric">
+                            <option value="Browse">Browse step</option>
+                            <option value="Gateway">Full search request</option>
+                            <option value="Upper">Visible list · upper bound</option>
+                            <option value="Works">Catalog RPC</option>
+                        </select>
+                    </label>
+                </div>
+                <p id="browse-summary" aria-live="polite"></p>
+                <p class="note" id="browse-note"></p>
+                <table aria-labelledby="browse-heading" aria-describedby="browse-note">
+                    <thead>
+                        <tr>
+                            <th>Piano plus filter</th>
+                            <th>Scores</th>
+                            <th>Before (ms)</th>
+                            <th>After (ms)</th>
+                            <th>Saved (ms)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="browse-rows"></tbody>
+                </table>
+                <p class="note">
+                    <a href="browse.md">Methods and limitations</a> ·
+                    <a href="raw/browse/measurements.csv">All actions</a> ·
+                    <a href="raw/browse/summary.csv">Medians and percentiles</a>
+                </p>
+            </section>
+            <section class="hosted" aria-labelledby="mobile-heading">
+                <div class="controls">
+                    <h2 id="mobile-heading">Mobile layouts and first pages · dev</h2>
+                    <a href="raw/mobile/comparisons.csv">Compare by viewport</a>
+                </div>
+                <p class="note">
+                    Median milliseconds in connected desktop Chrome at 390 and 768 px wide. Six runs per setting for
+                    reuse and drafts, 12 for first private image requests. Memory limits were simulated. Ready means
+                    full paint and access confirmation.
+                </p>
+                <table aria-labelledby="mobile-heading">
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th>Control</th>
+                            <th>Change</th>
+                            <th>Outcome</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Duplicate Add · verified bytes</th>
+                            <td>2,336</td>
+                            <td>1,266.5</td>
+                            <td>1.84×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Duplicate Add · 8 MiB spare</th>
+                            <td>1,989.5</td>
+                            <td>1,487</td>
+                            <td>1.34×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Immediate reopen · ready</th>
+                            <td>703</td>
+                            <td>130.5</td>
+                            <td>5.39×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Immediate reopen · ready with 8 MiB spare</th>
+                            <td>729.5</td>
+                            <td>146.5</td>
+                            <td>4.98×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">New Add · concurrent draft</th>
+                            <td>2,282.5</td>
+                            <td>2,118</td>
+                            <td>No early frame</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Private preview · first image</th>
+                            <td>1,802</td>
+                            <td>1,070.5</td>
+                            <td>1.68×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Private preview · full page ready</th>
+                            <td>1,802</td>
+                            <td>1,885.5</td>
+                            <td class="slower">83.5 ms slower</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="note">
+                    With no spare cache space, all 18 checks used normal loading. Eleven of 12 private previews appeared
+                    before full paint. All 45 test copies were removed.
+                    <a href="mobile.md">Methods, limitations and cleanup</a> ·
+                    <a href="raw/mobile/measurements.csv">138 timed actions</a>
+                </p>
+            </section>
+            <section class="hosted" aria-labelledby="score-heading">
+                <div class="controls">
+                    <h2 id="score-heading">Earlier PDF, import and Library trials · dev</h2>
+                    <a href="raw/score-trials/comparisons.csv">All comparisons</a>
+                </div>
+                <p class="note">
+                    Medians in milliseconds. Each PDF reuse and import trial used six runs per setting, with two runs
+                    per scan. The last row counts stale first observations.
+                </p>
+                <table aria-labelledby="score-heading">
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th>Control</th>
+                            <th>Change</th>
+                            <th>Outcome</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Same PDF imported again · Add to paint</th>
+                            <td>2,494</td>
+                            <td>1,039.5</td>
+                            <td>2.40×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Immediate reopen · paint</th>
+                            <td>752.5</td>
+                            <td>25</td>
+                            <td>30.10×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Immediate reopen · paint and confirmation</th>
+                            <td>752.5</td>
+                            <td>134.5</td>
+                            <td>5.59×</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Import permission and preflight</th>
+                            <td>116.05</td>
+                            <td>99.95</td>
+                            <td>1 fewer request</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Full import handler</th>
+                            <td>422.75</td>
+                            <td>457.55</td>
+                            <td>34.8 ms slower</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Reopen p95 · 24 per viewer build</th>
+                            <td>1,073</td>
+                            <td>1,092</td>
+                            <td>19 ms slower</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Library showed only 2 of 23 titles</th>
+                            <td>8 of 8</td>
+                            <td>0 of 8</td>
+                            <td>Fresh list</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="note">
+                    One canvas detached during 24 opens before the resize guard and none in 24 after. The empty size did
+                    not recur on the new build. <a href="score-trials.md">See limitations and rollout</a> ·
+                    <a href="raw/score-trials/pdf.csv">150 timed PDF actions</a>
+                </p>
+            </section>
+            <section class="hosted" aria-labelledby="regional-heading">
+                <div class="controls">
+                    <h2 id="regional-heading">Signed-in dev · PRs #905 and #908</h2>
+                    <a href="raw/live-summary.csv">All timings</a>
+                </div>
+                <p class="note">
+                    Each column is a fresh run in connected Chrome. Times are medians in milliseconds unless marked p95.
+                    Ranges show when the browser last lacked the result and when it was first observed.
+                </p>
+                <table aria-labelledby="regional-heading">
+                    <thead>
+                        <tr>
+                            <th>Milestone · runs per build</th>
+                            <th>Before</th>
+                            <th>Oregon routing</th>
+                            <th>Plus viewer</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Complete search · 34</th>
+                            <td>537–605</td>
+                            <td>344–373.5</td>
+                            <td>337.5–370</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Complete search p95 · 34</th>
+                            <td>1,143–1,177</td>
+                            <td>894–948</td>
+                            <td>784–818</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Import request · 7</th>
+                            <td>1,572</td>
+                            <td>606</td>
+                            <td>544</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Storage signing inside handler · 7</th>
+                            <td>Unmeasured</td>
+                            <td>67.1</td>
+                            <td>47.7</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Add to visible music · 6</th>
+                            <td>2,594–3,719</td>
+                            <td>1,889.5–2,567</td>
+                            <td>1,350–2,220.5</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Saved score to visible music · 12</th>
+                            <td>99.5–246</td>
+                            <td>109–269</td>
+                            <td>101–239</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Library covers after reload · 10</th>
+                            <td>≤131</td>
+                            <td>≤134</td>
+                            <td>≤139</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <details>
+                    <summary>What changed and what remains uncertain</summary>
+                    <p>
+                        Search and import ran in Oregon. All seven backend calls per import remained in place. The first
+                        run used a 56-pixel taller viewport. The two releases used identical viewports. All editions,
+                        ordered result checks and sampled music crops matched.
+                    </p>
+                    <p>
+                        All six paired import intervals overlapped across the viewer release. Server responses also sped
+                        up. Two late blank samples recovered on the next observation. Library reloads slowed slightly.
+                        All 25 test copies and their temporary objects were removed.
+                        <a href="raw/live-pairs.csv">Paired observations</a> ·
+                        <a href="regional-viewer.md">Release details</a>
+                    </p>
+                </details>
+            </section>
+            <section class="hosted" aria-labelledby="search-heading">
+                <div class="controls">
+                    <h2 id="search-heading">Earlier dev search · PR #897</h2>
+                    <a href="raw/search-mixed.csv">All 68 mixed searches</a>
+                </div>
+                <p class="note">
+                    Signed-in Chrome on dev. Browser intervals include observation uncertainty. Times in milliseconds.
+                    All 66 result and filter checks and 27 edition selections matched across builds.
+                </p>
+                <table aria-labelledby="search-heading">
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th>Before</th>
+                            <th>Deployed</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Complete results · median</th>
+                            <td>879–931</td>
+                            <td>517–592</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Complete results · p95</th>
+                            <td>1,817–1,857</td>
+                            <td>1,608–2,142</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Search gateway · median</th>
+                            <td>827</td>
+                            <td>493</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Database calls per 17 searches</th>
+                            <td>34</td>
+                            <td>17</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Add to visible page · median</th>
+                            <td>3,358–4,040</td>
+                            <td>3,583–4,081</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <details>
+                    <summary>Earlier experiments behind the two releases</summary>
+                    <p>
+                        Ten paired public API reads on the new handler took 528 ms in Virginia and 317 ms in Oregon at
+                        the median. The first Oregon call took 1,589 ms.
+                        <a href="search-release.md">See the earlier trials</a>
+                    </p>
+                    <p>
+                        Local PDF acceleration moved first-page p95 from 515 to 320 ms over 24 opens per build. Median
+                        time rose from 196 to 198 ms. Worker reuse made slow opens worse and was discarded.
+                        <a href="raw/canvas-opens.csv">Compare the scans</a>
+                    </p>
+                </details>
+            </section>
+            <section class="hosted" aria-labelledby="release-heading">
+                <div class="controls">
+                    <h2 id="release-heading">Earlier dev PDF release · PR #896</h2>
+                    <a href="dev-imports.md">Timing evidence and rollback</a>
+                </div>
+                <p class="note">
+                    Six signed-in imports per build using the same three scans. The checks got faster, while
+                    authentication and writes took longer. Medians in milliseconds. Page intervals reflect the last
+                    blank and first visible samples.
+                </p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th>Before</th>
+                            <th>Deployed</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Eligibility and cache checks</th>
+                            <td>756</td>
+                            <td>638</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Document write</th>
+                            <td>396</td>
+                            <td>601</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Full import handler</th>
+                            <td>1,695</td>
+                            <td>2,017</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">First canvas by</th>
+                            <td>3,476</td>
+                            <td>3,266</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Visible page content</th>
+                            <td>3,743–4,591</td>
+                            <td>3,826–4,601</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Library link after reload by</th>
+                            <td>300</td>
+                            <td>246</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <small>
+                    All 12 imports persisted and were cleaned up.
+                    <a href="raw/release-comparison.csv">Individual imports</a> ·
+                    <a href="raw/release-manifest.json">Deployment and versions</a>
+                </small>
+                <details>
+                    <summary>Search and the next database change</summary>
+                    <p>
+                        All 52 search and filter comparisons matched, as did 30 edition selections. The separate local
+                        experiment reduced calls per search from two to one. All 40 paired responses matched byte for
+                        byte. Median handler time fell from 14.5 to 13.6 ms on loopback. Hosted impact is untested.
+                    </p>
+                </details>
+            </section>
+            <section class="hosted" aria-labelledby="catalog-heading">
+                <div class="controls">
+                    <h2 id="catalog-heading">Dev catalog and local PDF results</h2>
+                    <a href="catalog-pdf.md">Evidence and rollback</a>
+                </div>
+                <p class="note">
+                    Median milliseconds. Dev browser intervals include input and polling uncertainty. Local imports use
+                    successful responses and completed PDF rasters.
+                </p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th class="samples">Trials each</th>
+                            <th>Before</th>
+                            <th>After</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Dev · mixed search complete</th>
+                            <td class="samples">17</td>
+                            <td>1,023–1,072</td>
+                            <td>830–868</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Dev · search gateway</th>
+                            <td class="samples">23</td>
+                            <td>1,090</td>
+                            <td>810</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Local · warm save confirmed</th>
+                            <td class="samples">9</td>
+                            <td>68.9</td>
+                            <td>63.3</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Local · Add to first PDF page</th>
+                            <td class="samples">9</td>
+                            <td>388.7</td>
+                            <td>329.0</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Local · Moonlight</th>
+                            <td class="samples">3</td>
+                            <td>348.9</td>
+                            <td>188.2</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Local · Für Elise</th>
+                            <td class="samples">3</td>
+                            <td>1,112.3</td>
+                            <td>449.6</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Local · Clair de lune</th>
+                            <td class="samples">3</td>
+                            <td>352.3</td>
+                            <td>329.0</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <small
+                    >All 49 local test copies and thumbnails were removed.
+                    <a href="raw/catalog-queries.csv">Queries</a> · <a href="raw/pdf-imports.csv">Imports</a> ·
+                    <a href="raw/pdf-opens.csv">Reopens</a></small
+                >
+                <details>
+                    <summary>Cold starts, covers and page turns</summary>
+                    <p>
+                        The first local response took 215.8 ms on the cold candidate and 80.5 ms on the warm control.
+                        Five covers slowed from 18.3 to 31.9 ms across sequential import blocks. Alternating builds gave
+                        16.80 to 15.95 ms. One rapid page turn showed a blank early sample before notation was verified
+                        on repeat.
+                    </p>
+                </details>
+            </section>
+            <!-- dev-release -->
+            <section class="hosted" aria-labelledby="dev-heading">
+                <div class="controls">
+                    <h2 id="dev-heading">Dev release · PR #858</h2>
+                    <a href="dev-release.md">Full comparison and rollback</a>
+                </div>
+                <p class="note">
+                    137 actions per build in the same signed-in Chrome session. Median observation intervals in
+                    milliseconds include input and polling uncertainty. Zero means the first check passed.
+                </p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th class="samples">Trials each</th>
+                            <th>Before</th>
+                            <th>Deployed</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Find after idle</th>
+                            <td class="samples">10</td>
+                            <td>285.0–346.0</td>
+                            <td>0.0–53.0</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Intended Popular target</th>
+                            <td class="samples">4</td>
+                            <td>1,698.0–1,736.0</td>
+                            <td>0.0–25.0</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Complete mixed search</th>
+                            <td class="samples">17</td>
+                            <td>1,208.0–1,253.0</td>
+                            <td>952.0–987.0</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Edition ready after reading</th>
+                            <td class="samples">4</td>
+                            <td>978.5–1,022.5</td>
+                            <td>0.0–41.5</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Clear by keyboard</th>
+                            <td class="samples">10</td>
+                            <td>271.0–308.5</td>
+                            <td>0.0–33.0</td>
+                        </tr>
+                        <tr>
+                            <th scope="row">Both covers on reload</th>
+                            <td class="samples">11</td>
+                            <td>0.0–146.0</td>
+                            <td>0.0–144.0</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <small
+                    >All 36 settled searches and filters matched. Five broad terms stayed stable on five fresh page
+                    loads. All three new imports were verified and removed.</small
+                >
+                <details>
+                    <summary>Large local Library · 112 synthetic scores</summary>
+                    <p>
+                        Median in-page time for filtering went from 323.6 to 15.6 ms. Clearing went from 15.6 to 14.6
+                        ms. Five covers returned in 14.6 ms, down from 33 ms. Reload titles took 0.7 ms longer.
+                    </p>
+                </details>
+            </section>
+            <!-- end-dev-release -->
+            <section aria-label="Local Chrome performance">
+                <div class="controls">
+                    <h2>Earlier local trials</h2>
+                    <label
+                        >Compare with
+                        <select id="candidate">
+                            <option value="v1">Candidate 1</option>
+                            <option value="v2">Candidate 2</option>
+                            <option value="v3" selected>Candidate 3</option>
+                        </select></label
+                    >
+                    <fieldset aria-label="Timing statistic">
+                        <button type="button" aria-pressed="true">Median</button
+                        ><button type="button" aria-pressed="false">p75</button
+                        ><button type="button" aria-pressed="false">p95</button>
+                    </fieldset>
+                </div>
+                <p class="note" id="method">
+                    Milliseconds from user action, unless a stage is named. Counts show baseline and candidate sample
+                    sizes.
+                </p>
+                <table aria-describedby="method" aria-live="polite">
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th class="samples">Runs</th>
+                            <th>Before</th>
+                            <th>After</th>
+                            <th class="saved">Saved</th>
+                            <th class="measure">
+                                <span class="scale"
+                                    ><span style="left: 20%">1×</span><span style="left: 75%">10× goal</span></span
+                                >
+                            </th>
+                            <th>Speedup</th>
+                        </tr>
+                    </thead>
+                    <tbody id="lines"></tbody>
+                </table>
+                <p class="note" id="report"></p>
+                <small
+                    >Higher ratios mean faster responses. The scale is logarithmic. A dash marks a missing measurement
+                    or a sample too small for the percentile.</small
+                >
+            </section>
+            <section class="hosted" aria-labelledby="hosted-title">
+                <div class="controls">
+                    <h2 id="hosted-title">Hosted baselines</h2>
+                    <small>137 actions per environment · 2 scores per Library</small>
+                </div>
+                <p class="note" id="hosted-method">
+                    Ranges bound the median in milliseconds, from the last unsuccessful check to the first successful
+                    one. A zero means the first check succeeded.
+                </p>
+                <table aria-labelledby="hosted-title" aria-describedby="hosted-method">
+                    <thead>
+                        <tr>
+                            <th>Milestone</th>
+                            <th>Runs each</th>
+                            <th>Production · 13:21 UTC</th>
+                            <th>Dev · 13:06 UTC</th>
+                        </tr>
+                    </thead>
+                    <tbody id="matched"></tbody>
+                </table>
+                <small
+                    >All four initial edition requests hit the production metadata cache. All four missed on dev.</small
+                >
+            </section>
+            <section class="hosted" aria-labelledby="import-title">
+                <h2 id="import-title">Earlier development imports</h2>
+                <p class="note" id="import-method">
+                    One trial per file. The POST measures server time. The viewer link appeared after the save and
+                    before page content was confirmed. All times are in milliseconds.
+                </p>
+                <table aria-labelledby="import-title" aria-describedby="import-method">
+                    <thead>
+                        <tr>
+                            <th>Publisher</th>
+                            <th>Pages</th>
+                            <th>PDF cache</th>
+                            <th>Download POST</th>
+                            <th>Add to viewer link</th>
+                        </tr>
+                    </thead>
+                    <tbody id="imports"></tbody>
+                </table>
+                <small
+                    >All three documents persisted through reload and matched the local PDFs by hash. Cleanup left the
+                    two original scores.</small
+                >
+            </section>
+            <div class="details">
+                <div>
+                    <h2>Why results vary</h2>
+                    <p id="prod"></p>
+                    <p>
+                        Dev lacked five keyboard categories. Result counts differed between hosts on 12 of 17 mixed
+                        queries. The two production runs also differed on Bach and Beethoven.
+                    </p>
+                </div>
+                <div>
+                    <h2>What to check next</h2>
+                    <p>
+                        Measure time from PDF download to sustained visible music. Compare acceleration on tablets, look
+                        for late blank frames and repeat Library reloads in alternating order.
+                    </p>
+                    <details>
+                        <summary>Original baseline failures and cleanup</summary>
+                        <p>
+                            One local search hit the rate limit and one reload timed out. Both recovered. See the report
+                            for scroll and recorder misses. All 25 local and 6 development imports were verified and
+                            removed. The production import was blocked before creation.
+                        </p>
+                    </details>
+                </div>
+            </div>
+            <footer class="foot">
+                <span>Connected Chrome on macOS. Candidate deployed to dev only.</span
+                ><a href="README.md">Methods and rollout</a><a href="raw/">Raw observations</a>
+            </footer>
+        </main>
+        <!-- prettier-ignore -->
+        <script type="application/json" id="evidence">{"hosted": "At 04:02 UTC, the same production build returned the 17 mixed queries in a median 943–986 ms. The later run was slower. Both windows preceded the dev release.", "matched": [["First Find after 1.45 s idle", 10, "288–344.5", "283.5–353.5"], ["Mixed fills", 17, "1,112–1,149", "1,117–1,167"], ["First edition · enabled", 4, "1,113–1,173", "1,923–1,988"], ["Repeated Moonlight", 9, "107–463", "121–157"], ["Return · covers", 10, "0–54.5", "0–52"]], "imports": [["Ullstein, 1918", 15, "Hit", "3,682", "4369–4404"], ["Bessel", 4, "Miss", "5,764", "6396–6431"], ["E. Fromont, 1905", 8, "Miss", "8,806", "9380–9407"]], "rows": [{"name": "Find after idle", "comparisons": {"v1": [{"before": "321.9", "after": "16.4", "saved": "305.5", "ratio": 19.628048780487806, "runs": "15 / 3"}, {"before": "324.5", "after": "—", "saved": "—", "ratio": null, "runs": "15 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "15 / 3"}], "v2": [{"before": "321.9", "after": "13.8", "saved": "308.0", "ratio": 23.24187725631769, "runs": "15 / 12"}, {"before": "324.5", "after": "17.1", "saved": "307.4", "ratio": 18.976608187134502, "runs": "15 / 12"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "15 / 12"}], "v3": [{"before": "321.9", "after": "13.8", "saved": "308.1", "ratio": 23.326086956521735, "runs": "15 / 16"}, {"before": "324.5", "after": "19.3", "saved": "305.2", "ratio": 16.813471502590673, "runs": "15 / 16"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "15 / 16"}]}}, {"name": "Find again", "comparisons": {"v1": [{"before": "16.5", "after": "11.8", "saved": "4.7", "ratio": 1.3983050847457625, "runs": "20 / 5"}, {"before": "18.8", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 5"}, {"before": "19.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 5"}], "v2": [{"before": "16.5", "after": "11.8", "saved": "4.7", "ratio": 1.3983050847457625, "runs": "20 / 11"}, {"before": "18.8", "after": "20.1", "saved": "-1.3", "ratio": 0.9353233830845771, "runs": "20 / 11"}, {"before": "19.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 11"}], "v3": [{"before": "16.5", "after": "12.1", "saved": "4.4", "ratio": 1.3692946058091287, "runs": "20 / 20"}, {"before": "18.8", "after": "17.9", "saved": "0.9", "ratio": 1.0502793296089388, "runs": "20 / 20"}, {"before": "19.9", "after": "25.4", "saved": "-5.5", "ratio": 0.7834645669291338, "runs": "20 / 20"}]}}, {"name": "Popular work visible", "comparisons": {"v1": [{"before": "162.7", "after": "7.6", "saved": "155.1", "ratio": 21.407894736842106, "runs": "20 / 4"}, {"before": "173.4", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 4"}, {"before": "249.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 4"}], "v2": [{"before": "162.7", "after": "9.7", "saved": "153.0", "ratio": 16.860103626943005, "runs": "20 / 8"}, {"before": "173.4", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 8"}, {"before": "249.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 8"}], "v3": [{"before": "162.7", "after": "6.2", "saved": "156.5", "ratio": 26.241935483870964, "runs": "20 / 24"}, {"before": "173.4", "after": "11.8", "saved": "161.6", "ratio": 14.694915254237287, "runs": "20 / 24"}, {"before": "249.9", "after": "24.9", "saved": "225.0", "ratio": 10.036144578313253, "runs": "20 / 24"}]}}, {"name": "Popular results complete", "comparisons": {"v1": [{"before": "162.8", "after": "43.4", "saved": "119.5", "ratio": 3.7554786620530565, "runs": "20 / 4"}, {"before": "173.5", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 4"}, {"before": "249.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 4"}], "v2": [{"before": "162.8", "after": "27.9", "saved": "135.0", "ratio": 5.845601436265709, "runs": "20 / 8"}, {"before": "173.5", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 8"}, {"before": "249.9", "after": "—", "saved": "—", "ratio": null, "runs": "20 / 8"}], "v3": [{"before": "162.8", "after": "34.5", "saved": "128.2", "ratio": 4.712011577424024, "runs": "20 / 24"}, {"before": "173.5", "after": "42.0", "saved": "131.5", "ratio": 4.130952380952381, "runs": "20 / 24"}, {"before": "249.9", "after": "210.4", "saved": "39.5", "ratio": 1.1877376425855513, "runs": "20 / 24"}]}}, {"name": "17 mixed queries", "comparisons": {"v1": [{"before": "180.4", "after": "—", "saved": "—", "ratio": null, "runs": "17 / 0"}, {"before": "277.5", "after": "—", "saved": "—", "ratio": null, "runs": "17 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "17 / 0"}], "v2": [{"before": "180.4", "after": "48.3", "saved": "132.1", "ratio": 3.734989648033127, "runs": "17 / 17"}, {"before": "277.5", "after": "133.9", "saved": "143.6", "ratio": 2.0724421209858104, "runs": "17 / 17"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "17 / 17"}], "v3": [{"before": "180.4", "after": "50.8", "saved": "129.6", "ratio": 3.551181102362205, "runs": "17 / 17"}, {"before": "277.5", "after": "133.7", "saved": "143.8", "ratio": 2.075542258788332, "runs": "17 / 17"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "17 / 17"}]}}, {"name": "Repeat Moonlight", "comparisons": {"v1": [{"before": "139.8", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "141.7", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v2": [{"before": "139.8", "after": "12.9", "saved": "126.8", "ratio": 10.791505791505791, "runs": "10 / 10"}, {"before": "141.7", "after": "13.7", "saved": "128.0", "ratio": 10.343065693430656, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}], "v3": [{"before": "139.8", "after": "17.6", "saved": "122.2", "ratio": 7.940340909090908, "runs": "10 / 10"}, {"before": "141.7", "after": "21.3", "saved": "120.4", "ratio": 6.652582159624412, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}]}}, {"name": "Clear search", "comparisons": {"v1": [{"before": "28.7", "after": "28.1", "saved": "0.6", "ratio": 1.0213523131672597, "runs": "51 / 10"}, {"before": "34.8", "after": "34.3", "saved": "0.5", "ratio": 1.0145772594752187, "runs": "51 / 10"}, {"before": "48.3", "after": "—", "saved": "—", "ratio": null, "runs": "51 / 10"}], "v2": [{"before": "28.7", "after": "9.3", "saved": "19.4", "ratio": 3.0860215053763436, "runs": "51 / 43"}, {"before": "34.8", "after": "16.4", "saved": "18.4", "ratio": 2.1219512195121952, "runs": "51 / 43"}, {"before": "48.3", "after": "23.4", "saved": "24.9", "ratio": 2.0641025641025643, "runs": "51 / 43"}], "v3": [{"before": "28.7", "after": "7.4", "saved": "21.3", "ratio": 3.878378378378378, "runs": "51 / 62"}, {"before": "34.8", "after": "17.2", "saved": "17.6", "ratio": 2.0232558139534884, "runs": "51 / 62"}, {"before": "48.3", "after": "28.7", "saved": "19.6", "ratio": 1.6829268292682926, "runs": "51 / 62"}]}}, {"name": "Add enabled, immediate pick", "comparisons": {"v1": [{"before": "52.8", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 0"}], "v2": [{"before": "52.8", "after": "20.4", "saved": "32.4", "ratio": 2.592137592137592, "runs": "8 / 4"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 4"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 4"}], "v3": [{"before": "52.8", "after": "20.4", "saved": "32.4", "ratio": 2.5857843137254903, "runs": "8 / 12"}, {"before": "—", "after": "23.9", "saved": "—", "ratio": null, "runs": "8 / 12"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "8 / 12"}]}}, {"name": "Add enabled, 0.5 s reading", "comparisons": {"v1": [{"before": "58.0", "after": "6.7", "saved": "51.2", "ratio": 8.649253731343284, "runs": "12 / 4"}, {"before": "68.7", "after": "—", "saved": "—", "ratio": null, "runs": "12 / 4"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "12 / 4"}], "v2": [{"before": "58.0", "after": "6.3", "saved": "51.7", "ratio": 9.1984126984127, "runs": "12 / 4"}, {"before": "68.7", "after": "—", "saved": "—", "ratio": null, "runs": "12 / 4"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "12 / 4"}], "v3": [{"before": "58.0", "after": "4.5", "saved": "53.5", "ratio": 12.877777777777778, "runs": "12 / 12"}, {"before": "68.7", "after": "5.4", "saved": "63.3", "ratio": 12.722222222222221, "runs": "12 / 12"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "12 / 12"}]}}, {"name": "Return to five covers", "comparisons": {"v1": [{"before": "58.0", "after": "12.4", "saved": "45.6", "ratio": 4.662650602409639, "runs": "36 / 8"}, {"before": "64.3", "after": "—", "saved": "—", "ratio": null, "runs": "36 / 8"}, {"before": "157.2", "after": "—", "saved": "—", "ratio": null, "runs": "36 / 8"}], "v2": [{"before": "58.0", "after": "13.2", "saved": "44.8", "ratio": 4.3977272727272725, "runs": "36 / 26"}, {"before": "64.3", "after": "15.6", "saved": "48.7", "ratio": 4.121794871794871, "runs": "36 / 26"}, {"before": "157.2", "after": "25.7", "saved": "131.5", "ratio": 6.116731517509727, "runs": "36 / 26"}], "v3": [{"before": "58.0", "after": "13.6", "saved": "44.4", "ratio": 4.268382352941177, "runs": "36 / 44"}, {"before": "64.3", "after": "16.1", "saved": "48.2", "ratio": 3.993788819875776, "runs": "36 / 44"}, {"before": "157.2", "after": "25.6", "saved": "131.6", "ratio": 6.140624999999999, "runs": "36 / 44"}]}}, {"name": "Library title search", "comparisons": {"v1": [{"before": "400.9", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "548.0", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v2": [{"before": "400.9", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "548.0", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v3": [{"before": "400.9", "after": "24.0", "saved": "376.9", "ratio": 16.702083333333334, "runs": "10 / 10"}, {"before": "548.0", "after": "27.7", "saved": "520.3", "ratio": 19.783393501805055, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}]}}, {"name": "Clear Library search", "comparisons": {"v1": [{"before": "11.9", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "13.7", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v2": [{"before": "11.9", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "13.7", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v3": [{"before": "11.9", "after": "16.7", "saved": "-4.8", "ratio": 0.7125748502994012, "runs": "10 / 10"}, {"before": "13.7", "after": "17.6", "saved": "-3.9", "ratio": 0.7784090909090908, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}]}}, {"name": "Reload five covers, 100 scores", "comparisons": {"v1": [{"before": "148.3", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "153.2", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v2": [{"before": "148.3", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "153.2", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v3": [{"before": "148.3", "after": "145.9", "saved": "2.4", "ratio": 1.0161014045906134, "runs": "10 / 10"}, {"before": "153.2", "after": "149.5", "saved": "3.7", "ratio": 1.0247491638795987, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}]}}, {"name": "Scroll to end, 100 scores", "comparisons": {"v1": [{"before": "165.0", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "232.7", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v2": [{"before": "165.0", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "232.7", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 0"}], "v3": [{"before": "165.0", "after": "145.3", "saved": "19.7", "ratio": 1.1355815553094482, "runs": "10 / 10"}, {"before": "232.7", "after": "151.8", "saved": "80.9", "ratio": 1.53293807522286, "runs": "10 / 10"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "10 / 10"}]}}, {"name": "Cached import, confirmed save", "comparisons": {"v1": [{"before": "76.9", "after": "178.7", "saved": "-101.8", "ratio": 0.4303301622831545, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}], "v2": [{"before": "76.9", "after": "69.9", "saved": "7.0", "ratio": 1.1001430615164454, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}], "v3": [{"before": "76.9", "after": "64.6", "saved": "12.3", "ratio": 1.1904024767801797, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}]}}, {"name": "Viewer navigation to mount", "comparisons": {"v1": [{"before": "319.8", "after": "12.4", "saved": "307.4", "ratio": 25.79032258064593, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}], "v2": [{"before": "319.8", "after": "10.7", "saved": "309.1", "ratio": 29.88785046728961, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}], "v3": [{"before": "319.8", "after": "9.6", "saved": "310.2", "ratio": 33.31249999999876, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}]}}, {"name": "Cached import, page one", "comparisons": {"v1": [{"before": "707.7", "after": "506.9", "saved": "200.8", "ratio": 1.39613335963701, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 1"}], "v2": [{"before": "707.7", "after": "654.7", "saved": "53.0", "ratio": 1.0809531082938766, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 3"}], "v3": [{"before": "707.7", "after": "369.4", "saved": "338.3", "ratio": 1.915809420682187, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}, {"before": "—", "after": "—", "saved": "—", "ratio": null, "runs": "9 / 9"}]}}]}</script>
+        <script>
+            const evidence = JSON.parse(document.getElementById('evidence').textContent);
+            const list = document.getElementById('lines');
+            const candidate = document.getElementById('candidate');
+            const buttons = [...document.querySelectorAll('button')];
+            let metric = 0;
+            function render() {
+                list.replaceChildren();
+                let count = 0,
+                    goal = 0;
+                for (const { name, comparisons } of evidence.rows) {
+                    const { before, after, saved, ratio, runs } = comparisons[candidate.value][metric];
+                    const row = list.insertRow();
+                    function cell(text, kind = '') {
+                        const el = row.insertCell();
+                        el.textContent = text;
+                        el.className = kind;
+                        return el;
+                    }
+                    cell(name);
+                    cell(runs, 'samples');
+                    cell(before);
+                    cell(after);
+                    cell(saved, 'saved');
+                    const line = cell('', 'measure');
+                    if (ratio) {
+                        count++;
+                        if (ratio >= 10) goal++;
+                        const style = ratio < 1 ? 'slower' : 'faster';
+                        const pos = Math.max(1, Math.min(99, 20 + 55 * Math.log10(ratio)));
+                        const staff = document.createElement('div');
+                        staff.className = 'staff ' + style;
+                        staff.setAttribute('aria-hidden', 'true');
+                        const bar = document.createElement('span');
+                        bar.className = 'interval';
+                        bar.style.left = Math.min(20, pos) + '%';
+                        bar.style.width = Math.abs(pos - 20) + '%';
+                        const dot = document.createElement('span');
+                        dot.className = 'dot';
+                        dot.style.left = pos + '%';
+                        staff.append(bar, dot);
+                        line.append(staff);
+                        cell(ratio.toFixed(2) + '×', 'speed ' + style);
+                    } else cell('—');
+                }
+                document.getElementById('report').textContent =
+                    goal +
+                    ' of ' +
+                    count +
+                    ' comparable milestones reached 10× at the selected statistic. The p75 requires 10 runs and p95 requires 20.';
+            }
+            buttons.forEach((button, i) =>
+                button.addEventListener('click', () => {
+                    metric = i;
+                    buttons.forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+                    render();
+                }),
+            );
+            candidate.addEventListener('change', render);
+            document.getElementById('prod').textContent = evidence.hosted;
+            for (const id of ['matched', 'imports']) {
+                const body = document.getElementById(id);
+                for (const values of evidence[id]) {
+                    const row = body.insertRow();
+                    for (const value of values) row.insertCell().textContent = value;
+                }
+            }
+            render();
+        </script>
+        <!-- prettier-ignore -->
+        <script type="application/json" id="browse-data">[{"case": "Baroque", "listed": 100, "total": 3404, "order": 3030914278, "earlier": true, "later": false, "beforeLower": 1703, "beforeUpper": 2061, "beforeGateway": 1171, "beforeBrowse": 529.7, "beforeWorks": 406, "afterLower": 1039, "afterUpper": 1418, "afterGateway": 909, "afterBrowse": 255, "afterWorks": 128}, {"case": "Baroque page 2", "listed": 200, "total": 3404, "order": 1815006377, "earlier": true, "later": false, "beforeLower": 2082, "beforeUpper": 2604, "beforeGateway": 746, "beforeBrowse": 521.3, "beforeWorks": 395, "afterLower": 0, "afterUpper": 1529, "afterGateway": 476, "afterBrowse": 256.3, "afterWorks": 102}, {"case": "Baroque A–Z", "listed": 100, "total": 3404, "order": 1144510470, "earlier": true, "later": false, "beforeLower": 1135, "beforeUpper": 1494, "beforeGateway": 888, "beforeBrowse": 498.8, "beforeWorks": 404, "afterLower": 0, "afterUpper": 967, "afterGateway": 373, "afterBrowse": 202.4, "afterWorks": 101}, {"case": "Baroque New", "listed": 100, "total": 3404, "order": 112643913, "earlier": false, "later": false, "beforeLower": 901, "beforeUpper": 1238, "beforeGateway": 679, "beforeBrowse": 483.6, "beforeWorks": 382, "afterLower": 0, "afterUpper": 1308, "afterGateway": 416, "afterBrowse": 212.4, "afterWorks": 94}, {"case": "Classical", "listed": 100, "total": 4951, "order": 2167107687, "earlier": false, "later": false, "beforeLower": 1056, "beforeUpper": 1319, "beforeGateway": 760, "beforeBrowse": 534.9, "beforeWorks": 412, "afterLower": 0, "afterUpper": 1228, "afterGateway": 418, "afterBrowse": 217.7, "afterWorks": 121}, {"case": "Romantic", "listed": 100, "total": 38672, "order": 698152376, "earlier": true, "later": false, "beforeLower": 6229, "beforeUpper": 6624, "beforeGateway": 5754, "beforeBrowse": 5387.7, "beforeWorks": 5259, "afterLower": 0, "afterUpper": 988, "afterGateway": 547, "afterBrowse": 341.5, "afterWorks": 225}, {"case": "Early 20th century", "listed": 100, "total": 9941, "order": 2559238532, "earlier": true, "later": false, "beforeLower": 5244, "beforeUpper": 5675, "beforeGateway": 844, "beforeBrowse": 640.4, "beforeWorks": 539, "afterLower": 0, "afterUpper": 891, "afterGateway": 376, "afterBrowse": 200.2, "afterWorks": 126}, {"case": "Modern", "listed": 100, "total": 10690, "order": 128472738, "earlier": true, "later": false, "beforeLower": 1778, "beforeUpper": 2242, "beforeGateway": 1310, "beforeBrowse": 745.2, "beforeWorks": "", "afterLower": 0, "afterUpper": 1187, "afterGateway": 423, "afterBrowse": 252.4, "afterWorks": 145}, {"case": "Sonata", "listed": 100, "total": 4539, "order": 1296543252, "earlier": false, "later": false, "beforeLower": 1511, "beforeUpper": 1861, "beforeGateway": 703, "beforeBrowse": 505.7, "beforeWorks": 415, "afterLower": 1646, "afterUpper": 2087, "afterGateway": 608, "afterBrowse": 222.3, "afterWorks": 129}, {"case": "Nocturne", "listed": 100, "total": 1077, "order": 895447448, "earlier": false, "later": true, "beforeLower": 2096, "beforeUpper": 2411, "beforeGateway": 683, "beforeBrowse": 449, "beforeWorks": 325, "afterLower": 3195, "afterUpper": 3594, "afterGateway": 420, "afterBrowse": 190.2, "afterWorks": 81}, {"case": "Fugue", "listed": 100, "total": 1087, "order": 1238562514, "earlier": false, "later": true, "beforeLower": 1736, "beforeUpper": 2101, "beforeGateway": 631, "beforeBrowse": 438.7, "beforeWorks": 333, "afterLower": 3021, "afterUpper": 3391, "afterGateway": 501, "afterBrowse": 238.1, "afterWorks": 117}, {"case": "Waltz", "listed": 100, "total": 6732, "order": 3092072973, "earlier": true, "later": false, "beforeLower": 3124, "beforeUpper": 3642, "beforeGateway": 718, "beforeBrowse": 550.1, "beforeWorks": 465, "afterLower": 2111, "afterUpper": 2462, "afterGateway": 479, "afterBrowse": 248.7, "afterWorks": 128}, {"case": "Beethoven", "listed": 100, "total": 179, "order": 2491352224, "earlier": true, "later": false, "beforeLower": 2032, "beforeUpper": 2381, "beforeGateway": 1108, "beforeBrowse": 386.8, "beforeWorks": 231, "afterLower": 1310, "afterUpper": 1729, "afterGateway": 756, "afterBrowse": 265, "afterWorks": 133}, {"case": "Bach", "listed": 100, "total": 434, "order": 3315623428, "earlier": true, "later": false, "beforeLower": 5114, "beforeUpper": 5483, "beforeGateway": 522, "beforeBrowse": 326.3, "beforeWorks": 206, "afterLower": 0, "afterUpper": 913, "afterGateway": 464, "afterBrowse": 188.6, "afterWorks": 99}, {"case": "Mozart", "listed": 100, "total": 327, "order": 347632996, "earlier": true, "later": false, "beforeLower": 2983, "beforeUpper": 3350, "beforeGateway": 497, "beforeBrowse": 311.6, "beforeWorks": 202, "afterLower": 0, "afterUpper": 992, "afterGateway": 417, "afterBrowse": 204.8, "afterWorks": 88}, {"case": "Schubert", "listed": 100, "total": 229, "order": 652302599, "earlier": true, "later": false, "beforeLower": 15162, "beforeUpper": 15645, "beforeGateway": 582, "beforeBrowse": 349.3, "beforeWorks": 243, "afterLower": 798, "afterUpper": 1257, "afterGateway": 388, "afterBrowse": 172.9, "afterWorks": 77}, {"case": "Tchaikovsky", "listed": 67, "total": 67, "order": 3610956354, "earlier": true, "later": false, "beforeLower": 2598, "beforeUpper": 3022, "beforeGateway": 695, "beforeBrowse": 315.4, "beforeWorks": 201, "afterLower": 0, "afterUpper": 1103, "afterGateway": 395, "afterBrowse": 198.5, "afterWorks": 88}, {"case": "Debussy", "listed": 52, "total": 52, "order": 3395603228, "earlier": true, "later": false, "beforeLower": 1961, "beforeUpper": 2378, "beforeGateway": 523, "beforeBrowse": 325.2, "beforeWorks": 231, "afterLower": 782, "afterUpper": 1166, "afterGateway": 572, "afterBrowse": 179.7, "afterWorks": 94}, {"case": "Brahms", "listed": 73, "total": 73, "order": 1326833608, "earlier": true, "later": false, "beforeLower": 18966, "beforeUpper": 19327, "beforeGateway": 525, "beforeBrowse": 326.9, "beforeWorks": 224, "afterLower": 859, "afterUpper": 1260, "afterGateway": 486, "afterBrowse": 277.6, "afterWorks": 145}, {"case": "Liszt", "listed": 100, "total": 423, "order": 2759740675, "earlier": true, "later": false, "beforeLower": 23058, "beforeUpper": 40804, "beforeGateway": 560, "beforeBrowse": 317.3, "beforeWorks": 225, "afterLower": 562, "afterUpper": 904, "afterGateway": 364, "afterBrowse": 183.9, "afterWorks": 81}]</script>
+        <script>
+            (() => {
+                const pairs = JSON.parse(document.getElementById('browse-data').textContent);
+                const select = document.getElementById('browse-metric');
+                const body = document.getElementById('browse-rows');
+                const notes = {
+                    Browse: 'Handler time for category readiness and catalog results. Includes calls to the database.',
+                    Gateway: 'Server time for the complete search request, including admission and browsing.',
+                    Upper: 'Time from the click to the first complete list observed. Sampling delays can inflate this bound.',
+                    Works: 'Time at the gateway for the works query. Dashes mark missing observations, excluded from medians.',
+                };
+                const fmt = (x) => x.toLocaleString('en-US', { maximumFractionDigits: 2 });
+                const median = (values) => {
+                    values.sort((a, b) => a - b);
+                    const mid = Math.floor(values.length / 2);
+                    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+                };
+                function compare() {
+                    const key = select.value;
+                    const rows = pairs.map((r) => [r.case, r.total, r['before' + key], r['after' + key]]);
+                    const matched = rows.filter((r) => Number.isFinite(r[2]) && Number.isFinite(r[3]));
+                    const a = median(matched.map((r) => r[2]));
+                    const b = median(matched.map((r) => r[3]));
+                    const max = Math.max(...rows.flatMap((r) => r.slice(2)).filter(Number.isFinite));
+                    document.getElementById('browse-summary').textContent =
+                        'Median of ' +
+                        matched.length +
+                        ' pairs · ' +
+                        fmt(a) +
+                        ' → ' +
+                        fmt(b) +
+                        ' ms · ' +
+                        fmt(a / b) +
+                        '×';
+                    document.getElementById('browse-note').textContent =
+                        notes[key] + ' Bars share a scale across all rows.';
+                    body.replaceChildren();
+                    for (const [label, total, before, after] of rows) {
+                        const tr = body.insertRow();
+                        const name = document.createElement('th');
+                        name.scope = 'row';
+                        name.textContent = label;
+                        tr.append(name);
+                        tr.insertCell().textContent = fmt(total);
+                        for (const value of [before, after]) {
+                            const cell = tr.insertCell();
+                            cell.textContent = Number.isFinite(value) ? fmt(value) : '—';
+                            if (!Number.isFinite(value)) continue;
+                            const bar = document.createElement('span');
+                            bar.className = 'duration';
+                            bar.style.width = (85 * value) / max + '%';
+                            cell.append(bar);
+                        }
+                        const delta = tr.insertCell();
+                        if (Number.isFinite(before) && Number.isFinite(after)) {
+                            delta.textContent = fmt(before - after);
+                            delta.className = before < after ? 'slower' : 'faster';
+                        } else delta.textContent = '—';
+                    }
+                }
+                select.addEventListener('change', compare);
+                compare();
+            })();
+        </script>
+    </body>
+</html>

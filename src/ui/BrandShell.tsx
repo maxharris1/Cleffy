@@ -10,7 +10,8 @@ interface BrandShellProps {
     children?: ReactNode;
 }
 
-interface SplitBrandShellProps extends BrandShellProps {
+interface SplitBrandShellProps extends Omit<BrandShellProps, 'title'> {
+    title?: string;
     art: ReactNode;
     aboveTitle?: ReactNode;
     footer?: ReactNode;
@@ -64,9 +65,13 @@ export const SplitBrandShell = ({
             </div>
             <div className="brand-enter mx-auto my-auto w-full max-w-[400px] min-w-0 py-10 [overflow-wrap:anywhere] lg:mx-0">
                 {aboveTitle}
-                <h1 className={`display-opsz font-display font-semibold text-ink ${SPLIT_TITLE_CLASSES[titleKind]}`}>
-                    {title}
-                </h1>
+                {title ? (
+                    <h1
+                        className={`display-opsz font-display font-semibold text-ink ${SPLIT_TITLE_CLASSES[titleKind]}`}
+                    >
+                        {title}
+                    </h1>
+                ) : null}
                 {subtitle ? (
                     <p className="mt-3.5 text-[17px] leading-normal text-pretty text-stone-600">{subtitle}</p>
                 ) : null}

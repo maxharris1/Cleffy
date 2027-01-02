@@ -22,6 +22,9 @@ export interface MenuProps {
     triggerClassName: string;
     triggerContent: ReactNode;
     triggerTitle?: string;
+    /** Repeated list actions can keep their button until first use, even
+     * when the popup code has already loaded. */
+    deferUntilOpen?: boolean;
     disabled?: boolean;
     /** Accessible name of the menu itself, when it differs from the trigger's. */
     menuLabel?: string;
@@ -154,7 +157,10 @@ export const Menu = (props: MenuProps) => {
         }
     }, [openedFromOutside]);
 
-    if (loaded && (openOnLoad || openKey !== null || (!hovered && !pressing))) {
+    if (
+        loaded &&
+        (openOnLoad || openKey !== null || (!hovered && !pressing && (!props.deferUntilOpen || props.open === true)))
+    ) {
         // Opening hands focus to the popup itself (and back to the trigger on close).
         // A key's open is replayed on the real trigger, which has focus by then; one
         // whose stand-in lost focus while the chunk loaded is dropped.

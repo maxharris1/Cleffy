@@ -1,13 +1,18 @@
+import { loadViewerPage } from '@/app/routePreload';
 import type { Session } from '@supabase/supabase-js';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import { RequireStudent } from '@/features/auth/AuthGates';
 import { displayNameOf, signOut } from '@/features/auth/session';
 import { useGuardedSignOut } from '@/features/auth/useGuardedSignOut';
+import { CallStartedNotice } from '@/features/call/CallStartedNotice';
+import { FollowNotice } from '@/features/call/FollowNotice';
 import { LegalLinks } from '@/features/legal/LegalLinks';
+import { formatUpdated } from '@/features/library/libraryFormat';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import '@/features/marketing/handwriting.css';
+import { fetchMyAddedScores } from '@/features/student/addedScores';
 import { parseCachedAssignments } from '@/features/student/assignmentsCache';
 import { EndedSignInInkPrompt } from '@/features/student/EndedSignInInkPrompt';
 import { signOutEndedStudent } from '@/features/student/endedSignIn';
@@ -21,10 +26,11 @@ import { type KnownScore, useEndedSignInInkPrompt } from '@/features/student/use
 import { prefetchWhenIdle } from '@/lib/idlePrefetch';
 import { getDb } from '@/sync/db';
 import { Badge } from '@/ui/Badge';
+import { Button } from '@/ui/Button';
 import { EmptyState } from '@/ui/EmptyState';
 import { AssignmentsSkeleton } from '@/ui/Skeleton';
 import { buttonClassName } from '@/ui/classNames';
-import { ChevronRightIcon } from '@/ui/icons';
+import { ChevronRightIcon, PlusIcon } from '@/ui/icons';
 import { PageHead } from '@/ui/PageHead';
 import { Wordmark } from '@/ui/Wordmark';
 
@@ -45,6 +51,10 @@ import { Wordmark } from '@/ui/Wordmark';
  */
 export const ASSIGNMENTS_REFRESH_MS = 60_000;
 
+const AddScoreSheet = lazy(() =>
+    import('@/features/student/AddScoreSheet').then((m) => ({ default: m.AddScoreSheet })),
+);
+
 export const AssignmentsPage = () => (
     <RequireStudent>{(session) => <AssignmentsView session={session} />}</RequireStudent>
 );
@@ -57,12 +67,16 @@ const AssignmentsView = ({ session }: { session: Session }) => {
     const [scores, setScores] = useState<AssignedScore[] | null>(null);
     const [loading, setLoading] = useState(true);
     const [notice, setNotice] = useState<string | null>(null);
+    const [added, setAdded] = useState<Map<string, string>>(() => new Map());
+    const [adding, setAdding] = useState(false);
+    const reloadRef = useRef<() => void>(() => undefined);
     const endedInk = useEndedSignInInkPrompt();
     const { askFirst: askAboutHeldInk } = endedInk;
 
     useEffect(() => {
         let mounted = true;
         let inFlight = false;
+        let reloadAfterRead = false;
         let hasScores = false;
 
         /**
@@ -73,12 +87,14 @@ const AssignmentsView = ({ session }: { session: Session }) => {
          */
         const load = async (first: boolean) => {
             if (inFlight) {
+                reloadAfterRead = true;
                 return;
             }
             inFlight = true;
             try {
                 let firstResolved = false;
                 const assignedP = fetchMyAssignments();
+                const addedP = fetchMyAddedScores().catch(() => null);
                 const profileP = fetchMyRosterProfile();
                 // Alongside the reads rather than after them, so asking costs no
                 // extra round trip before the list shows.
@@ -149,8 +165,15 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                     }
                 }
                 if (assigned.status === 'fulfilled') {
+                    const addedNow = await addedP;
+                    if (!mounted) {
+                        return;
+                    }
                     hasScores = true;
                     setScores(assigned.value);
+                    if (addedNow) {
+                        setAdded(addedNow);
+                    }
                     setNotice(null);
                     void getDb()
                         .assignmentsCache.put({
@@ -175,9 +198,14 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                 setLoading(false);
             } finally {
                 inFlight = false;
+                if (reloadAfterRead && mounted) {
+                    reloadAfterRead = false;
+                    void load(false);
+                }
             }
         };
 
+        reloadRef.current = () => void load(false);
         void load(true);
 
         const refresh = () => {
@@ -201,7 +229,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
         if (!hasScores) {
             return;
         }
-        prefetchWhenIdle('viewer', () => import('@/features/viewer/ViewerPage'));
+        prefetchWhenIdle('viewer', loadViewerPage);
     }, [hasScores]);
 
     const handleSignOut = async () => {
@@ -226,6 +254,8 @@ const AssignmentsView = ({ session }: { session: Session }) => {
             <StudentInkBar name={name} saving={savingBeforeSignOut} onSignOut={() => void requestSignOut()} />
 
             <div className="mx-auto w-full max-w-[880px] pt-[22px] pr-[max(18px,var(--safe-right))] pb-14 pl-[max(18px,var(--safe-left))] sm:pt-9 sm:pr-[max(2.5rem,var(--safe-right))] sm:pl-[max(2.5rem,var(--safe-left))] lg:pt-11 [&>.page-head]:mb-0">
+                <CallStartedNotice className="mb-5" />
+                <FollowNotice className="mb-5" />
                 <PageHead
                     width="home"
                     title={
@@ -235,7 +265,8 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                     }
                     subtitle={
                         <p>
-                            Everything your teacher has given you. New marks show up on the page{' '}
+                            Everything your teacher has given you, and scores you bring yourself. New marks show up on
+                            the page{' '}
                             <span className="text-ink shadow-[inset_0_-0.52em_0_var(--color-highlighter)]">
                                 as they are made
                             </span>
@@ -243,6 +274,16 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                         </p>
                     }
                 />
+
+                <div className="flex flex-col gap-2 border-b border-hairline py-4">
+                    <Button size="lg" className="w-full gap-2" onClick={() => setAdding(true)}>
+                        <PlusIcon size={18} />
+                        Add a score
+                    </Button>
+                    <p className="text-center text-[13px] leading-snug text-ink-muted">
+                        A PDF or a photo of your pages. Your teacher sees it too.
+                    </p>
+                </div>
 
                 {notice ? (
                     <div className="border-b border-hairline py-4">
@@ -257,7 +298,11 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                 {scores && scores.length > 0 ? (
                     <ul>
                         {scores.map((score) => (
-                            <AssignmentRow key={score.assignment.id} score={score} />
+                            <AssignmentRow
+                                key={score.assignment.id}
+                                score={score}
+                                addedAt={added.get(score.assignment.document_id)}
+                            />
                         ))}
                     </ul>
                 ) : null}
@@ -281,6 +326,20 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                     <LegalLinks withContact className="mt-1.5" />
                 </footer>
             </div>
+            {adding ? (
+                <Suspense fallback={null}>
+                    <AddScoreSheet
+                        onClose={() => {
+                            setAdding(false);
+                            reloadRef.current();
+                        }}
+                        onAdded={() => {
+                            setAdding(false);
+                            reloadRef.current();
+                        }}
+                    />
+                </Suspense>
+            ) : null}
             {signOutDialog}
         </main>
     );
@@ -320,7 +379,13 @@ export const StudentInkBar = ({
     </header>
 );
 
-const AssignmentRow = ({ score: { assignment, document: doc } }: { score: AssignedScore }) => {
+const AssignmentRow = ({
+    score: { assignment, document: doc },
+    addedAt,
+}: {
+    score: AssignedScore;
+    addedAt: string | undefined;
+}) => {
     const due = formatDue(assignment.due_at);
 
     return (
@@ -346,6 +411,7 @@ const AssignmentRow = ({ score: { assignment, document: doc } }: { score: Assign
                         >
                             {doc.title}
                         </span>
+                        {addedAt ? <Badge tone="ok">You added</Badge> : null}
                         {assignment.access === 'view' ? (
                             <Badge>View only</Badge>
                         ) : (
@@ -353,6 +419,11 @@ const AssignmentRow = ({ score: { assignment, document: doc } }: { score: Assign
                         )}
                         {due ? <Badge tone="warn">Due {due}</Badge> : null}
                     </span>
+                    {addedAt ? (
+                        <span className="mt-2 block text-[13px] text-ink-muted">
+                            Added {addedDay(addedAt)} · your teacher can see it
+                        </span>
+                    ) : null}
                     {assignment.note ? (
                         <span className="mt-2 block max-w-[520px] sm:mt-3">
                             <span className="inline-block -rotate-1 font-hand text-[21px] leading-[1.1] font-bold [overflow-wrap:anywhere] text-[#b91c1c] sm:text-[25px]">
@@ -368,6 +439,11 @@ const AssignmentRow = ({ score: { assignment, document: doc } }: { score: Assign
             </Link>
         </li>
     );
+};
+
+const addedDay = (iso: string): string => {
+    const day = formatUpdated(iso);
+    return day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day;
 };
 
 /**

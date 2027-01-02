@@ -24,8 +24,8 @@ import {
 const PUBLISHED_VERSIONS = {
     privacy: '2026-12-03',
     children: '2026-12-03',
-    terms: '2026-12-03',
-    refunds: '2026-10-20',
+    terms: '2026-12-15',
+    refunds: '2026-12-15',
     copyright: '2026-10-20',
 };
 
@@ -90,8 +90,8 @@ describe('LEGAL_VERSIONS', () => {
         expect(on.LEGAL_LAST_UPDATED).toEqual({
             privacy: '3 December 2026',
             children: '3 December 2026',
-            terms: '3 December 2026',
-            refunds: '20 October 2026',
+            terms: '15 December 2026',
+            refunds: '15 December 2026',
             copyright: '20 October 2026',
         });
     });

@@ -1,8 +1,11 @@
+import { clearAccountMemory } from '@/lib/accountMemory';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
 import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
+import { emailCodeProblem, isNewEmailCodeSignUp, normalizeEmailCode } from '@/features/auth/emailCode';
 import { isAuthSessionKey, localStorageKeys } from '@/features/auth/authStorage';
+import { clearAllHotCaches, clearHotCaches } from '@/features/library/libraryHotCache';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
 import { anonymousName } from '@/features/share/anonymousAnimals';
@@ -46,13 +49,21 @@ const captchaOptions = (captchaToken?: string | null): { captchaToken: string } 
     captchaToken ? { captchaToken } : {};
 
 /**
+ * Clock skew buffer (in seconds) when trusting a stored session synchronously
+ * for Frame-1 paint. A token expiring within this window is treated as expired
+ * for first paint until GoTrue's async getSession() refreshes or clears it.
+ */
+export const SESSION_EXPIRY_SKEW_S = 30;
+
+/**
  * Synchronously read a persisted Supabase session from localStorage so F5
  * reloads paint the app shell and cached scores on Frame 1 without flashing
- * BrandLoading or blocking on an expired-JWT refresh round-trip. GoTrue's
- * getSession() + onAuthStateChange() still run in the background to confirm
- * or refresh the token (and clear state if revoked).
+ * BrandLoading. Only non-expired sessions (with a small skew buffer on
+ * `expires_at`) are trusted synchronously; an expired session is treated as
+ * signed out for the first paint while GoTrue's getSession() +
+ * onAuthStateChange() confirm or refresh the token in the background.
  */
-const readStoredSessionSync = (): Session | null => {
+export const readStoredSessionSync = (nowMs: number = Date.now()): Session | null => {
     try {
         if (typeof window !== 'undefined' && window.location.pathname.startsWith('/auth/callback')) {
             return null;
@@ -61,6 +72,7 @@ const readStoredSessionSync = (): Session | null => {
         if (!storage) {
             return null;
         }
+        let sawExpired = false;
         for (const key of localStorageKeys()) {
             if (!isAuthSessionKey(key)) {
                 continue;
@@ -83,8 +95,19 @@ const readStoredSessionSync = (): Session | null => {
                 typeof candidate.user.id === 'string' &&
                 candidate.user.id.length > 0
             ) {
-                return candidate as Session;
+                const expiresAt = candidate.expires_at;
+                if (
+                    typeof expiresAt === 'number' &&
+                    Number.isFinite(expiresAt) &&
+                    expiresAt * 1000 > nowMs + SESSION_EXPIRY_SKEW_S * 1000
+                ) {
+                    return candidate as Session;
+                }
+                sawExpired = true;
             }
+        }
+        if (sawExpired) {
+            clearAllHotCaches();
         }
     } catch {
         // Private browsing or malformed JSON — fall back to async getSession().
@@ -100,12 +123,24 @@ const readStoredSessionSync = (): Session | null => {
  */
 let knownSession: Session | null | undefined = undefined;
 
+/** Test-only reset for module-level cached session state. */
+export const __resetKnownSessionForTests = (): void => {
+    knownSession = undefined;
+};
+
 const rememberSession = (session: Session | null): void => {
+    const previousUserId = knownSession?.user.id ?? null;
+    if (knownSession && knownSession.user.id !== session?.user.id) clearAccountMemory();
     knownSession = session;
     if (session) {
+        if (previousUserId && previousUserId !== session.user.id) {
+            clearHotCaches(previousUserId);
+        }
         // A signed-out account's ink still held in this tab is its again,
         // or goes once another account signs in here (inkRecovery).
         noteAccountSignedIn(session.user.id);
+    } else {
+        clearAllHotCaches();
     }
 };
 
@@ -136,28 +171,43 @@ export const useSession = (): SessionState => {
         const supabase = getSupabase();
         let mounted = true;
 
-        void supabase.auth.getSession().then(({ data }) => {
-            if (knownSession === undefined) {
-                perfMark('session-known');
-            }
-            rememberSession(data.session);
-            if (mounted) {
-                setState((prev) =>
-                    !prev.loading && sameSession(prev.session, data.session)
-                        ? prev
-                        : { ...prev, session: data.session, loading: false },
-                );
-            }
-        });
+        void supabase.auth
+            .getSession()
+            .then(({ data, error }) => {
+                if (knownSession === undefined) {
+                    perfMark('session-known');
+                }
+                const resolved = error ? null : data.session;
+                rememberSession(resolved);
+                if (mounted) {
+                    setState((prev) =>
+                        !prev.loading && sameSession(prev.session, resolved)
+                            ? prev
+                            : { ...prev, session: resolved, loading: false },
+                    );
+                }
+            })
+            .catch(() => {
+                if (knownSession === undefined) {
+                    perfMark('session-known');
+                }
+                rememberSession(null);
+                if (mounted) {
+                    setState((prev) =>
+                        !prev.loading && prev.session === null ? prev : { ...prev, session: null, loading: false },
+                    );
+                }
+            });
         const {
             data: { subscription },
         } = supabase.auth.onAuthStateChange((event, session) => {
-            rememberSession(session);
+            const nextSession = event === 'SIGNED_OUT' ? null : session;
+            rememberSession(nextSession);
             if (mounted) {
                 setState((prev) =>
-                    !prev.loading && prev.lastEvent === event && sameSession(prev.session, session)
+                    !prev.loading && prev.lastEvent === event && sameSession(prev.session, nextSession)
                         ? prev
-                        : { session, loading: false, lastEvent: event },
+                        : { session: nextSession, loading: false, lastEvent: event },
                 );
             }
         });
@@ -198,21 +248,39 @@ export const userTypeOf = (session: Session | null): 'student' | null => {
  * and GoTrue keeps ownership of the confirmation email, which is the thing a
  * hand-rolled sign-up would have had to replace.
  */
+/**
+ * Metadata both sign-up paths write onto the new auth user.
+ *
+ * `age_gate` is what the before-user-created hook and the auth.users insert
+ * trigger require. `attribution` is the first-touch campaign tags
+ * (lib/attribution), copied into signup_attribution by a trigger
+ * (20261112120000_web_events.sql); undefined, and so left out of the request,
+ * when there are none. The new-teacher alert trigger keys off the insert
+ * itself, so an email-code account and a password account produce the same rows.
+ */
+const signUpUserData = (ageGate: Attest16Gate) => ({
+    age_gate: ageGate,
+    attribution: readAttribution() ?? undefined,
+});
+
+const countNewEmailSignUp = (user: { created_at?: string | null; email_confirmed_at?: string | null } | null): void => {
+    if (user && isNewEmailCodeSignUp(user, Date.now())) {
+        track('signup_completed');
+    }
+};
+
 export const signUpWithPassword = async (
     email: string,
     password: string,
     captchaToken: string | null | undefined,
     ageGate: Attest16Gate,
-): Promise<{ needsEmailConfirmation: boolean }> => {
+): Promise<{ needsEmailConfirmation: boolean; userId: string | null }> => {
     const { data, error } = await getSupabase().auth.signUp({
         email,
         password,
-        // attribution is the first-touch campaign tags (lib/attribution), copied into
-        // signup_attribution by a trigger (20261112120000_web_events.sql);
-        // undefined, and so left out of the request, when there are none.
         options: {
             emailRedirectTo: authCallbackUrl(),
-            data: { age_gate: ageGate, attribution: readAttribution() ?? undefined },
+            data: signUpUserData(ageGate),
             ...captchaOptions(captchaToken),
         },
     });
@@ -221,7 +289,83 @@ export const signUpWithPassword = async (
     }
     track('signup_completed');
     // When confirmations are enabled, session is null until the user clicks the email link.
-    return { needsEmailConfirmation: !data.session };
+    return { needsEmailConfirmation: !data.session, userId: data.user?.id ?? null };
+};
+
+/**
+ * Mail a one-time code that creates the account when the address is new.
+ *
+ * `signInWithOtp` is the auth client's email OTP. `shouldCreateUser` makes a
+ * missing account the sign-up, with the same metadata as `signUpWithPassword`,
+ * so the age-gate hook and the auth.users triggers run on that insert. An
+ * address that already has an account is sent a sign-in code instead; GoTrue
+ * does not say which happened.
+ *
+ * The message is the Magic Link template. It only contains the code when that
+ * template includes `{{ .Token }}`. The link, if the template still has
+ * `{{ .ConfirmationURL }}`, lands on `/auth/callback` like a password
+ * confirmation.
+ *
+ * A session on this response means GoTrue signed them in without a code step.
+ * Otherwise the code is still outstanding and `signup_completed` waits for
+ * `verifyEmailSignUpCode`, which is the first moment a new account can be
+ * told from an existing one.
+ */
+export const requestEmailSignUpCode = async (
+    email: string,
+    captchaToken: string | null | undefined,
+    ageGate: Attest16Gate,
+): Promise<{ sessionReady: boolean }> => {
+    const { data, error } = await getSupabase().auth.signInWithOtp({
+        email,
+        options: {
+            emailRedirectTo: authCallbackUrl(),
+            shouldCreateUser: true,
+            data: signUpUserData(ageGate),
+            ...captchaOptions(captchaToken),
+        },
+    });
+    if (error) {
+        throw error;
+    }
+    // The client's type for this call is `{ user: null, session: null }`.
+    // A project that signs the user in on the send still returns a session.
+    const sent = data as {
+        user: { created_at?: string; email_confirmed_at?: string | null } | null;
+        session: object | null;
+    };
+    if (sent.session) {
+        countNewEmailSignUp(sent.user);
+        return { sessionReady: true };
+    }
+    return { sessionReady: false };
+};
+
+/**
+ * Accept the code from `requestEmailSignUpCode` and establish the session.
+ *
+ * `type: 'email'` is the OTP check for both a new account and a sign-in.
+ * A wrong or expired code is GoTrue's `otp_expired`. No session means the
+ * check did not sign anyone in.
+ */
+export const verifyEmailSignUpCode = async (email: string, token: string): Promise<void> => {
+    const code = normalizeEmailCode(token);
+    const problem = emailCodeProblem(code);
+    if (problem) {
+        throw new Error(problem);
+    }
+    const { data, error } = await getSupabase().auth.verifyOtp({
+        email,
+        token: code,
+        type: 'email',
+    });
+    if (error) {
+        throw error;
+    }
+    if (!data.session) {
+        throw new Error('Sign-up did not finish.');
+    }
+    countNewEmailSignUp(data.user);
 };
 
 /**
@@ -660,6 +804,10 @@ export const clearAccountCachesFromDevice = async ({
     keepCloudAnnotations = false,
     userId,
 }: { keepCloudAnnotations?: boolean; userId?: string } = {}): Promise<void> => {
+    // Drop synchronous localStorage hot entitlements & library snapshots immediately
+    // so every sign-out path (signOut, signOutKeepingChanges, signOutDeletedAccount,
+    // accountDeletion) clears them even if the caller did not call clearCachedEntitlements.
+    clearAllHotCaches();
     // Marks a viewer could not store, held in this tab's memory: the
     // account's writes are cut off at once (none lands after), and its held
     // ink leaves every viewer and Retry — but is not dropped, being its only
@@ -671,6 +819,7 @@ export const clearAccountCachesFromDevice = async ({
     // Drop cached ScoreData so a later account on this browser can't replay it.
     const { getDb } = await import('@/sync/db');
     const { clearCloudAnnotationData } = await import('@/sync/signOutSync');
+    clearAccountMemory();
     const { cancelBackgroundPdfCache } = await import('@/sync/pdfCache');
     // A score download that outlived its viewer must not cache the PDF after the clear.
     cancelBackgroundPdfCache();

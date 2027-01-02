@@ -1,0 +1,919 @@
+[
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "250",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:31.814000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "87",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:33.420000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "29",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:33.534000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "58",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:33.594000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "310",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:33.832000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "104",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:33.849000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "256",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:33.860000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "117",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:34.964000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "85",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:36.142000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "51",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:36.251000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "101",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:36.323000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "75",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:36.327000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "106",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:36.615000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "83",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:36.644000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "85",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:37.327000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "97",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:38.122000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "60",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:38.540000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "32",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:38.618000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "69",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:38.670000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "116",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:39.469000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "86",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:39.475000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "88",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:39.480000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "86",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:39.757000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "103",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:41.341000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "120",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:43.574000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "294",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:44.297000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "90",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:45.253000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "26",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:45.364000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "65",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:45.408000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "112",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:45.650000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "85",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:45.653000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "118",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:46.748000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "115",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:47.757000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "167",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:49.033000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "92",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:49.617000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "88",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:49.735000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "68",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:49.845000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "270",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:50.103000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "87",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:50.104000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "94",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:50.727000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "98",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:51.631000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "103",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:52.500000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "69",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:53.102000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "29",
+        "status": "201",
+        "timestamp": "2026-12-18T01:01:53.188000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "68",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:53.239000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "109",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:53.515000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "87",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:53.517000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "114",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:54.431000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "107",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:54.797000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "96",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:55.297000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "105",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:55.419000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "110",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:55.425000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "94",
+        "status": "204",
+        "timestamp": "2026-12-18T01:01:55.429000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "114",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:56.428000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "286",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:56.484000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "92",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:56.484000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "126",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:57.521000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "249",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:57.586000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "86",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:57.588000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "134",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:58.968000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "97",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:58.971000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "144",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:58.992000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "105",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:59.792000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "117",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:59.850000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "251",
+        "status": "200",
+        "timestamp": "2026-12-18T01:01:59.858000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "114",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:00.337000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "104",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:00.378000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "226",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:00.399000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "98",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:00.840000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "90",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:01.472000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "91",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:01.494000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "107",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:02.640000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "96",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:02.673000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "288",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:02.688000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "99",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:03.487000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "95",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:03.598000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "85",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:03.698000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "123",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.248000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "98",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.282000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "107",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.283000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "115",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.586000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "103",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.672000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "149",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:04.696000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "88",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:05.197000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "94",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:05.235000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "305",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:05.236000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "97",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:06.154000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "100",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:09.970000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "75",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:11.662000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "33",
+        "status": "201",
+        "timestamp": "2026-12-18T01:02:11.771000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "51",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:11.827000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "97",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:12.114000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "106",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:12.116000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "115",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:12.747000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "105",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:13.136000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "93",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:13.937000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "66",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:14.499000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "72",
+        "status": "201",
+        "timestamp": "2026-12-18T01:02:14.615000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "76",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:14.717000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "95",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:15.012000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "108",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:15.016000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "81",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:15.759000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "116",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:16.484000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "120",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:17.354000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/imslp_import_admission",
+        "method": "POST",
+        "ms": "80",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:17.736000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "POST",
+        "ms": "38",
+        "status": "201",
+        "timestamp": "2026-12-18T01:02:17.842000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "58",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:17.904000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "136",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:18.159000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "116",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:18.165000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/set_document_page_count",
+        "method": "POST",
+        "ms": "111",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:18.759000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "99",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:19.826000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "106",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:20.234000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "94",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:20.473000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "98",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:20.506000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "114",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:20.776000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "101",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:20.815000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "260",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:20.816000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "PATCH",
+        "ms": "119",
+        "status": "204",
+        "timestamp": "2026-12-18T01:02:21.192000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "104",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.201000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "104",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.231000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "89",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.253000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "97",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.886000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "78",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.911000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "85",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:21.911000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "111",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:22.641000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "267",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:22.660000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "99",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:22.688000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "104",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:23.663000"
+    },
+    {
+        "endpoint": "/rest/v1/document_members",
+        "method": "GET",
+        "ms": "99",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:23.702000"
+    },
+    {
+        "endpoint": "/rest/v1/documents",
+        "method": "GET",
+        "ms": "90",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:23.703000"
+    },
+    {
+        "endpoint": "/rest/v1/rpc/library_bootstrap",
+        "method": "POST",
+        "ms": "115",
+        "status": "200",
+        "timestamp": "2026-12-18T01:02:24.733000"
+    }
+]

@@ -17,6 +17,8 @@ export interface ScoreActions {
     share: (doc: DocumentRow) => void;
     /** Absent when the plan has no roster — the menu item disappears with it. */
     assign?: (doc: DocumentRow) => void;
+    /** Set only in assign mode: clicking an owned score assigns it instead of opening it. */
+    pick?: (doc: DocumentRow) => void;
     remove: (doc: DocumentRow) => void;
     /** A score shared with you: its menu offers to take it out of your library. */
     leave: (doc: DocumentRow) => void;

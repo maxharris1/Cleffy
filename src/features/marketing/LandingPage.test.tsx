@@ -56,6 +56,12 @@ const renderLanding = (entry = '/') =>
 const PLAN_TIERS = ['free', 'personal', 'teacher', 'academy'] as const;
 
 describe('LandingPage (cloud)', () => {
+    it('links to the public pricing page from the main navigation', () => {
+        renderLanding();
+        const nav = screen.getByRole('navigation', { name: 'Main' });
+        expect(within(nav).getByRole('link', { name: 'Plans' })).toHaveAttribute('href', '/pricing');
+    });
+
     it('keeps the query on every Start free, and counts the click', () => {
         webEvents.track.mockReset();
         render(
@@ -197,6 +203,13 @@ describe('LandingPage (cloud)', () => {
         });
         // The cards' feature lists stay in the pricing dialog.
         expect(within(plans!).queryByText(/AI page reads/)).not.toBeInTheDocument();
+    });
+
+    it('states the refund window from the first charge', () => {
+        renderLanding();
+        const plans = document.getElementById('plans')!;
+        expect(plans).toHaveTextContent(/full refund if you ask within 14 days of your first charge\./);
+        expect(plans).not.toHaveTextContent(/first purchase/);
     });
 
     it('shows no showcase or offer for features this release does not ship', () => {

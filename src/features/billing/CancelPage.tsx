@@ -205,14 +205,20 @@ const ConfirmCancel = ({ token }: { token: string }) => {
         );
     }
 
+    const isTrial = summary?.status === 'trialing';
     if (result) {
         const ends = formatWhen(result.endsAt);
+        const chargeNotice = isTrial ? 'You won’t be charged.' : 'You won’t be charged again.';
         return (
             <BrandShell
                 title="Your subscription is cancelled"
-                subtitle={`Cancelled ${formatWhen(result.cancelledAt) ?? 'just now'}. You won’t be charged again.`}
+                subtitle={`Cancelled ${formatWhen(result.cancelledAt) ?? 'just now'}. ${chargeNotice}`}
             >
-                {ends ? <p className="text-center text-sm text-stone-700">You keep full access until {ends}.</p> : null}
+                {ends ? (
+                    <p className="text-center text-sm text-stone-700">
+                        {isTrial ? `Your account moves to Free on ${ends}.` : `You keep full access until ${ends}.`}
+                    </p>
+                ) : null}
                 <RefundOutcome result={result} />
                 <p className="mt-3 text-center text-sm text-stone-600">
                     A confirmation is on its way to your email. Changed your mind? Resume from your Account page before
@@ -245,10 +251,10 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                         cancel here.
                     </p>
                 </section>
-                {summary.refundEligible ? (
+                {!isTrial && summary.refundEligible ? (
                     <>
                         <p className="mt-4 text-sm text-stone-700">
-                            You are within {REFUND_WINDOW_DAYS} days of your first purchase, so you can still ask for a
+                            You are within {REFUND_WINDOW_DAYS} days of your first charge, so you can still ask for a
                             full refund.
                         </p>
                         {error ? <ErrorText className="mt-3">{error}</ErrorText> : null}
@@ -270,7 +276,14 @@ const ConfirmCancel = ({ token }: { token: string }) => {
         <BrandShell title="Cancel your subscription" subtitle={summary.email ? `For ${summary.email}` : undefined}>
             <section className="rounded-2xl border border-stone-200 bg-white p-4 text-sm text-stone-700">
                 <p className="font-medium text-stone-900">{plan}</p>
-                {summary.alreadyCancelling ? (
+                {isTrial ? (
+                    <p className="mt-1">
+                        {summary.alreadyCancelling
+                            ? 'Your trial is already set to end. Nothing will be charged.'
+                            : `Free trial${periodEnd ? ` until ${periodEnd}` : ''}. Cancel now and nothing will be charged.`}
+                        {periodEnd ? ` Your account returns to Free on ${periodEnd}.` : null}
+                    </p>
+                ) : summary.alreadyCancelling ? (
                     <p className="mt-1">Already set to end{periodEnd ? ` on ${periodEnd}` : ''}. It will not renew.</p>
                 ) : (
                     <p className="mt-1">
@@ -280,7 +293,7 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                 )}
             </section>
 
-            {summary.refundEligible ? (
+            {!isTrial && summary.refundEligible ? (
                 <label htmlFor={refundId} className="mt-4 flex cursor-pointer items-start gap-3 text-sm text-stone-700">
                     <input
                         id={refundId}
@@ -290,7 +303,7 @@ const ConfirmCancel = ({ token }: { token: string }) => {
                         className="mt-0.5 size-4 shrink-0 accent-accent"
                     />
                     <span>
-                        Also request a full refund — you are within {REFUND_WINDOW_DAYS} days of your first purchase.
+                        Also request a full refund — you are within {REFUND_WINDOW_DAYS} days of your first charge.
                     </span>
                 </label>
             ) : null}

@@ -1,8 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import { mapAuthError } from '@/features/auth/authErrors';
+import {
+    type ResolveAuthNext,
+    clearGoogleAuthNext,
+    detachGoogleAuthNext,
+    isFreshGoogleTeacher,
+    markGoogleSignupCounted,
+    takeGoogleAuthNext,
+} from '@/features/auth/googleSignIn';
 import { isRegisteredSession, useSession } from '@/features/auth/session';
+import { track } from '@/lib/webEvents';
 import { BrandShell } from '@/ui/BrandShell';
 import { LoadingText } from '@/ui/Loading';
 import { linkClassName } from '@/ui/classNames';
@@ -25,16 +34,20 @@ const hasPendingAuthParams = (): boolean => {
 const readAuthErrorFromUrl = (): string | null => {
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const code = params.get('error_code') ?? hashParams.get('error_code') ?? '';
     const description =
         params.get('error_description') ??
         hashParams.get('error_description') ??
         params.get('error') ??
         hashParams.get('error');
-    if (!description) {
+    if (!description && !code) {
         return null;
     }
-    // Redirect fragments are plain strings (no Auth API code).
-    return mapAuthError(description.replace(/\+/g, ' '));
+    // error_code wins inside mapAuthError, so an expired email link
+    // (access_denied + otp_expired) stays a link error, and a Google cancel
+    // (access_denied with no other code) does not.
+    const message = (description ?? code).replace(/\+/g, ' ');
+    return mapAuthError(code ? { code, message } : message);
 };
 
 /**
@@ -49,30 +62,54 @@ export const AuthCallbackPage = () => {
     const [pendingAuth] = useState(hasPendingAuthParams);
     const { session, loading, lastEvent } = useSession();
     const [timedOut, setTimedOut] = useState(false);
+    const heldNextRef = useRef<ResolveAuthNext | null>(null);
+    const navigatedRef = useRef(false);
+
+    const signedIn = pendingAuth
+        ? lastEvent === 'SIGNED_IN' && isRegisteredSession(session)
+        : !loading && isRegisteredSession(session);
 
     useEffect(() => {
-        if (urlError) {
+        if (urlError || signedIn) {
             return;
         }
         const timeout = window.setTimeout(() => setTimedOut(true), 8000);
         return () => window.clearTimeout(timeout);
-    }, [urlError]);
+    }, [urlError, signedIn]);
 
     useEffect(() => {
-        if (urlError || timedOut) {
+        if (urlError) {
+            clearGoogleAuthNext();
             return;
         }
-        if (pendingAuth) {
-            // Token exchange only — ignore INITIAL_SESSION with a pre-existing guest.
-            if (lastEvent === 'SIGNED_IN' && isRegisteredSession(session)) {
-                navigate('/library', { replace: true });
-            }
+        if (navigatedRef.current) {
             return;
         }
-        if (!loading && isRegisteredSession(session)) {
-            navigate('/library', { replace: true });
+        if (timedOut && !heldNextRef.current) {
+            heldNextRef.current = detachGoogleAuthNext();
         }
-    }, [urlError, timedOut, pendingAuth, lastEvent, session, loading, navigate]);
+        if (!signedIn || !session) {
+            return;
+        }
+        navigatedRef.current = true;
+        // A new Google teacher is the same account a password sign-up creates:
+        // GoTrue inserted the user, the age-gate hook admitted provider
+        // google, and the teacher-signup alert trigger already ran. Count the
+        // sign-up once, then open the page a password sign-in opens.
+        //
+        // track() drops events on /auth and /assignments. This page is still
+        // /auth/callback, and the stored next may be /assignments, so a bare
+        // track('signup_completed') never reaches record_web_events. Password
+        // sign-up records the same event from /register. /library is not
+        // excluded and is where a new teacher lands.
+        if (isFreshGoogleTeacher(session, Date.now()) && markGoogleSignupCounted(session.user.id)) {
+            track('signup_completed', '/library');
+        }
+        const next = heldNextRef.current
+            ? heldNextRef.current(session.user.email)
+            : takeGoogleAuthNext(session.user.email);
+        navigate(next, { replace: true });
+    }, [urlError, timedOut, signedIn, session, navigate]);
 
     if (urlError) {
         return (
@@ -86,10 +123,7 @@ export const AuthCallbackPage = () => {
         );
     }
 
-    if (
-        timedOut &&
-        !(pendingAuth ? lastEvent === 'SIGNED_IN' && isRegisteredSession(session) : isRegisteredSession(session))
-    ) {
+    if (timedOut && !signedIn) {
         return (
             <BrandShell
                 title="Sign-in didn't complete"

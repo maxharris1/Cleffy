@@ -200,18 +200,22 @@ export interface BeatTick {
     accent: boolean;
 }
 
+const isShortPickup = (measure: ScoreMeasure, fullBar: number): boolean => measure.n === 0 && measure.dTicks < fullBar;
+
 /**
- * Metronome beats within a measure, anchored to its barline. Pickups and
- * short/irregular bars get beats but no downbeat accent (a pickup is not
- * beat one).
+ * Metronome beats within a measure. A short pickup counts back from the
+ * barline it leads into; every other bar counts from its own start. Pickups
+ * and short/irregular bars get no downbeat accent (a pickup is not beat one).
  */
 export const beatsForMeasure = (measure: ScoreMeasure, timeSignatures: readonly ScoreTimeSig[]): BeatTick[] => {
     const sig = timeSigAt(timeSignatures, measure.tick);
     const beat = clickBeatTicks(sig);
-    const isFullBar = measure.dTicks >= barTicks(sig);
+    const fullBar = barTicks(sig);
+    const isFullBar = measure.dTicks >= fullBar;
+    const firstBeat = measure.tick + (isShortPickup(measure, fullBar) ? measure.dTicks % beat : 0);
     const beats: BeatTick[] = [];
     for (let k = 0; k < MAX_BEATS_PER_MEASURE; k++) {
-        const tick = measure.tick + k * beat;
+        const tick = firstBeat + k * beat;
         if (tick >= measure.tick + measure.dTicks) {
             break;
         }
@@ -231,7 +235,8 @@ export interface CountInClick {
  * of the entry bar that precede the entry point. Starting on a downbeat
  * gives the classic single bar; starting on a pickup (which occupies the END
  * of its notated bar) counts "ONE two three four, ONE two three…" so the
- * player comes in on the right beat.
+ * player comes in on the right beat. Off-beat entries snap down to the beat,
+ * except in a short pickup, where the clicks stay on the coming barline's pulse.
  */
 export const countInClicks = (score: ScoreData, startTick: number): CountInClick[] => {
     const sig = timeSigAt(score.timeSignatures, startTick);
@@ -242,16 +247,16 @@ export const countInClicks = (score: ScoreData, startTick: number): CountInClick
     const measure = score.measures[measureIndexAtTick(score.measures, startTick)];
     if (measure) {
         const shortfall = Math.max(0, fullBar - measure.dTicks);
-        posInBar = Math.max(0, Math.min(fullBar - 1, shortfall + (startTick - measure.tick)));
+        const entry = Math.max(0, shortfall + (startTick - measure.tick));
+        posInBar = isShortPickup(measure, fullBar)
+            ? Math.min(fullBar, entry)
+            : Math.floor(Math.min(fullBar - 1, entry) / beat) * beat;
     }
-    // Snap odd entry points down onto the beat grid.
-    posInBar = Math.floor(posInBar / beat) * beat;
 
-    const entryBarStart = posInBar;
-    const preBarStart = posInBar + fullBar;
+    const beatsPerBar = Math.round(fullBar / beat);
     const clicks: CountInClick[] = [];
-    for (let offset = preBarStart; offset > 0; offset -= beat) {
-        clicks.push({ offsetTicks: offset, accent: offset === preBarStart || offset === entryBarStart });
+    for (let k = beatsPerBar; posInBar + k * beat > 0; k--) {
+        clicks.push({ offsetTicks: posInBar + k * beat, accent: k === beatsPerBar || k === 0 });
     }
     return clicks;
 };
@@ -269,6 +274,54 @@ export const measureEndTick = (measures: readonly ScoreMeasure[], index: number)
 };
 
 /**
+ * Index range of the pass being performed at `tick`: the bars around it whose
+ * printed order keeps rising. A repeat or a D.C. steps back and starts the next.
+ */
+const passAtTick = (measures: readonly ScoreMeasure[], tick: number) => {
+    const rises = (index: number) =>
+        (measures[index - 1]?.srcIndex ?? index - 1) < (measures[index]?.srcIndex ?? index);
+    let first = measureIndexAtTick(measures, tick);
+    let last = first;
+    while (first > 0 && rises(first)) {
+        first--;
+    }
+    while (last < measures.length - 1 && rises(last + 1)) {
+        last++;
+    }
+    return { first, last };
+};
+
+const printsColumnAt = (measure: ScoreMeasure, nx: number): boolean =>
+    measure.sl?.some((slot) => slot.x === nx) ?? false;
+
+/**
+ * Resolves a tap exactly on the barline between two bars of a pass: the
+ * neighbour of `picked` wins when it alone prints a note column there.
+ */
+const ownerOfSharedBarline = (
+    score: ScoreData,
+    pass: { first: number; last: number },
+    picked: number,
+    pageIndex: number,
+    nx: number,
+    ny: number,
+): number => {
+    const bar = score.measures[picked];
+    const onRightEdge = bar?.x1 === nx;
+    const other = onRightEdge ? picked + 1 : picked - 1;
+    const neighbour = score.measures[other];
+    if (!bar || !neighbour || other < pass.first || other > pass.last || neighbour.sys !== bar.sys) {
+        return picked;
+    }
+    const meet = onRightEdge ? neighbour.x0 === nx : bar.x0 === nx && neighbour.x1 === nx;
+    if (!meet || printsColumnAt(bar, nx) || !printsColumnAt(neighbour, nx)) {
+        return picked;
+    }
+    const tapped = score.systems.filter(({ page, y0, y1 }) => page === pageIndex && ny >= y0 && ny <= y1);
+    return tapped.length === 1 ? other : picked;
+};
+
+/**
  * Measure under a normalized point on a page (tap-to-seek). Matches the
  * system whose y-band contains the point, then the measure whose x-range
  * contains it. Returns the measure index, or -1.
@@ -280,12 +333,15 @@ export const measureIndexAtPagePoint = (
     ny: number,
     /**
      * Where playback currently is. A printed bar inside a repeat is performed
-     * more than once, and tapping it should seek to the pass being played, not
-     * always back to the first. Omit for the plain first-match behaviour.
+     * more than once, and tapping it should seek to the pass being played, or to
+     * the nearest performance when that pass skips it. Omit for the plain
+     * first-match behaviour.
      */
     nearTick?: number,
 ): number => {
+    const pass = passAtTick(score.measures, nearTick ?? 0);
     let best = -1;
+    let bestInPass = false;
     for (let sysIndex = 0; sysIndex < score.systems.length; sysIndex++) {
         const system = score.systems[sysIndex];
         if (!system || system.page !== pageIndex || ny < system.y0 || ny > system.y1) {
@@ -299,16 +355,16 @@ export const measureIndexAtPagePoint = (
             if (nearTick === undefined) {
                 return i;
             }
-            const bestMeasure = best >= 0 ? score.measures[best] : undefined;
-            if (
-                !bestMeasure ||
-                Math.abs(measure.tick - nearTick) < Math.abs(bestMeasure.tick - nearTick)
-            ) {
+            const inPass = i >= pass.first && i <= pass.last;
+            const bestMeasure = score.measures[best];
+            const nearer = !bestMeasure || Math.abs(measure.tick - nearTick) < Math.abs(bestMeasure.tick - nearTick);
+            if (inPass === bestInPass ? nearer : inPass) {
                 best = i;
+                bestInPass = inPass;
             }
         }
     }
-    return best;
+    return bestInPass ? ownerOfSharedBarline(score, pass, best, pageIndex, nx, ny) : best;
 };
 
 /**
@@ -336,49 +392,33 @@ export const buildTempoMap = (score: ScoreData, scale: number, fallbackBpm: numb
     const tempos = score.tempos ?? [];
     const holds = score.holds ?? [];
 
-    const boundaries = new Set<number>([0]);
-    for (const tempo of tempos) {
-        boundaries.add(tempo.tick);
+    const tempoTicks = tempos.map((tempo) => tempo.tick);
+    const holdBeats = new Map<number, number>();
+    for (const { tick, beats } of holds) {
+        holdBeats.set(tick, Math.max(holdBeats.get(tick) ?? 0, beats));
     }
-    for (const hold of holds) {
-        boundaries.add(hold.tick);
-    }
-    const ticks = [...boundaries].sort((a, b) => a - b);
-
-    const bpmAt = (tick: number): number => {
-        let bpm = score.defaultBpm ?? fallbackBpm;
-        for (const tempo of tempos) {
-            if (tempo.tick > tick) {
-                break;
-            }
-            bpm = tempo.bpm;
-        }
-        return bpm;
-    };
-    const holdBeatsAt = (tick: number): number => {
-        let beats = 0;
-        for (const hold of holds) {
-            if (hold.tick === tick) {
-                beats = Math.max(beats, hold.beats);
-            }
-        }
-        return beats;
-    };
+    const ticks = [...new Set([0, ...tempoTicks, ...holdBeats.keys()])].sort((a, b) => a - b);
 
     const spt: number[] = [];
     const hold: number[] = [];
     const at: number[] = [];
+    let writtenBpm = score.defaultBpm ?? fallbackBpm;
+    let nextTempo = 0;
     for (let i = 0; i < ticks.length; i++) {
         const tick = ticks[i] ?? 0;
-        const bpm = Math.max(1, bpmAt(tick) * safeScale);
+        while (nextTempo < tempos.length && (tempoTicks[nextTempo] ?? 0) <= tick) {
+            writtenBpm = tempos[nextTempo]?.bpm ?? writtenBpm;
+            nextTempo += 1;
+        }
+        const bpm = Math.max(1, writtenBpm * safeScale);
         spt.push(secondsPerTick(bpm));
         // A hold is measured in beats, so it stretches with the practice tempo.
-        hold.push((holdBeatsAt(tick) * 60) / bpm);
+        hold.push(((holdBeats.get(tick) ?? 0) * 60) / bpm);
         if (i === 0) {
             at.push(0);
         } else {
             const prev = i - 1;
-            at.push((at[prev] ?? 0) + (hold[prev] ?? 0) + ((tick - (ticks[prev] ?? 0)) * (spt[prev] ?? 0)));
+            at.push((at[prev] ?? 0) + (hold[prev] ?? 0) + (tick - (ticks[prev] ?? 0)) * (spt[prev] ?? 0));
         }
     }
     return { ticks, spt, at, hold };

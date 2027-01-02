@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 
 import { preloadDemo } from '@/features/demo/demoPreload';
+import { savePendingPlan } from '@/features/marketing/pendingPlan';
 import { parseUtm } from '@/lib/attribution';
 import { track } from '@/lib/webEvents';
 
@@ -51,13 +52,45 @@ export const TryLink = ({
 
 /**
  * A Start free link: on to sign-up with this page's utm_ tags, counted as a
- * first-party signup_click (lib/webEvents).
+ * first-party signup_click (lib/webEvents). It clears any pending paid plan
+ * before the caller's onClick, so only a plan card's own choice survives.
  */
-export const StartFreeLink = ({ className }: { className: string }) => {
+export const StartFreeLink = ({
+    className,
+    children = 'Start free',
+    onClick,
+}: {
+    className: string;
+    children?: ReactNode;
+    onClick?: () => void;
+}) => {
     const { search } = useLocation();
     return (
-        <Link to={`/register${utmQuery(search)}`} onClick={() => track('signup_click')} className={className}>
-            Start free
+        <Link
+            to={`/register${utmQuery(search)}`}
+            onClick={() => {
+                savePendingPlan('free');
+                onClick?.();
+                track('signup_click');
+            }}
+            className={className}
+        >
+            {children}
         </Link>
     );
 };
+
+const NAV_START_BUTTON =
+    'ink-button ink-button-line ink-button-nav inline-flex min-h-11 items-center whitespace-nowrap rounded-[10px] px-4 text-[15px] font-semibold text-paper sm:px-[18px]';
+
+export const SignedOutLinks = () => (
+    <>
+        <Link
+            to="/login"
+            className="inline-flex min-h-11 items-center whitespace-nowrap text-[15px] font-medium text-paper hover:underline"
+        >
+            Log in
+        </Link>
+        <StartFreeLink className={NAV_START_BUTTON} />
+    </>
+);

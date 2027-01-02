@@ -246,12 +246,20 @@ describe('legal content', () => {
 });
 
 describe('the refund policy', () => {
-    it('gives everyone a full refund within 14 days of their first purchase, with no waiver', () => {
+    it('gives everyone a full refund within 14 days of their first charge, with no waiver', () => {
         const text = sectionText(REFUND_POLICY, 'fourteen-days');
         expect(text).toMatch(/Wherever you live/);
-        expect(text).toMatch(/full refund within 14 days of your first purchase/);
+        expect(text).toMatch(/full refund within 14 days of your first charge/);
         expect(text).toMatch(/do not lose this right by using/);
         expect(legalText(REFUND_POLICY)).toMatch(/We do not ask you to give up this right/);
+    });
+
+    it('uses "first charge" instead of "first purchase" or "first subscribed" in refund policy and terms', () => {
+        for (const doc of [REFUND_POLICY, TERMS_OF_SERVICE]) {
+            const text = legalText(doc);
+            expect(text, doc.id).not.toMatch(/first purchase|first subscribed/i);
+        }
+        expect(sectionText(TERMS_OF_SERVICE, 'plans-and-billing')).toMatch(/14 days of your first charge/);
     });
 
     it('carries the EU/UK withdrawal information and the model withdrawal form', () => {

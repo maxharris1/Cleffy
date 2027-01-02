@@ -9,6 +9,7 @@ import { matchPath } from 'react-router';
  */
 export const ROUTE_PATTERNS = [
     '/',
+    '/pricing',
     '/login',
     '/register',
     '/forgot-password',
@@ -29,6 +30,7 @@ export const ROUTE_PATTERNS = [
     '/join/:token',
     '/s',
     '/invite',
+    '/gift',
     '/auth/callback',
     '/privacy',
     '/children-privacy',

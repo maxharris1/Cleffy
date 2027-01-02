@@ -1,0 +1,96 @@
+{
+    "cleanup": {
+        "remaining": 0,
+        "verified_at": "2026-12-17 13:17:27.19865+00"
+    },
+    "storage": [
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "100",
+            "status": "201",
+            "timestamp": "2026-12-17T13:12:31.642000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "pdf1",
+            "origin_ms": "150",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:32.202000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "pdf1",
+            "origin_ms": "379",
+            "status": "200",
+            "timestamp": "2026-12-17T13:12:32.460000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "pdf2",
+            "origin_ms": "872",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:30.583000"
+        },
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "99",
+            "status": "201",
+            "timestamp": "2026-12-17T13:13:31.645000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "pdf2",
+            "origin_ms": "124",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:32.255000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "pdf2",
+            "origin_ms": "432",
+            "status": "200",
+            "timestamp": "2026-12-17T13:13:32.440000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "pdf3",
+            "origin_ms": "2925",
+            "status": "200",
+            "timestamp": "2026-12-17T13:14:18.743000"
+        },
+        {
+            "bytes_range": "*/*",
+            "method": "POST",
+            "object": "documents",
+            "origin_ms": "133",
+            "status": "201",
+            "timestamp": "2026-12-17T13:14:22.041000"
+        },
+        {
+            "bytes_range": "",
+            "method": "POST",
+            "object": "pdf3",
+            "origin_ms": "199",
+            "status": "200",
+            "timestamp": "2026-12-17T13:14:22.702000"
+        },
+        {
+            "bytes_range": "",
+            "method": "GET",
+            "object": "pdf3",
+            "origin_ms": "280",
+            "status": "200",
+            "timestamp": "2026-12-17T13:14:22.952000"
+        }
+    ]
+}

@@ -83,7 +83,13 @@ values
     ('__perf_Symphony_No.9_(Dvořák,_Antonín)', 9900004, array['Scores', 'For orchestra'], now())
 on conflict (page_id) do update set page_title = excluded.page_title, categories = excluded.categories;
 
+-- Equal text ranks and lengths in reverse insertion order force both LIMITs
+-- to make a deterministic choice. The alias must still beat all FTS rows.
+insert into public.imslp_works(page_id, page_title, categories, touched)
+select 9910000+i, 'cleffytie ' || lpad((40-i)::text,2,'0'), array['For piano'], now()
+from generate_series(40,1,-1) i;
 set local role service_role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
 
 select pg_temp.chk('09 service_role accent-folded FTS matches Frédéric (Op.9) and Dvořák (No.9) without accents', $q$
     select exists (
@@ -135,6 +141,109 @@ select pg_temp.refused('14 editions check constraint rejects non-array jsonb', $
     insert into public.imslp_work_editions_cache (cache_key, canonical_title, editions)
     values ('__perf_bad', '__perf_bad', '{}'::jsonb)$q$, '23514');
 
+-- Batched reads must preserve the visibility boundary and license checks.
+select pg_temp.chk('15 snapshots are service-only invokers', $q$
+    select count(*) = 6 and bool_and(not p.prosecdef
+        and has_function_privilege('service_role', p.oid, 'execute')
+        and not has_function_privilege('authenticated', p.oid, 'execute')
+        and not has_function_privilege('anon', p.oid, 'execute'))
+    from pg_proc p where p.pronamespace = 'public'::regnamespace and
+        p.proname in ('imslp_search_snapshot','imslp_work_snapshot','imslp_import_snapshot','imslp_import_preflight','imslp_search_preflight','imslp_import_admission')$q$);
+
+select pg_temp.chk('16 no search candidates when any required category is missing', $q$
+    select public.imslp_search_snapshot(array['__perf_missing'],array['perf'], '{}', 20)
+        = '{"missing":["__perf_missing"],"hits":[]}'::jsonb$q$);
+select pg_temp.chk('17 bundled candidates preserve original order and properties', $q$
+    select public.imslp_search_snapshot('{}', array['perf','nocturnes'], '{}', 20)->'hits'
+        = (select jsonb_agg(to_jsonb(w)) from public.imslp_search_works(array['perf','nocturnes'],'{}',20) w)$q$);
+
+update public.imslp_work_editions_cache
+set editions = '[{"filename":"__perf_test.pdf"},{"filename":"__perf_other.pdf"}]'::jsonb
+where cache_key = '__perf_work_key';
+insert into public.imslp_file_licenses (filename, work_title, license, license_label, downloadable)
+values ('__perf_test.pdf', '__perf_work_key', 'pd', 'Public Domain', true);
+select pg_temp.chk('18 metadata is independent of license coverage and omits credits', $q$
+    select jsonb_array_length(s->'editions') = 2 and jsonb_array_length(s->'licenses') = 1
+        and s #>> '{licenses,0,filename}' = '__perf_test.pdf' and not (s ? 'credits')
+    from public.imslp_work_snapshot('__perf_work_key') s$q$);
+
+insert into public.imslp_pdf_cache (imslp_file_id, filename, sha256, storage_path, size, work_title, provenance)
+values ('__perf_id', '__perf_test.pdf', repeat('e',64), '00000000-0000-0000-0000-000000000000/' || repeat('e',64) || '.pdf', 256, '__perf_work_key', '{}');
+select pg_temp.chk('19 lookup by edition ID joins the actual file license', $q$
+    select s->>'available' = 'true' and s #>> '{license,filename}' = '__perf_test.pdf'
+        and s #>> '{license,downloadable}' = 'true' and s->>'taken' = 'false'
+    from public.imslp_import_snapshot('__perf_id', gen_random_uuid(), gen_random_uuid()) s$q$);
+update public.imslp_file_licenses set downloadable = false where filename = '__perf_test.pdf';
+insert into public.imslp_pdf_cache (imslp_file_id, filename, sha256, storage_path, size, work_title, provenance, blocked_at)
+select '__perf_sibling','__perf_other.pdf',sha256,storage_path,size,work_title,provenance,now()
+from public.imslp_pdf_cache where imslp_file_id = '__perf_id';
+select pg_temp.chk('20 sibling blocks and license changes take effect on the next read', $q$
+    select s->>'available' = 'false' and s #>> '{license,downloadable}' = 'false'
+    from public.imslp_import_snapshot('__perf_id', gen_random_uuid(), gen_random_uuid()) s$q$);
+select pg_temp.chk('21 misses stay distinct from blocked hits', $q$
+    select public.imslp_import_snapshot('__perf_absent', gen_random_uuid(), gen_random_uuid()) is null
+        and public.imslp_work_snapshot('__perf_absent') is null$q$);
+
+select pg_temp.chk('22 tied candidates keep ascending IDs across the cutoff', $q$
+    select array_agg(page_id order by ordinality) = array[9910001,9910002,9910003]
+    from public.imslp_search_works(array['cleffytie'], '{}', 3) with ordinality$q$);
+select pg_temp.chk('23 aliases outrank ties without appearing twice', $q$
+    select array_agg((item->>'page_id')::int order by ordinality) = array[9910040,9910001,9910002]
+    from jsonb_array_elements(public.imslp_search_snapshot('{}', array['cleffytie'], array['cleffytie 00'],3)->'hits')
+    with ordinality as t(item, ordinality)$q$);
+-- Service-role invocation against a blocked hit, a legacy reservation and
+-- an account whose deletion is underway. Every fixture is rolled back.
+select pg_temp.chk('24 preflight keeps the shared takedown and license lookup', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'false'
+        and s #>> '{snapshot,available}' = 'false' and s #>> '{snapshot,license,downloadable}' = 'false'
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000001',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('25 legacy path sees the same caller reservation', $q$
+    select public.check_edge_rate_limit('download:user:bb328f70-0000-4000-8000-000000000001',1,60000)->>'ok' = 'false'$q$);
+select pg_temp.chk('26 caller limit denies before reading deletion or cache', $q$
+    select s #>> '{rate,ok}' = 'false' and (s #>> '{rate,retryAfterSec}')::int > 0
+        and not (s ? 'pending') and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000001',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('27 empty cache has an explicit null snapshot', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'false' and s->'snapshot' = 'null'::jsonb
+    from public.imslp_import_preflight(gen_random_uuid(),1,'__perf_absent',gen_random_uuid()) s$q$);
+reset role;
+insert into auth.users (id, email) values ('bb328f70-0000-4000-8000-000000000002','perf-deletion@example.invalid');
+insert into public.account_deletions(user_id,started_at,destructive_started_at)
+values ('bb328f70-0000-4000-8000-000000000002',now(),now());
+set local role service_role;
+select pg_temp.chk('28 pending deletion consumes the request and stops before snapshot', $q$
+    select s #>> '{rate,ok}' = 'true' and s->>'pending' = 'true' and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000002',1,'__perf_id',gen_random_uuid()) s$q$);
+reset role;
+
+select pg_temp.chk('29 search preflight preserves the ordered snapshot including alias tie breaks', $q$
+    select s #>> '{rate,ok}' = 'true' and s->'snapshot'
+        = public.imslp_search_snapshot('{}', array['cleffytie'], array['cleffytie 00'], 3)
+    from public.imslp_search_preflight('__perf_search', '{}', array['cleffytie'], array['cleffytie 00'], 3) s$q$);
+select pg_temp.chk('30 legacy gate observes exactly one search reservation', $q$
+    select (public.check_edge_rate_limit('search:__perf_search', 1, 60000)->>'ok') = 'false'$q$);
+select pg_temp.chk('31 incomplete coverage is a successful read with no hits', $q$
+    select s->'snapshot' = '{"missing":["__perf_missing"],"hits":[]}'::jsonb
+    from public.imslp_search_preflight('__perf_search', array['__perf_missing'], array['cleffytie'], '{}', 3) s$q$);
+-- Two reservations above. Fill the remaining 38 slots using the legacy path.
+select pg_temp.chk('32 old and new callers share the 40 request window', $q$
+    select bool_and((public.check_edge_rate_limit('search:__perf_search',40,60000)->>'ok')::boolean)
+    from generate_series(1,38)$q$);
+select pg_temp.chk('33 a full search bucket returns retry time and no catalog', $q$
+    select s #>> '{rate,ok}' = 'false' and (s #>> '{rate,retryAfterSec}')::int between 1 and 60
+        and not (s ? 'snapshot')
+    from public.imslp_search_preflight('__perf_search', '{}', array['cleffytie'], '{}', 3) s$q$);
+
+set local role service_role;
+select pg_temp.chk('34 missing identity denied before reservation', $q$
+    select public.imslp_import_admission(null,1,'__perf_id',gen_random_uuid()) = '{"eligible":false}'::jsonb$q$);
+select pg_temp.chk('35 admission preserves a blocked original', $q$
+    select s->>'eligible' = 'true' and s #>> '{preflight,rate,ok}' = 'true'
+        and s #>> '{preflight,snapshot,available}' = 'false'
+    from public.imslp_import_admission('bb328f70-0000-4000-8000-000000000003',1,'__perf_id',gen_random_uuid()) s$q$);
+select pg_temp.chk('36 admission shares exactly the legacy bucket', $q$
+    select s #>> '{rate,ok}' = 'false' and not (s ? 'snapshot')
+    from public.imslp_import_preflight('bb328f70-0000-4000-8000-000000000003',1,'__perf_id',gen_random_uuid()) s$q$);
 reset role;
 
 select name, ok, coalesce(detail, '') from t_results order by name;

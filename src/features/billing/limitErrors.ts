@@ -237,7 +237,7 @@ const METRIC_COPY: Record<UsageMetric, { spent: string; spentUnknown: string; up
         upgrade: 'Upgrade for unlimited imports from Find a score.',
     },
     pdf_exports: {
-        spent: 'You have used your {limit} free PDF export this month',
+        spent: 'You have used your {limit} free PDF exports this month',
         spentUnknown: 'You have used this month’s PDF exports',
         upgrade: 'Upgrade for unlimited PDF exports.',
     },
@@ -270,6 +270,15 @@ export const limitAction = (payload: LimitReachedPayload): string => {
         return 'Your allowance resets at the start of next month — get in touch if you need more before then.';
     }
     return METRIC_COPY[payload.metric].upgrade;
+};
+
+export const TEACHER_TRIAL_CTA = 'Try Teacher free for 14 days';
+
+export const trialOfferFor = ({ code, metric, tier }: LimitReachedPayload): { line: string } | null => {
+    if (code !== 'limit_reached' || metric !== 'students' || (tier !== 'free' && tier !== 'personal')) {
+        return null;
+    }
+    return { line: 'Teacher adds a roster, assignments and practice notes. Share links keep working on every plan.' };
 };
 
 const limitMessage = (payload: LimitReachedPayload): string => `${limitHeadline(payload)}. ${limitAction(payload)}`;

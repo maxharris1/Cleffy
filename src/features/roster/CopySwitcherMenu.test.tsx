@@ -68,7 +68,7 @@ describe('CopySwitcherMenu', () => {
     ])('keeps the %s trigger named while hiding its label below sm', (current, label) => {
         renderMenu(current);
         const trigger = screen.getByRole('button', { name: `Whose copy: ${label}. Switch copy` });
-        expect(within(trigger).getByText(label)).toHaveClass('hidden', 'sm:inline');
+        expect(within(trigger).getByText(label)).toHaveClass('hidden', 'sm:block');
     });
 
     it('lists the original, then student and group copies, ticking the open one', async () => {
@@ -84,6 +84,29 @@ describe('CopySwitcherMenu', () => {
         ]);
         expect(rows[1]).toHaveAttribute('aria-current', 'true');
         expect(rows[0]).not.toHaveAttribute('aria-current');
+    });
+
+    it('tells apart two groups whose members share first names', async () => {
+        const twin: ScoreCopy = {
+            id: 'c-twin',
+            originalId: 'orig',
+            kind: 'group',
+            members: [
+                { studentUserId: 'u-ana-q', rosterId: 'r-ana-q', name: 'Ana Quinn' },
+                { studentUserId: 'u-dev-r', rosterId: 'r-dev-r', name: 'Dev Ross' },
+            ],
+        };
+        const user = renderMenu('c-group', 'orig', [leo, group, twin]);
+        expect(screen.getByRole('button', { name: 'Whose copy: Ana R. + Dev P.. Switch copy' })).toBeInTheDocument();
+
+        await openMenu(user);
+
+        expect(screen.getAllByRole('menuitem').map((row) => row.textContent)).toEqual([
+            'OriginalYour clean copy',
+            'LPLeo ParkOwn copy',
+            '2Ana R. + Dev P.Shared by Ana Ruiz and Dev Patel',
+            '2Ana Q. + Dev R.Shared by Ana Quinn and Dev Ross',
+        ]);
     });
 
     it('opens the chosen copy', async () => {

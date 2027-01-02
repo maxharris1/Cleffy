@@ -13,6 +13,17 @@ import type { StripeMode } from './stripe.ts';
 
 /** Same verified domain as auth mail (DEPLOY.md §7); replies go to a human. */
 const mailFrom = (): string => Deno.env.get('BILLING_EMAIL_FROM') ?? 'Cleffy <noreply@cleffy.io>';
+export const defaultMailFrom = mailFrom;
+
+export const formatMailFrom = (baseFrom: string, fromName?: string): string => {
+    const cleanName = fromName?.replace(/[\r\n<>]/g, '').trim();
+    if (!cleanName) {
+        return baseFrom;
+    }
+    const bracketMatch = /<([^<>]+)>/.exec(baseFrom);
+    const addr = (bracketMatch?.[1] ?? baseFrom).trim();
+    return `${cleanName} <${addr}>`;
+};
 
 /**
  * One billing email through Resend (resendDelivery.ts), with the
@@ -30,7 +41,7 @@ export const sendBillingEmail = async (
         apiKey: Deno.env.get('RESEND_API_KEY'),
         idempotencyKey: options.idempotencyKey,
         email: {
-            from: mailFrom(),
+            from: formatMailFrom(mailFrom(), options.fromName),
             to: [to],
             reply_to: options.replyTo ?? 'support@cleffy.io',
             subject: message.subject,

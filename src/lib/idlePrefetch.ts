@@ -26,15 +26,17 @@ const IDLE_TIMEOUT_MS = 3000;
 /** Browsers without requestIdleCallback (Safari): after the first paint has settled. */
 const FALLBACK_DELAY_MS = 1500;
 
-export const prefetchNow = (key: string, load: () => Promise<unknown>): void => {
-    if (started.has(key) || typeof window === 'undefined') {
+export const prefetchNow = (key: string, load: () => Promise<unknown>, options: { repeat?: boolean } = {}): void => {
+    if ((!options.repeat && started.has(key)) || typeof window === 'undefined') {
         return;
     }
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (connection?.saveData) {
         return;
     }
-    started.add(key);
+    if (!options.repeat) {
+        started.add(key);
+    }
     void loadAsPrefetch(load).catch(() => undefined);
 };
 

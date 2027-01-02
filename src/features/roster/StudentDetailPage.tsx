@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router';
 
 import { initialsOf } from '@/features/account/initials';
+import { isUnlimited } from '@/features/billing/entitlementsService';
 import { LimitReachedNotice } from '@/features/billing/LimitReachedNotice';
 import { isLimitReachedError, type LimitReachedError } from '@/features/billing/limitErrors';
+import { StudentCallButton } from '@/features/call/StudentCallButton';
 import { countryName } from '@/features/legal/countries';
 import type { LibraryOutletContext } from '@/features/library/LibraryShell';
+import { formatUpdated } from '@/features/library/libraryFormat';
 import { ScoreThumb } from '@/features/library/ScoreThumb';
 import { NotFoundPage } from '@/features/marketing/NotFoundPage';
 import { AgeAttestationFields } from '@/features/roster/AgeAttestationFields';
@@ -52,7 +55,8 @@ import {
     type CodeCard,
     type ConfirmPrompt,
 } from '@/features/roster/studentActions';
-import type { AssignmentAccess, AssignmentRow, ManagedStudentRow } from '@/types/database';
+import { STUDENT_ADD_LIMIT, fetchAddedOriginals } from '@/features/student/teacherAddedScores';
+import type { AssignmentAccess, AssignmentRow, Entitlements, ManagedStudentRow } from '@/types/database';
 import { Badge } from '@/ui/Badge';
 import { Button } from '@/ui/Button';
 import { ConfirmDialog } from '@/ui/ConfirmDialog';
@@ -64,7 +68,13 @@ import { buttonClassName } from '@/ui/classNames';
 import { ArrowLeftIcon, PlusIcon } from '@/ui/icons';
 
 type Scores =
-    | { status: 'ready'; assignments: RosterAssignment[]; thumbs: Map<string, ThumbRevs>; copies: CopyIndex | null }
+    | {
+          status: 'ready';
+          assignments: RosterAssignment[];
+          thumbs: Map<string, ThumbRevs>;
+          copies: CopyIndex | null;
+          added: Map<string, string>;
+      }
     | { status: 'failed'; message: string };
 
 /** The student row and their scores load apart, so a failed score read leaves the account actions reachable. */
@@ -78,6 +88,8 @@ type Loaded = {
 type PageState = { status: 'loading' } | { status: 'failed'; message: string } | { status: 'missing' } | Loaded;
 
 type AccountAction = 'reset' | 'archive' | 'delete';
+
+type AddedBy = { name: string; at: string };
 
 /** One dialog at a time: Dialog neither portals nor ranks its scrims, so two open at once would stack unreadably. */
 type AccountDialog =
@@ -140,14 +152,16 @@ const ACCOUNT_PROMPTS: Record<AccountAction, (student: ManagedStudentRow) => Con
 
 const loadScores = async (student: ManagedStudentRow): Promise<Scores> => {
     try {
+        const addedRead = fetchAddedOriginals(student.student_user_id).catch(() => new Map<string, string>());
         const assignments = await listAssignmentsForStudent(student.student_user_id);
-        const [thumbs, copies] = await Promise.all([
+        const [thumbs, copies, added] = await Promise.all([
             documentThumbRevs(assignments.map(({ assignment }) => assignment.document_id)).catch(
                 () => new Map<string, ThumbRevs>(),
             ),
             assignments.length === 0 ? null : fetchCopyIndex().catch(() => null),
+            addedRead,
         ]);
-        return { status: 'ready', assignments, thumbs, copies };
+        return { status: 'ready', assignments, thumbs, copies, added };
     } catch (err) {
         return {
             status: 'failed',
@@ -169,7 +183,7 @@ export const StudentDetailPage = () => {
 };
 
 const StudentPage = ({ studentId }: { studentId: string }) => {
-    const { userId, teacherName, openPricing } = useOutletContext<LibraryOutletContext>();
+    const { userId, teacherName, openPricing, entitlements = null } = useOutletContext<LibraryOutletContext>();
     const navigate = useNavigate();
     const [state, setState] = useState<PageState>({ status: 'loading' });
     const [busy, setBusy] = useState(false);
@@ -372,6 +386,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
             ) : state.status === 'ready' ? (
                 <StudentDetail
                     {...state}
+                    entitlements={entitlements}
                     busy={busy}
                     actionError={actionError}
                     accountError={accountError}
@@ -418,6 +433,7 @@ const StudentPage = ({ studentId }: { studentId: string }) => {
 const StudentDetail = ({
     student,
     scores,
+    entitlements,
     busy,
     actionError,
     accountError,
@@ -428,6 +444,7 @@ const StudentDetail = ({
     onAccountAction,
     onRestore,
 }: Loaded & {
+    entitlements: Entitlements | null;
     busy: boolean;
     actionError: string | null;
     accountError: string | null;
@@ -442,6 +459,13 @@ const StudentDetail = ({
     const assignments = scores.status === 'ready' ? scores.assignments : null;
     const nextDue = assignments ? nextDueOf(assignments) : null;
     const count = assignments?.length ?? 0;
+    const added = scores.status === 'ready' ? scores.added : new Map<string, string>();
+    const firstName = firstNameOf(student.display_name);
+    const addedByOf = (copyId: string): AddedBy | undefined => {
+        const originalId = scores.status === 'ready' ? scores.copies?.byCopy.get(copyId)?.originalId : undefined;
+        const at = originalId ? added.get(originalId) : undefined;
+        return at ? { name: firstName, at } : undefined;
+    };
 
     return (
         <>
@@ -479,8 +503,9 @@ const StudentDetail = ({
                         </p>
                     </div>
                 </div>
-                <div className="flex flex-wrap gap-2.5">
-                    <Link to="/library" className={buttonClassName('primary')}>
+                <div className="flex min-w-0 flex-wrap gap-2.5">
+                    <StudentCallButton student={student} entitlements={entitlements} />
+                    <Link to={`/library?assign=${student.id}`} className={buttonClassName('primary')}>
                         <PlusIcon size={17} strokeWidth={1.7} />
                         Assign a score
                     </Link>
@@ -504,7 +529,7 @@ const StudentDetail = ({
                         <ErrorText className="mt-4">{scores.message}</ErrorText>
                     ) : count === 0 ? (
                         <p className="mt-4 text-sm text-ink-muted">
-                            Nothing assigned yet. Open a score’s menu in your library and pick “Assign to student…”.
+                            Nothing assigned yet. Use Assign a score to pick one from your library.
                         </p>
                     ) : (
                         <ul className="mt-[18px] border-b border-hairline">
@@ -515,6 +540,7 @@ const StudentDetail = ({
                                     title={documentTitle}
                                     thumb={scores.thumbs.get(assignment.document_id)}
                                     copy={scores.copies?.byCopy.get(assignment.document_id)}
+                                    addedBy={addedByOf(assignment.document_id)}
                                     rosterId={student.id}
                                     disabled={busy || archived}
                                     busy={busy}
@@ -526,6 +552,9 @@ const StudentDetail = ({
                     )}
                 </section>
                 <div className="flex min-w-0 max-w-[420px] flex-[1_1_340px] flex-col gap-10">
+                    {added.size > 0 ? (
+                        <AddedScoresAside firstName={firstName} count={added.size} entitlements={entitlements} />
+                    ) : null}
                     <PracticeNotes studentUserId={student.student_user_id} studentName={student.display_name} />
                     <SignInDetails
                         student={student}
@@ -544,6 +573,31 @@ const StudentDetail = ({
 
 const asideHeadingClassName =
     'display-opsz text-balance font-display [overflow-wrap:anywhere] text-[26px] font-semibold leading-[1.15] tracking-[-0.01em] text-ink';
+
+const AddedScoresAside = ({
+    firstName,
+    count,
+    entitlements,
+}: {
+    firstName: string;
+    count: number;
+    entitlements: Entitlements | null;
+}) => (
+    <section>
+        <h2 className={asideHeadingClassName}>Scores {firstName} added</h2>
+        <p className="mt-4 text-sm leading-normal text-pretty text-ink-soft">
+            {count} of {STUDENT_ADD_LIMIT}. They count toward your plan
+            {entitlements && isUnlimited(entitlements.limits.cloud_scores) ? ', which has unlimited scores' : ''}. You
+            can remove any of them from the score's menu.
+        </p>
+    </section>
+);
+
+/** formatUpdated's Today and Yesterday read mid-sentence; its dates keep their capital. */
+const addedDay = (iso: string): string => {
+    const day = formatUpdated(iso);
+    return day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day;
+};
 
 /** The teacher's practice journal for this student, newest lesson day first. */
 const PracticeNotes = ({ studentUserId, studentName }: { studentUserId: string; studentName: string }) => {
@@ -731,6 +785,7 @@ const AssignmentItem = ({
     title,
     thumb,
     copy,
+    addedBy,
     rosterId,
     disabled,
     busy,
@@ -741,6 +796,7 @@ const AssignmentItem = ({
     title: string;
     thumb: ThumbRevs | undefined;
     copy: ScoreCopy | undefined;
+    addedBy: AddedBy | undefined;
     rosterId: string;
     disabled: boolean;
     busy: boolean;
@@ -750,7 +806,11 @@ const AssignmentItem = ({
     const href = `/doc/${assignment.document_id}`;
     const copyDetail = copy ? copyMenuDetail(copy, rosterId) : null;
     return (
-        <li className="flex flex-wrap items-center gap-x-5 gap-y-3.5 border-t border-hairline py-4">
+        <li
+            className={`flex flex-wrap items-center gap-x-5 gap-y-3.5 border-t border-hairline py-4 ${
+                addedBy ? 'rounded-lg px-3 ring-2 ring-tick/40 ring-inset' : ''
+            }`}
+        >
             <Link to={href} tabIndex={-1} aria-hidden="true" className="block w-[72px] shrink-0">
                 <ScoreThumb
                     docId={assignment.document_id}
@@ -766,8 +826,13 @@ const AssignmentItem = ({
                 >
                     {title}
                 </Link>
-                {copyDetail || assignment.due_at ? (
+                {addedBy || copyDetail || assignment.due_at ? (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {addedBy ? (
+                            <Badge tone="ok">
+                                Added by {addedBy.name} · {addedDay(addedBy.at)}
+                            </Badge>
+                        ) : null}
                         {copyDetail ? (
                             <Badge tone={copyDetail === OWN_COPY ? 'neutral' : 'accent'}>{copyDetail}</Badge>
                         ) : null}

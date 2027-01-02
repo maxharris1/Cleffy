@@ -2,7 +2,12 @@ import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PdfViewport } from '@/features/viewer/PdfViewport';
-import { ViewerBackendProvider, type ViewerBackend, type ViewerSyncArgs } from '@/features/viewer/ViewerBackendContext';
+import {
+    ViewerBackendProvider,
+    type ViewerBackend,
+    type ViewerSyncArgs,
+    type ViewerSyncHandle,
+} from '@/features/viewer/ViewerBackendContext';
 import type { TypedSupabaseClient } from '@/lib/supabase';
 import type { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
@@ -32,7 +37,8 @@ afterEach(() => {
 const fakeBackend = (db: ScribblerDb) => {
     const stop = vi.fn();
     const setPage = vi.fn();
-    const connect = vi.fn((_args: ViewerSyncArgs) => ({ setPage, stop }));
+    const attachPage = vi.fn(() => () => undefined);
+    const connect = vi.fn((_args: ViewerSyncArgs) => ({ setPage, attachPage, stop }));
     const backend: ViewerBackend = { db, supabase: {} as TypedSupabaseClient, connect };
     return { backend, connect, stop };
 };
@@ -86,6 +92,30 @@ describe('PdfViewport with an injected backend', () => {
         await waitFor(() => expect(store?.get('a1')).toBeDefined());
         unmount();
         expect(stop).toHaveBeenCalledTimes(1);
+        db.close();
+    });
+
+    it('reports its sync handle to onConnection, then null on unmount', async () => {
+        const db = new ScribblerDb(`backend-test-${crypto.randomUUID()}`);
+        const { backend, connect } = fakeBackend(db);
+        const onConnection = vi.fn<(handle: ViewerSyncHandle | null) => void>();
+        const storeReady = vi.fn<(store: AnnotationStore) => void>();
+        const { unmount } = render(
+            <ViewerBackendProvider value={backend}>
+                <PdfViewport
+                    docId="doc-3"
+                    onStoreReady={storeReady}
+                    onConnection={onConnection}
+                    sync={{ userId: 'teacher-1', name: 'Teacher', isAnonymous: false, canWrite: true }}
+                />
+            </ViewerBackendProvider>,
+        );
+        await waitFor(() => expect(onConnection).toHaveBeenCalledTimes(1));
+        expect(onConnection).toHaveBeenLastCalledWith(connect.mock.results[0]!.value);
+        await storeReady.mock.calls[0]![0].load();
+        unmount();
+        expect(onConnection).toHaveBeenCalledTimes(2);
+        expect(onConnection).toHaveBeenLastCalledWith(null);
         db.close();
     });
 

@@ -5,6 +5,7 @@ Read the seeded plan badge, open the pricing dialog and check the public cancel 
 ## Sub-features
 
 - `src/features/billing` covers plans, the pricing dialog, checkout review, the plan badge, limits and cancel.
+- `supabase/functions/access-grant` creates, lists, and revokes free-access grants for the CRM and queues invite emails.
 - `supabase/functions/billing-cancel` emails a cancel link from the cancel page.
 - `supabase/functions/billing-mail-outbox` sends billing emails from the outbox.
 - `supabase/functions/stripe-checkout` starts a purchase from the pricing dialog.
@@ -28,6 +29,8 @@ Wait for `READY` from `npm run qa:boot` and all `OK` lines from `npm run qa:doct
 3. Signed out, `/cancel` shows `Cancel your subscription` and the `Email me a cancel link` button.
 4. Sign in as `qa-new@cleffy.test`, open **Account** and click **Upgrade**. The pricing dialog opens and lists the plans.
 5. Sign in as `qa-subscribed@cleffy.test` and open `/account`. The plan reads **Personal**. Open `/settings` and check that the address becomes `/account`.
+6. Sign in as `qa-gift@cleffy.test`. Open **Account menu (qa-gift@cleffy.test)** and check that the badge reads **Teacher**.
+7. Sign in as `qa-gift-ending@cleffy.test`. In the banner, click **Keep Teacher**. A panel titled **Keep Teacher** opens with a **Monthly** / **Yearly** choice, a `Today` row showing `$0`, a row naming the end date and the monthly price, the line `Your free time runs to the end. No extra 14-day trial, since you've had the free months.` and a **Continue to payment** button. The panel has no card field. Do not click **Continue to payment**.
 
 For `billing-cancel`, `OPTIONS` on the function answers 2xx. Run this probe and check that the printed status is 2xx.
 
@@ -49,4 +52,6 @@ Use the [skill’s evidence convention](../SKILL.md#evidence). Settle the menu, 
 
 ## Gotchas
 
-Stripe checkout, the Stripe portal, cancellation through Stripe, webhook events and billing mail need a human check. The seeded plan badges, the pricing list and the cancel page are what the lane can check. Do not click **Email me a cancel link** on a lane run. That click asks the app to send mail.
+Never click **Continue to payment** in this lane. Opening the **Keep Teacher** panel makes no network call. Skip the seeded invite preview until the `/gift` page ships.
+
+Stripe checkout, the Stripe portal, cancellation through Stripe, webhook events and billing mail need a human check. The seeded plan badges, the pricing list and the cancel page are what the lane can check. Do not click **Email me a cancel link** on a lane run. That click asks the app to send mail. The button stays disabled, and so not fully opaque, until an email is typed. Settle the heading **Cancel your subscription**, not the button.

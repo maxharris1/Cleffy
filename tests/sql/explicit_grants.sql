@@ -87,6 +87,7 @@ insert into t_client_expected values
 ('document_storage_cleanup', 'authenticated', 'SELECT'),
 ('document_tags', 'authenticated', 'SELECT INSERT DELETE'),
 ('documents', 'authenticated', 'SELECT INSERT UPDATE DELETE'),
+('lesson_pages', 'authenticated', 'SELECT INSERT(author_id,document_id,id,noted_on,paper,position,shared,student_can_draw,student_user_id,title) UPDATE(paper,position,shared,student_can_draw,title) DELETE'),
 ('library_tags', 'authenticated', 'SELECT INSERT UPDATE DELETE'),
 ('managed_students', 'authenticated', 'SELECT(age_attested_at,age_attested_min_age,archived_at,auth_method,claimed_at,country,created_at,display_name,id,parent_email,student_email,student_user_id,teacher_id,updated_at,username)'),
 ('practice_notes', 'authenticated', 'SELECT INSERT UPDATE(body,noted_on,shared) DELETE'),

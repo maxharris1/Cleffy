@@ -71,7 +71,7 @@ export function createViewerInsetHarness() {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => geometry.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => geometry.height);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-        return this.className.includes('h-[var(--safe-bottom)]') ? geometry.safeBottom : 0;
+        return this.className.includes('h-[var(--safe-bottom)]') ? Math.round(geometry.safeBottom) : 0;
     });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         const { width, height, safeBottom, toolbarHeight, toolbarLift } = geometry;
@@ -81,6 +81,9 @@ export function createViewerInsetHarness() {
             }
             const top = geometry.toolbarAtBottom ? height - safeBottom - toolbarLift - toolbarHeight : toolbarLift;
             return DOMRect.fromRect({ x: 0, y: top, width, height: toolbarHeight });
+        }
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: height - safeBottom, width, height: safeBottom });
         }
         if (this.hasAttribute('data-dock')) {
             const dock = geometry.docks.get(this) ?? 0;

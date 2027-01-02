@@ -22,7 +22,7 @@ export const FREE_LIMITS: EntitlementLimits = {
     omr_runs: 3,
     vision_reads: 5,
     smart_imports: 2,
-    pdf_exports: 1,
+    pdf_exports: 10,
     students: 0,
 };
 
@@ -76,23 +76,38 @@ const cacheEntitlements = async (userId: string, entitlements: Entitlements): Pr
     await getDb().entitlements.put({ userId, entitlements, cachedAt: new Date().toISOString() });
 };
 
+let requestCount = 0;
+const newestAnswers = new Map<string, { request: number; entitlements: Entitlements }>();
+const fallbackEntitlements = new WeakSet<Entitlements>();
+
+export const isFallbackEntitlements = (entitlements: Entitlements): boolean => fallbackEntitlements.has(entitlements);
+
 /**
  * Fetch from the server and refresh the cache. Falls back to the last known
  * value when offline, and to free only when nothing has ever been cached —
  * never upgrade someone on a network failure, never strand a payer either.
  */
 export const loadEntitlements = async (userId: string): Promise<Entitlements> => {
+    const request = ++requestCount;
     try {
         const { data, error } = await getSupabase().rpc('get_entitlements', {});
         if (error || !data) {
             throw new Error(error?.message ?? 'no entitlements returned');
         }
+        // An answer to an older request must not replace a newer one, in the caches or for the caller.
+        const newest = newestAnswers.get(userId);
+        if (newest && newest.request > request) {
+            return newest.entitlements;
+        }
         const entitlements = { ...data, user_id: userId };
+        newestAnswers.set(userId, { request, entitlements });
         await cacheEntitlements(userId, entitlements);
         return entitlements;
     } catch {
         const cached = await readCachedEntitlements(userId);
-        return cached ?? freeEntitlements(userId);
+        const fallback = cached ? { ...cached } : freeEntitlements(userId);
+        fallbackEntitlements.add(fallback);
+        return fallback;
     }
 };
 
@@ -111,7 +126,7 @@ export const loadUsage = async (): Promise<Partial<Record<UsageMetric, number>>>
     const key = `${month.getUTCFullYear()}-${`${month.getUTCMonth() + 1}`.padStart(2, '0')}-01`;
     const { data, error } = await getSupabase().from('usage_counters').select('metric, count').eq('month', key);
     if (error || !data) {
-        return {};
+        throw new Error(error?.message ?? 'No usage returned');
     }
     const usage: Partial<Record<UsageMetric, number>> = {};
     for (const row of data) {

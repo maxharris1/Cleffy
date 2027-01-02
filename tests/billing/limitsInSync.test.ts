@@ -170,7 +170,8 @@ describe('the pricing page describes the limits it actually enforces', () => {
         // smart_imports is what an import from Find a score spends; vision_reads is Import marks' AI pass.
         expect(copy).toContain(`${TIER_LIMITS.free.smart_imports} imports a month from Find a score`);
         expect(copy).toContain(`${TIER_LIMITS.free.vision_reads} AI page reads for Import marks a month`);
-        expect(copy).toContain(`${TIER_LIMITS.free.pdf_exports} PDF export a month`);
+        expect(TIER_LIMITS.free.pdf_exports).toBe(10);
+        expect(copy).toContain(`${TIER_LIMITS.free.pdf_exports} PDF exports a month`);
         // Nothing on this card may advertise a roster it does not have, the same
         // rule the Personal card is held to below.
         expect(copy).not.toMatch(/student/i);

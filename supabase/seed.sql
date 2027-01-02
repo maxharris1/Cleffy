@@ -13,6 +13,13 @@
 --   qa-one-score@cleffy.test  — one processed public-domain score, free plan
 --   qa-subscribed@cleffy.test — active Personal subscription
 --   qa-lapsed@cleffy.test     — canceled subscription that has ended, free plan
+--   qa-gift@cleffy.test       — Teacher grant with about six months left
+--   qa-gift-ending@cleffy.test — Teacher grant with ten days left
+--   qa-trial-near@cleffy.test   — monthly Teacher trial with about 48 hours left
+--   qa-trial-later@cleffy.test  — annual Teacher trial with about 7 days left
+--   qa-trial-ending@cleffy.test — monthly Teacher trial with about 48 hours left, set to cancel
+--   qa-trial-gbp@cleffy.test    — annual Teacher trial agreed at £150 VAT included, about 48 hours left
+-- Unopened invite: qa-free-access-invite for qa-gift-invite@cleffy.test
 
 -- ---------------------------------------------------------------------------
 -- Storage: private scores bucket (also declared in config.toml, keep in sync)
@@ -179,6 +186,126 @@ with new_users as (
             '{"full_name":"QA Lapsed"}'::jsonb,
             now(),
             now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000015',
+            'authenticated',
+            'authenticated',
+            'qa-gift@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Gift"}'::jsonb,
+            now(),
+            now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000016',
+            'authenticated',
+            'authenticated',
+            'qa-gift-ending@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Gift Ending"}'::jsonb,
+            now(),
+            now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000017',
+            'authenticated',
+            'authenticated',
+            'qa-trial-near@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Trial Near"}'::jsonb,
+            now(),
+            now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000018',
+            'authenticated',
+            'authenticated',
+            'qa-trial-later@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Trial Later"}'::jsonb,
+            now(),
+            now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000019',
+            'authenticated',
+            'authenticated',
+            'qa-trial-ending@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Trial Ending"}'::jsonb,
+            now(),
+            now()
+        ),
+        (
+            '00000000-0000-0000-0000-000000000000',
+            'a0000000-0000-4000-8000-000000000020',
+            'authenticated',
+            'authenticated',
+            'qa-trial-gbp@cleffy.test',
+            extensions.crypt('cleffy-local-test', extensions.gen_salt('bf')),
+            now(),
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '{"provider":"email","providers":["email"]}'::jsonb,
+            '{"full_name":"QA Trial GBP"}'::jsonb,
+            now(),
+            now()
         )
     on conflict do nothing
     returning id, email
@@ -302,6 +429,90 @@ values
         '2026-02-01T00:00:00Z'
     )
 on conflict do nothing;
+
+-- Each trial also gets the billing_trials row the webhook writes; without it
+-- the account reads as a grant-deferred first charge.
+with trials as (
+    select
+        user_id, 'test'::text as mode, customer_id, subscription_id, price_id, cancel_at_period_end,
+        amount_minor, currency, renewal_interval, tax_inclusive,
+        trial_end - interval '336 hours' as trial_start, trial_end
+    from (values
+        (
+            'a0000000-0000-4000-8000-000000000017'::uuid, 'cus_qa_trial_near', 'sub_qa_trial_near',
+            'price_qa_teacher_monthly', false, 1900, 'usd', 'month', false, now() + interval '48 hours'
+        ),
+        (
+            'a0000000-0000-4000-8000-000000000018'::uuid, 'cus_qa_trial_later', 'sub_qa_trial_later',
+            'price_qa_teacher_annual', false, 19000, 'usd', 'year', false, now() + interval '168 hours'
+        ),
+        (
+            'a0000000-0000-4000-8000-000000000019'::uuid, 'cus_qa_trial_ending', 'sub_qa_trial_ending',
+            'price_qa_teacher_monthly', true, 1900, 'usd', 'month', false, now() + interval '48 hours'
+        ),
+        (
+            'a0000000-0000-4000-8000-000000000020'::uuid, 'cus_qa_trial_gbp', 'sub_qa_trial_gbp',
+            'price_qa_teacher_annual', false, 15000, 'gbp', 'year', true, now() + interval '48 hours'
+        )
+    ) as t(
+        user_id, customer_id, subscription_id, price_id, cancel_at_period_end,
+        amount_minor, currency, renewal_interval, tax_inclusive, trial_end
+    )
+),
+customers as (
+    insert into public.billing_customers (user_id, mode, stripe_customer_id)
+    select user_id, mode, customer_id from trials
+    on conflict do nothing
+),
+subs as (
+    insert into public.subscriptions (
+        stripe_subscription_id, user_id, mode, tier, status, price_id,
+        amount_minor, currency, renewal_interval, tax_inclusive,
+        current_period_end, cancel_at_period_end, created_at, updated_at
+    )
+    select
+        subscription_id, user_id, mode, 'teacher', 'trialing', price_id,
+        amount_minor, currency, renewal_interval, tax_inclusive,
+        trial_end, cancel_at_period_end, trial_start, trial_start
+    from trials
+    on conflict do nothing
+)
+insert into public.billing_trials (user_id, mode, stripe_subscription_id, trial_start, trial_end, recorded_at)
+select user_id, mode, subscription_id, trial_start, trial_end, trial_start
+from trials
+on conflict do nothing;
+
+insert into public.access_grants (
+    id, email, tier, duration_days, granted_by, created_at, token_hash, token_expires_at,
+    opened_at, accepted_at, user_id, starts_at, ends_at
+)
+select
+    grant_id, email, 'teacher', days, 'qa-seed', starts_at,
+    encode(sha256(convert_to(token, 'UTF8')), 'hex'), starts_at + interval '30 days',
+    starts_at, starts_at, user_id, starts_at, starts_at + make_interval(days => days)
+from (values
+    (
+        'c0000000-0000-4000-8000-000000000011'::uuid, 'qa-gift@cleffy.test', 182, 'qa-gift',
+        'a0000000-0000-4000-8000-000000000015'::uuid, now() - interval '1 day'
+    ),
+    (
+        'c0000000-0000-4000-8000-000000000012'::uuid, 'qa-gift-ending@cleffy.test', 90, 'qa-gift-ending',
+        'a0000000-0000-4000-8000-000000000016'::uuid, now() - interval '80 days'
+    )
+) as grants(grant_id, email, days, token, user_id, starts_at)
+on conflict (id) do nothing;
+
+insert into public.access_grants (id, email, tier, duration_days, granted_by, token_hash, token_expires_at)
+values (
+    'c0000000-0000-4000-8000-000000000013',
+    'qa-gift-invite@cleffy.test',
+    'teacher',
+    180,
+    'qa-seed',
+    encode(sha256(convert_to('qa-free-access-invite', 'UTF8')), 'hex'),
+    now() + interval '30 days'
+)
+on conflict (id) do nothing;
 
 -- ---------------------------------------------------------------------------
 -- Vault: the copyright strike pepper (20261022130100_content_strikes_survive_deletion.sql)

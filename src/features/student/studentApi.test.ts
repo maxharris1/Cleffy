@@ -18,6 +18,7 @@ const rpc = vi.fn();
 /** What the caller's own managed_students read answers. */
 const rosterRead = vi.fn();
 const tableRows: Record<string, unknown[]> = {};
+const documentRead = vi.fn().mockImplementation(() => Promise.resolve({ data: tableRows.documents, error: null }));
 
 vi.mock('@/lib/supabase', () => ({
     getSupabase: () => ({
@@ -25,8 +26,11 @@ vi.mock('@/lib/supabase', () => ({
         from: (table: string) => ({
             select: () => ({
                 limit: () => ({ maybeSingle: () => rosterRead() }),
-                order: () => Promise.resolve({ data: tableRows[table] ?? [], error: null }),
-                in: () => Promise.resolve({ data: tableRows[table] ?? [], error: null }),
+                order() {
+                    return this;
+                },
+                range: () => Promise.resolve({ data: tableRows[table] ?? [], error: null }),
+                in: documentRead,
             }),
         }),
         auth: {
@@ -262,6 +266,15 @@ describe('fetchAccountDeleted', () => {
 });
 
 describe('fetchMyAssignments', () => {
+    it('rejects the whole list if a later document batch fails', async () => {
+        tableRows.assignments = Array.from({ length: 101 }, (_, i) => ({ document_id: `doc-${i}` }));
+        documentRead
+            .mockResolvedValueOnce({ data: [{ id: 'doc-0' }], error: null })
+            .mockResolvedValueOnce({ data: null, error: { message: 'offline' } });
+
+        await expect(fetchMyAssignments()).rejects.toThrow('Could not load your pieces: offline');
+    });
+
     it('opens the copy an assignment points at, on the PDF it shares with the original', async () => {
         const copy = { id: 'copy-1', owner_id: 'teacher-1', title: 'Sonata', storage_path: 'original-1/original.pdf' };
         tableRows.assignments = [{ id: 'a-1', document_id: 'copy-1', student_user_id: 'student-1' }];

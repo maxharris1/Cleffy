@@ -21,9 +21,16 @@ import {
     stillOwnsJob,
     type OmJobRow,
 } from './jobStore.js';
-import { mergeScoreDataParts, seamIsUnsafe, splitSheetRangesOverlapping } from './mergeScoreData.js';
+import {
+    firstReturnWithoutOpening,
+    mergeScoreDataParts,
+    seamIsUnsafe,
+    splitSheetRangesOverlapping,
+} from './mergeScoreData.js';
+import type { MovementTempoFacts, NoteWarningMeasures } from './mergeScoreData.js';
 import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
+import type { BarFill, TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';
 import type { Writeback } from './writeback.js';
 import type { ScoreData } from './scoreData.js';
@@ -38,7 +45,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-6';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-37';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -191,13 +198,19 @@ const runPipeline = async (adapters: PipelineAdapters): Promise<boolean> => {
             return false;
         }
 
-        const score = await transcribe(pdfPath, workDir, timings, (sheet) => {
-            const now = Date.now();
-            if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
-                lastBeat = now;
-                void adapters.onProcessing(sheet).catch(() => undefined);
-            }
-        }, adapters.registerKill);
+        const score = await transcribe(
+            pdfPath,
+            workDir,
+            timings,
+            (sheet) => {
+                const now = Date.now();
+                if (now - lastBeat >= HEARTBEAT_MIN_INTERVAL_MS) {
+                    lastBeat = now;
+                    void adapters.onProcessing(sheet).catch(() => undefined);
+                }
+            },
+            adapters.registerKill,
+        );
 
         if (adapters.isAbandoned?.()) {
             return false;
@@ -270,11 +283,7 @@ const transcribeParallel = async (
     onSheet: (sheet: number) => void,
     registerKill?: (kill: KillJvm) => void,
 ): Promise<ScoreData> => {
-    const ranges = splitSheetRangesOverlapping(
-        timings.pageCount ?? 0,
-        PARALLEL_SHEET_SHARDS,
-        PARALLEL_SHEET_OVERLAP,
-    );
+    const ranges = splitSheetRangesOverlapping(timings.pageCount ?? 0, PARALLEL_SHEET_SHARDS, PARALLEL_SHEET_OVERLAP);
     const kills: KillJvm[] = [];
     registerKill?.(() => {
         for (const kill of kills) {
@@ -291,7 +300,7 @@ const transcribeParallel = async (
     const parts = await Promise.all(
         ranges.map(async (sheets, index) => {
             const outDir = join(workDir, `out-${sheets.from}-${sheets.to}`);
-            const { score, openTiesAtEnd } = await transcribeRangeDetailed(
+            const part = await transcribeRangeDetailed(
                 pdfPath,
                 outDir,
                 timings,
@@ -305,7 +314,7 @@ const transcribeParallel = async (
                 sheets,
                 /* aggregateTimings */ index === 0,
             );
-            return { score, sheets, openTiesAtEnd };
+            return { ...part, sheets, pages: 'pdf' as const };
         }),
     );
 
@@ -351,7 +360,15 @@ const transcribeRangeDetailed = async (
     registerKill: ((kill: KillJvm) => void) | undefined,
     sheets: { from: number; to: number } | undefined,
     aggregateTimings = true,
-): Promise<{ score: ScoreData; openTiesAtEnd: number }> => {
+): Promise<{
+    score: ScoreData;
+    openTiesAtEnd: number;
+    returnWithoutOpening?: number;
+    movementTempos?: MovementTempoFacts[];
+    tempoBars?: TempoBar[];
+    barFills?: BarFill[];
+    noteWarningMeasures?: NoteWarningMeasures;
+}> => {
     await mkdir(outDir, { recursive: true });
     const result = await runAudiveris(pdfPath, outDir, {
         timeoutMs: timeoutForPages(timings.pageCount ?? null),
@@ -375,13 +392,21 @@ const transcribeRangeDetailed = async (
     const mxlBuffers = await Promise.all(result.mxlPaths.map((path) => readFile(path)));
     const musical = parseMxlFiles(mxlBuffers);
     const geometry = result.omrPath ? parseOmrGeometry(await readFile(result.omrPath)) : null;
-    const score = buildScoreData(musical, geometry);
+    const score = buildScoreData(musical, geometry, { scoreOpening: !sheets || sheets.from === 1 });
     if (aggregateTimings) {
         timings.parseMs = Date.now() - tParse;
     } else {
         timings.parseMs = (timings.parseMs ?? 0) + (Date.now() - tParse);
     }
-    return { score, openTiesAtEnd: musical.openTiesAtEnd };
+    return {
+        score,
+        openTiesAtEnd: musical.openTiesAtEnd,
+        returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
+        movementTempos: musical.movementTempos,
+        tempoBars: musical.tempoBars,
+        barFills: musical.barFills,
+        ...(musical.noteWarningMeasures ? { noteWarningMeasures: musical.noteWarningMeasures } : {}),
+    };
 };
 
 const downloadPdf = async (url: string, destination: string): Promise<void> => {

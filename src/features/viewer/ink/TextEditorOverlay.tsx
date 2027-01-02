@@ -4,6 +4,7 @@ import { pagePointToViewport } from '@/features/viewer/geometry';
 import type { PageLayout } from '@/features/viewer/geometry';
 import type { TextIntent } from '@/features/viewer/ink/InkController';
 import { SYSTEM_FONT_FAMILY } from '@/features/import/textFit';
+import { DEFAULT_TEXT_SIZE } from '@/features/viewer/ink/commitTextIntent';
 import {
     hardWrapText,
     TEXT_LINE_HEIGHT,
@@ -80,7 +81,7 @@ export const TextEditorOverlay = ({
     const nx = existingPayload ? existingPayload.x : intent.nx;
     const ny = existingPayload ? existingPayload.y : intent.ny;
 
-    const size = existingPayload ? existingPayload.size : 0.018;
+    const size = existingPayload ? existingPayload.size : DEFAULT_TEXT_SIZE;
     const fontPx = size * layout.width * view.scale;
     // Lay out at no less than MIN_EDITOR_FONT and scale the box down to the
     // drawn size, so the editor breaks lines exactly where the note will.

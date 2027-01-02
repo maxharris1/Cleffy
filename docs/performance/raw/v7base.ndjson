@@ -1,0 +1,117 @@
+{"start": 1797522400604.7, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-Dahb0PUz.js"}
+{"start": 1797522400604.7, "endpoint": "token", "at": 201.6, "ms": 87.6, "status": 200}
+{"start": 1797522400604.7, "mark": "library-cache-paint", "at": 366.4}
+{"start": 1797522400604.7, "mark": "library-network-paint", "at": 445.3}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 394.2, "ms": 38, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 443.3, "ms": 11.9, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 458.9, "ms": 11.1, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 480.2, "ms": 16.9, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 498.6, "ms": 6.3, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 506.5, "ms": 6.6, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 514.7, "ms": 6.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 522.6, "ms": 6.6, "status": 200}
+{"start": 1797522400604.7, "event": "reload", "at": 95.2, "title": 284, "titles": 284.8, "allRows": 356.5, "covers": 443.5}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 530.9, "ms": 7.1, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 540.1, "ms": 6.8, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 548.7, "ms": 6.8, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 556.1, "ms": 6.2, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 562.9, "ms": 6.6, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 570.3, "ms": 6.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 587.8, "ms": 8, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 598.6, "ms": 20.2, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 619.9, "ms": 25.3, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 653.5, "ms": 16, "status": 200}
+{"start": 1797522400604.7, "event": "longtask", "at": 813.3, "ms": 89}
+{"start": 1797522400604.7, "event": "find", "at": 12817.9, "editable": 12.4, "focus": true}
+{"start": 1797522400604.7, "endpoint": "imslp-search", "at": 12889, "ms": 276, "status": 200}
+{"start": 1797522400604.7, "event": "search", "at": 12875, "q": "moonlight", "first": 9.3, "target": 9.4, "complete": 301.9, "count": 37, "firstTitle": "Piano Sonata No.14, Op.27 No.2", "hash": -1203154944}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 13042.8, "ms": 134.5, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-work-click", "at": 13207.9}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 13208.2, "ms": 355.2, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-work-ready", "at": 13564.6}
+{"start": 1797522400604.7, "event": "work", "at": 13197.1, "q": "Piano Sonata No.14, Op.27 No.2", "panel": 375.9, "enabled": 375.9}
+{"start": 1797522400604.7, "event": "add", "at": 54031}
+{"start": 1797522400604.7, "mark": "imslp-add-click", "at": 54031.5}
+{"start": 1797522400604.7, "mark": "imslp-edge-start", "at": 54038.5}
+{"start": 1797522400604.7, "endpoint": "imslp-download", "at": 54038.7, "ms": 216.4, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-edge-done", "at": 54255.5}
+{"start": 1797522400604.7, "mark": "imslp-fetch-doc-done", "at": 54256.1}
+{"start": 1797522400604.7, "mark": "imslp-navigate", "at": 54256.8}
+{"start": 1797522400604.7, "mark": "pdf-doc-open", "at": 54274.8}
+{"start": 1797522400604.7, "mark": "viewer-mount", "at": 54274.8}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 54256.6, "ms": 29.9, "status": 200}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 54279.4, "ms": 7.5, "status": 206}
+{"start": 1797522400604.7, "endpoint": "documents", "at": 54277.3, "ms": 18.7, "status": 200}
+{"start": 1797522400604.7, "mark": "pdf-sizes-ready", "at": 54361.2}
+{"start": 1797522400604.7, "mark": "viewer-confirmed", "at": 54368.7}
+{"start": 1797522400604.7, "event": "longtask", "at": 54605.7, "ms": 65}
+{"start": 1797522400604.7, "mark": "pdf-page1-painted", "at": 54671.8}
+{"start": 1797522400604.7, "mark": "library-cache-paint", "at": 64627.7}
+{"start": 1797522400604.7, "mark": "library-network-paint", "at": 64642.9}
+{"start": 1797522400604.7, "event": "library", "at": 64594.3, "title": 20.3, "titles": 20.9, "covers": 21, "allRows": 63.4}
+{"start": 1797522400604.7, "event": "find", "at": 64869.9, "editable": 23, "focus": true}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 64853.8, "ms": 39.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "documents", "at": 64904.5, "ms": 8.5, "status": 204}
+{"start": 1797522400604.7, "endpoint": "imslp-search", "at": 64925.1, "ms": 20.7, "status": 200}
+{"start": 1797522400604.7, "event": "search", "at": 64920.6, "q": "fur elise", "first": 3.5, "target": 3.5, "complete": 33.3, "count": 5, "firstTitle": "F\u00fcr Elise, WoO 59", "hash": 1396539864}
+{"start": 1797522400604.7, "mark": "imslp-work-click", "at": 64965.5}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 64959.7, "ms": 14.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 64975.6, "ms": 193.4, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-work-ready", "at": 65169.5}
+{"start": 1797522400604.7, "event": "work", "at": 64962.5, "q": "F\u00fcr Elise, WoO 59", "panel": 214.9, "enabled": 214.9}
+{"start": 1797522400604.7, "event": "add", "at": 72486.4}
+{"start": 1797522400604.7, "mark": "imslp-add-click", "at": 72486.4}
+{"start": 1797522400604.7, "mark": "imslp-edge-start", "at": 72488.3}
+{"start": 1797522400604.7, "endpoint": "imslp-download", "at": 72488.5, "ms": 62.8, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-edge-done", "at": 72551.7}
+{"start": 1797522400604.7, "mark": "imslp-fetch-doc-done", "at": 72551.9}
+{"start": 1797522400604.7, "mark": "imslp-navigate", "at": 72552.1}
+{"start": 1797522400604.7, "mark": "pdf-doc-open", "at": 72559.8}
+{"start": 1797522400604.7, "mark": "viewer-mount", "at": 72559.8}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 72552, "ms": 33.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 72571.4, "ms": 15.1, "status": null}
+{"start": 1797522400604.7, "mark": "pdf-sizes-ready", "at": 72589.5}
+{"start": 1797522400604.7, "endpoint": "documents", "at": 72561.2, "ms": 35.6, "status": 200}
+{"start": 1797522400604.7, "mark": "viewer-confirmed", "at": 72599.2}
+{"start": 1797522400604.7, "event": "longtask", "at": 73467, "ms": 91}
+{"start": 1797522400604.7, "mark": "pdf-page1-painted", "at": 73558.6}
+{"start": 1797522400604.7, "mark": "library-cache-paint", "at": 76166.6}
+{"start": 1797522400604.7, "mark": "library-network-paint", "at": 76216.5}
+{"start": 1797522400604.7, "event": "library", "at": 76138.7, "title": 14.1, "titles": 14.7, "covers": 15.3, "allRows": 79.9}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 76231.6, "ms": 8.5, "status": 200}
+{"start": 1797522400604.7, "event": "find", "at": 76424.9, "editable": 17.4, "focus": true}
+{"start": 1797522400604.7, "event": "longtask", "at": 76496.9, "ms": 158}
+{"start": 1797522400604.7, "endpoint": "imslp-search", "at": 76473.6, "ms": 46.6, "status": 200}
+{"start": 1797522400604.7, "event": "search", "at": 76470.4, "q": "clair de lune", "first": 5.5, "target": 5.6, "complete": 198.7, "count": 23, "firstTitle": "Suite bergamasque, CD 82", "hash": 359180552}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 76658.2, "ms": 14.4, "status": 200}
+{"start": 1797522400604.7, "endpoint": "thumbnails", "at": 76679, "ms": 27, "status": 200}
+{"start": 1797522400604.7, "endpoint": "documents", "at": 76706.7, "ms": 7.7, "status": 204}
+{"start": 1797522400604.7, "mark": "imslp-work-click", "at": 76777.7}
+{"start": 1797522400604.7, "endpoint": "imslp-work", "at": 76777.9, "ms": 142, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-work-ready", "at": 76920.5}
+{"start": 1797522400604.7, "event": "work", "at": 76759.4, "q": "Suite bergamasque, CD 82", "panel": 166.5, "enabled": 166.6}
+{"start": 1797522400604.7, "event": "add", "at": 88672.2}
+{"start": 1797522400604.7, "mark": "imslp-add-click", "at": 88672.3}
+{"start": 1797522400604.7, "mark": "imslp-edge-start", "at": 88681.5}
+{"start": 1797522400604.7, "endpoint": "imslp-download", "at": 88681.7, "ms": 64.4, "status": 200}
+{"start": 1797522400604.7, "mark": "imslp-edge-done", "at": 88746.5}
+{"start": 1797522400604.7, "mark": "imslp-fetch-doc-done", "at": 88746.7}
+{"start": 1797522400604.7, "mark": "imslp-navigate", "at": 88746.9}
+{"start": 1797522400604.7, "mark": "pdf-doc-open", "at": 88770.7}
+{"start": 1797522400604.7, "mark": "viewer-mount", "at": 88770.7}
+{"start": 1797522400604.7, "endpoint": "documents", "at": 88772.1, "ms": 15.7, "status": 200}
+{"start": 1797522400604.7, "mark": "viewer-confirmed", "at": 88794.4}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 88774.1, "ms": 70.4, "status": null}
+{"start": 1797522400604.7, "endpoint": "scores", "at": 88746.8, "ms": 97.6, "status": 200}
+{"start": 1797522400604.7, "mark": "pdf-sizes-ready", "at": 88851.7}
+{"start": 1797522400604.7, "mark": "pdf-page1-painted", "at": 89050}
+{"start": 1797522400604.7, "mark": "library-cache-paint", "at": 95788.4}
+{"start": 1797522496404.6, "event": "boot", "size": [1869, 1038], "sw": false, "bundle": "index-Dahb0PUz.js"}
+{"start": 1797522496404.6, "mark": "session-known", "at": 131.8}
+{"start": 1797522496404.6, "mark": "library-network-paint", "at": 182}
+{"start": 1797522496404.6, "event": "reload", "at": 36.6, "title": 105.7, "titles": 106.3, "covers": 160.7, "allRows": 191.7}
+{"start": 1797522496404.6, "endpoint": "thumbnails", "at": 178.2, "ms": 36.7, "status": 200}
+{"start": 1797522496404.6, "endpoint": "thumbnails", "at": 211.3, "ms": 18.4, "status": 200}
+{"start": 1797522496404.6, "endpoint": "documents", "at": 239.6, "ms": 6.4, "status": 204}
+{"start": 1797522496404.6, "endpoint": "thumbnails", "at": 1167.1, "ms": 29.6, "status": 200}
+{"start": 1797522496404.6, "endpoint": "documents", "at": 1197.8, "ms": 4.9, "status": 204}

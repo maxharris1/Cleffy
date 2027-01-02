@@ -191,6 +191,8 @@ select pg_temp.chk('16 2 is published and unclaimed',
 -- 3. Clearing a deleted score's marker, and an upload into its folder
 -- ===========================================================================
 -- G is deleted with nothing stored: its marker waits on an empty folder.
+-- These uploads are thumbnails: a PDF upload into a deleted score is refused
+-- before it waits on anything (scores_require_live_document).
 delete from public.documents where id = pg_temp.u(12);
 
 -- The clear first: it holds the owner's quota lock; the upload that found
@@ -200,7 +202,7 @@ insert into t_state select 'finish1', s from extensions.dblink('a',
     format('select public.finish_document_storage_cleanup (%L)::text', pg_temp.u(12))) as t(s text);
 select pg_temp.run('b', 'reset role');
 select pg_temp.run('b', 'reset "request.jwt.claims"');
-select pg_temp.send('b', pg_temp.put('scores', pg_temp.u(12)::text || '/original.pdf', 100));
+select pg_temp.send('b', pg_temp.put('thumbnails', pg_temp.u(12)::text || '/0.jpg', 100));
 select pg_sleep(0.3);
 select pg_temp.chk('20 the clear finds the folder empty', (select v = 'true' from t_state where k = 'finish1'),
     (select v from t_state where k = 'finish1'));
@@ -209,7 +211,7 @@ select pg_temp.run('a', 'commit');
 insert into t_state values ('put1', pg_temp.await('b'));
 select pg_temp.chk('22 ... and is refused once the marker is gone (storage_folder_gone): nothing lands unattributed',
     (select v like 'ERROR: %storage_folder_gone%' from t_state where k = 'put1')
-    and pg_temp.folder('scores', pg_temp.u(12)) = '{}', (select v from t_state where k = 'put1'));
+    and pg_temp.folder('thumbnails', pg_temp.u(12)) = '{}', (select v from t_state where k = 'put1'));
 
 -- The upload first: G is re-created and deleted again (a new marker), an
 -- upload into its folder holds the lock; the clear waits, sees the object
@@ -218,7 +220,7 @@ insert into public.documents (id, owner_id, title, storage_path)
 values (pg_temp.u(12), pg_temp.u(1), 'G again', pg_temp.u(12)::text || '/original.pdf');
 delete from public.documents where id = pg_temp.u(12);
 select pg_temp.run('b', 'begin');
-select pg_temp.run('b', pg_temp.put('scores', pg_temp.u(12)::text || '/original.pdf', 100));
+select pg_temp.run('b', pg_temp.put('thumbnails', pg_temp.u(12)::text || '/0.jpg', 100));
 select pg_temp.send('a', format('select public.finish_document_storage_cleanup (%L)::text', pg_temp.u(12)));
 select pg_sleep(0.3);
 select pg_temp.chk('23 a clear waits on the upload''s quota lock', pg_temp.busy('a'));

@@ -27,7 +27,7 @@ import {
  */
 const releaseFlags = loadEnv('production', process.cwd(), 'VITE_FEATURE_');
 const GATED_CHUNK_IGNORES = [
-    ...(releaseFlags['VITE_FEATURE_PLAYALONG'] === '1' ? [] : ['**/assets/TransportBar-*.js']),
+    ...(releaseFlags['VITE_FEATURE_PLAYALONG'] === '1' ? [] : ['**/assets/TransportBar-*.js', '**/assets/Studio-*.js']),
     ...(releaseFlags['VITE_FEATURE_FINGERING'] === '1' ? [] : ['**/assets/FingeringFlow-*.js']),
     // The signed-out link viewer (with fake-indexeddb): members never need it offline.
     '**/assets/LinkViewerPage-*.js',
@@ -357,6 +357,12 @@ export default defineConfig({
             },
         }),
     ],
+    optimizeDeps: {
+        // Only the PDF worker imports this, so the startup scan misses it. Found
+        // later, it makes the dev server reload every open page, which empties a
+        // half-filled login form.
+        include: ['pdfjs-dist/build/pdf.worker.mjs'],
+    },
     resolve: {
         alias: {
             '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -492,3 +492,23 @@ describe('ProgressiveDownload', () => {
         );
     });
 });
+
+it('the transfer trial prioritizes the main GET but still answers a requested tail range', async () => {
+    vi.doMock('@/lib/scoreTrial', () => ({ scoreTrial: 'transfer', trialTiming: vi.fn() }));
+    try {
+        vi.resetModules();
+        const { ProgressiveDownload: TrialDownload } = await import('./progressiveDownload');
+        const host = storage();
+        const download = await TrialDownload.start('file', host.fetchImpl);
+        if (download instanceof ArrayBuffer) throw Error('expected stream');
+        expect(host.fetchImpl).toHaveBeenCalledWith('file', expect.objectContaining({ priority: 'high' }));
+        expect(host.ranges).toHaveLength(0);
+        download.requestRange(FILE.length - 512, FILE.length);
+        expect(host.ranges).toEqual([TAIL_RANGE]);
+        host.streamTo(FILE.length);
+        host.close();
+        expect(new Uint8Array(await download.complete)).toEqual(FILE);
+    } finally {
+        vi.doUnmock('@/lib/scoreTrial');
+    }
+});

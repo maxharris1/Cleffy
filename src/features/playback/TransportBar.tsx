@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
+/* eslint-disable react-refresh/only-export-components -- Studio shares these helpers (#1501); the rule only guards dev hot reload. */
+import { useId, useMemo, useState } from 'react';
+import type { Ref } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { stepMeasure, timeSigAt } from '@/features/playback/scoreTime';
 import { analysisIsStale } from '@/features/playback/scoreAnalysisService';
 import type { ScoreAnalysisState } from '@/features/playback/useScoreAnalysis';
 import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
+import type { LoopRange, TempoCue } from '@/state/store';
 import type { MemberRole } from '@/types/database';
-import { hasLeftHand, tempoIsInferred } from '@/types/scoreData';
-import type { ScoreData } from '@/types/scoreData';
+import { hasLeftHand } from '@/types/scoreData';
+import type { ScoreData, ScoreTimeSig } from '@/types/scoreData';
 import {
     ChevronDownIcon,
     ChevronLeftIcon,
@@ -37,6 +40,12 @@ export interface TransportBarProps {
     pageCount: number | null;
     warning: string | null;
     onDismissWarning: () => void;
+    /** Review consent held by the parent. Omit it and the bar keeps its own, cleared with each new score. */
+    reviewApproved?: boolean;
+    onApproveReview?: () => void;
+    /** Shows the Studio button. */
+    onOpenStudio?: () => void;
+    studioButtonRef?: Ref<HTMLButtonElement>;
 }
 
 const ERROR_COPY: Record<string, string> = {
@@ -59,7 +68,8 @@ const ERROR_COPY: Record<string, string> = {
 /** Pass markers for a bar performed more than once (a repeat). */
 const ORDINAL: Record<number, string> = { 1: ' (1st)', 2: ' (2nd)', 3: ' (3rd)', 4: ' (4th)' };
 
-const WARNING_COPY: Record<string, string> = {
+export const WARNING_COPY: Record<string, string> = {
+    audio_context_unavailable: 'Audio could not start. Press Play to try again.',
     samples_unavailable: 'Piano sounds could not be loaded — check your connection and press play again.',
     too_many_voices: 'Very dense passage: some notes were skipped to protect audio performance.',
 };
@@ -90,12 +100,28 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: "Some bars don't match their time signature. Rhythms in that section may be off.",
     },
     {
+        code: 'check_pickup',
+        text: 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.',
+    },
+    {
         code: 'measure_overfull',
         text: 'Some bars came out longer than their time signature — usually a misread rhythm.',
     },
     {
         code: 'measure_underfull',
         text: 'Some bars came out short and were padded, so notes there may fall early.',
+    },
+    {
+        code: 'missing_duration',
+        text: 'Playback skips notes with unreadable lengths. Later notes may start too early.',
+    },
+    {
+        code: 'uncertain_timed_note',
+        text: 'Some pitches or note lengths were unclear. Check the notes and rhythm against the score.',
+    },
+    {
+        code: 'check_tie_stop',
+        text: 'Some tied notes may play again instead of staying held. Check them against the score.',
     },
     {
         code: 'multiple_movements_concatenated',
@@ -116,7 +142,140 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         code: 'measure_geometry_mismatch',
         text: 'Bars stopped lining up with the page partway through; the playhead hides there.',
     },
+    {
+        code: 'dropped_pitch',
+        text: 'Playback skips notes with unreadable pitches. Check the notes against the score.',
+    },
 ];
+
+const REVIEW_BEFORE_PLAY = new Set([
+    'meter_suspect',
+    'check_pickup',
+    'repeats_ignored',
+    'missing_duration',
+    'uncertain_timed_note',
+    'measure_geometry_mismatch',
+    'dropped_pitch',
+]);
+const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
+const CUMULATIVE_BARS_REVIEW_REASON = 'Several bars run long in a row. Check the beat before playing.';
+const DEFAULT_REVIEW_METER = { num: 4, den: 4 } as const;
+
+const reviewMeterAt = (timeSignatures: readonly ScoreTimeSig[], tick: number): { num: number; den: number } => {
+    let active: { num: number; den: number } = DEFAULT_REVIEW_METER;
+    for (const sig of timeSignatures) {
+        if (sig.tick > tick) {
+            break;
+        }
+        active = sig;
+    }
+    return active;
+};
+
+const longBarReviewReason = (score: ScoreData): string | null => {
+    let runExcess = 0;
+    let runReachedQuarter = false;
+    for (let i = 0; i < score.measures.length - 1; i++) {
+        const measure = score.measures[i];
+        if (!measure) {
+            continue;
+        }
+        const sig = reviewMeterAt(score.timeSignatures, measure.tick);
+        const excess = measure.dTicks - (sig.num * score.ticksPerQuarter * 4) / sig.den;
+        if (excess >= score.ticksPerQuarter / 2) {
+            return LONG_BAR_REVIEW_REASON;
+        }
+        runExcess = excess > 0 ? runExcess + excess : 0;
+        runReachedQuarter ||= runExcess >= score.ticksPerQuarter;
+    }
+    return runReachedQuarter ? CUMULATIVE_BARS_REVIEW_REASON : null;
+};
+
+/** Why playback should wait for a review, worst reason first, or null when it need not. */
+export const reviewBeforePlayReason = (score: ScoreData): string | null => {
+    for (const entry of SCORE_WARNING_COPY) {
+        if (!score.warnings.includes(entry.code)) {
+            continue;
+        }
+        if (REVIEW_BEFORE_PLAY.has(entry.code)) {
+            return entry.text;
+        }
+        const longBarReason = entry.code === 'measure_overfull' ? longBarReviewReason(score) : null;
+        if (longBarReason) {
+            return longBarReason;
+        }
+    }
+    return null;
+};
+
+export const ReviewBeforePlay = (props: { reason: string; onPreview: () => void }) => (
+    <div
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-900"
+        role="status"
+    >
+        <div className="min-w-0 flex-1 basis-56 break-words">
+            <p className="font-medium">This reading may be off, so playback waits until you choose to preview it.</p>
+            <p className="mt-0.5 text-amber-900/90">{props.reason}</p>
+        </div>
+        <button type="button" onClick={props.onPreview} className={`${pillButton(false, true)} shrink-0`}>
+            Preview anyway
+        </button>
+    </div>
+);
+
+/**
+ * A printed bar inside a repeat is performed more than once, and its number
+ * alone then names two different places in the playthrough. The label says
+ * which pass an index is.
+ */
+export const buildMeasureLabeler = (score: ScoreData): ((index: number | null) => string) => {
+    const passes = new Map<number, number>();
+    const performed = score.measures.map((measure, i) => {
+        const printed = measure.srcIndex ?? i;
+        const pass = (passes.get(printed) ?? 0) + 1;
+        passes.set(printed, pass);
+        return { n: measure.n, printed, pass };
+    });
+    return (index) => {
+        const bar = index !== null ? performed[index] : undefined;
+        if (!bar) {
+            return '–';
+        }
+        return passes.get(bar.printed) === 1 ? `${bar.n}` : `${bar.n}${ORDINAL[bar.pass] ?? ''}`;
+    };
+};
+
+/** Bars a fresh loop covers — a short phrase you can hear round without editing. */
+const DEFAULT_LOOP_BARS = 4;
+
+export const defaultLoopRange = (score: ScoreData, currentMeasureIndex: number | null): LoopRange | null => {
+    const lastIndex = score.measures.length - 1;
+    if (lastIndex < 0) {
+        return null;
+    }
+    const a = Math.min(lastIndex, Math.max(0, currentMeasureIndex ?? 0));
+    const b = Math.min(lastIndex, a + DEFAULT_LOOP_BARS - 1);
+    // Stop at a repeat seam. A default span that runs across one produces a
+    // range like "m. 8 – m. 2", which reads as nonsense even though the
+    // ticks are contiguous. Deliberate ranges may still straddle a seam —
+    // this only shapes the one we choose on the user's behalf.
+    for (let i = a; i < b; i++) {
+        const here = score.measures[i]?.srcIndex ?? i;
+        const next = score.measures[i + 1]?.srcIndex ?? i + 1;
+        if (next <= here) {
+            return { a, b: i };
+        }
+    }
+    return { a, b };
+};
+
+/** Move one loop edge, kept inside the score; the other edge follows rather than cross it. */
+export const clampLoopEdge = (current: LoopRange, edge: 'a' | 'b', to: number, lastIndex: number): LoopRange => {
+    const clamped = Math.min(Math.max(0, lastIndex), Math.max(0, to));
+    return edge === 'a'
+        ? { a: clamped, b: Math.max(clamped, current.b) }
+        : { a: Math.min(clamped, current.a), b: clamped };
+};
 
 /**
  * Offer a re-run when the stored analysis predates the current engine. Nothing
@@ -142,7 +301,7 @@ const StaleAnalysisNotice = (props: { engineVersion: string | null; canManage: b
 };
 
 /** Persistent, collapsed disclosure of what the analysis could not do. */
-const ScoreWarnings = (props: { warnings: readonly string[] }) => {
+export const ScoreWarnings = (props: { warnings: readonly string[] }) => {
     const [open, setOpen] = useState(false);
     const present = SCORE_WARNING_COPY.filter((entry) => props.warnings.includes(entry.code));
     if (present.length === 0) {
@@ -210,7 +369,10 @@ const StatusRow = ({ state, role, onGenerate, pageCount }: TransportBarProps) =>
         const progress = state.kind === 'processing' ? state.progress : null;
         return (
             <div className="flex min-h-9 items-center justify-center gap-2 text-sm text-stone-500">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+                <span
+                    className="h-2 w-2 animate-pulse rounded-full bg-accent motion-reduce:animate-none"
+                    aria-hidden="true"
+                />
                 <span role="status">
                     Analyzing score…
                     {progress !== null && progress > 0 ? ` ${progress}${pageCount ? ` / ${pageCount}` : ''} pages` : ''}
@@ -234,7 +396,16 @@ const StatusRow = ({ state, role, onGenerate, pageCount }: TransportBarProps) =>
 };
 
 const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
-    const { score, getEngine, warning, onDismissWarning } = props;
+    const {
+        score,
+        getEngine,
+        warning,
+        onDismissWarning,
+        reviewApproved,
+        onApproveReview,
+        onOpenStudio,
+        studioButtonRef,
+    } = props;
     const playbackStatus = useViewerStore((s) => s.playbackStatus);
     const bpm = useViewerStore((s) => s.bpm);
     const currentMeasureIndex = useViewerStore((s) => s.currentMeasureIndex);
@@ -246,18 +417,37 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
     const countInOn = useViewerStore((s) => s.countInOn);
     const loopRange = useViewerStore((s) => s.loopRange);
     const followMode = useViewerStore((s) => s.followMode);
+    const bpmCue = useViewerStore((s) => s.bpmCue);
     const { setBpm, setHandMuted, setHandVolume, setMetronomeOn, setCountInOn, setLoopRange, setFollowMode } =
         useViewerStore.getState();
 
     const [expanded, setExpanded] = useState(false);
+    const [previewed, setPreviewed] = useState(false);
+    const [consentScore, setConsentScore] = useState(score);
+    if (consentScore !== score) {
+        setConsentScore(score);
+        setPreviewed(false);
+    }
+
+    const reviewReason = useMemo(() => reviewBeforePlayReason(score), [score]);
+    const blocked = reviewReason !== null && !(reviewApproved ?? previewed);
+
+    const approveReview = () => {
+        if (reviewApproved === undefined) {
+            setPreviewed(true);
+        }
+        onApproveReview?.();
+    };
 
     const running = playbackStatus === 'playing' || playbackStatus === 'counting';
     const loading = playbackStatus === 'loading';
     const lhAvailable = hasLeftHand(score);
     const lastMeasure = score.measures[score.measures.length - 1];
-    const lastIndex = score.measures.length - 1;
 
     const play = () => {
+        if (blocked) {
+            return;
+        }
         const engine = getEngine();
         if (engine && !running) {
             void engine.play({ countIn: countInOn });
@@ -278,72 +468,15 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
      * a real loop you can hear immediately — and the range editor below tunes
      * the ends. No arming, no hidden half-set state.
      */
-    const toggleLoop = () => {
-        if (loopRange) {
-            setLoopRange(null);
-            return;
-        }
-        const a = Math.min(lastIndex, Math.max(0, currentMeasureIndex ?? 0));
-        let b = Math.min(lastIndex, a + DEFAULT_LOOP_BARS - 1);
-        // Stop at a repeat seam. A default span that runs across one produces a
-        // range like "m. 8 – m. 2", which reads as nonsense even though the
-        // ticks are contiguous. Deliberate ranges may still straddle a seam —
-        // this only shapes the one we choose on the user's behalf.
-        for (let i = a; i < b; i++) {
-            const here = score.measures[i]?.srcIndex ?? i;
-            const next = score.measures[i + 1]?.srcIndex ?? i + 1;
-            if (next <= here) {
-                b = i;
-                break;
-            }
-        }
-        setLoopRange({ a, b });
-    };
+    const toggleLoop = () => setLoopRange(loopRange ? null : defaultLoopRange(score, currentMeasureIndex));
 
     const moveLoopEdge = (edge: 'a' | 'b', to: number) => {
-        if (!loopRange) {
-            return;
+        if (loopRange) {
+            setLoopRange(clampLoopEdge(loopRange, edge, to, score.measures.length - 1));
         }
-        const clamped = Math.min(lastIndex, Math.max(0, to));
-        const next =
-            edge === 'a'
-                ? { a: clamped, b: Math.max(clamped, loopRange.b) }
-                : { a: Math.min(clamped, loopRange.a), b: clamped };
-        setLoopRange(next);
     };
 
-    // A printed bar inside a repeat is performed more than once, and its number
-    // alone then names two different places in the playthrough. Count the passes
-    // once per score so the label can say which one you are on.
-    const passOrdinals = useMemo(() => {
-        const seen = new Map<number, number>();
-        return score.measures.map((m, i) => {
-            const printed = m.srcIndex ?? i;
-            const nth = (seen.get(printed) ?? 0) + 1;
-            seen.set(printed, nth);
-            return nth;
-        });
-    }, [score]);
-    const repeatedPrinted = useMemo(() => {
-        const counts = new Map<number, number>();
-        score.measures.forEach((m, i) => {
-            const printed = m.srcIndex ?? i;
-            counts.set(printed, (counts.get(printed) ?? 0) + 1);
-        });
-        return counts;
-    }, [score]);
-
-    const measureLabel = (index: number | null) => {
-        const measure = index !== null ? score.measures[index] : undefined;
-        if (!measure) {
-            return '–';
-        }
-        const printed = measure.srcIndex ?? index!;
-        if ((repeatedPrinted.get(printed) ?? 1) < 2) {
-            return `${measure.n}`;
-        }
-        return `${measure.n}${ORDINAL[passOrdinals[index!] ?? 1] ?? ''}`;
-    };
+    const measureLabel = useMemo(() => buildMeasureLabeler(score), [score]);
 
     const currentTick = score.measures[currentMeasureIndex ?? 0]?.tick ?? 0;
     const sig = timeSigAt(score.timeSignatures, currentTick);
@@ -370,6 +503,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                 canManage={props.role === 'owner' || props.role === 'editor'}
                 onGenerate={props.onGenerate}
             />
+            {blocked ? <ReviewBeforePlay reason={reviewReason} onPreview={approveReview} /> : null}
             <ScoreWarnings warnings={score.warnings} />
 
             {loopRange ? (
@@ -425,11 +559,17 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                     <button
                         type="button"
                         aria-label="Play"
-                        title={countInOn ? 'Play (with count-in)' : 'Play'}
-                        disabled={loading}
+                        title={
+                            blocked
+                                ? 'Review the warning above and choose Preview anyway to play'
+                                : countInOn
+                                  ? 'Play (with count-in)'
+                                  : 'Play'
+                        }
+                        disabled={loading || blocked}
                         aria-pressed={running}
                         onClick={play}
-                        className={roundButton(!running)}
+                        className={`${roundButton(!running && !blocked)}${loading ? ' animate-pulse motion-reduce:animate-none' : ''}`}
                     >
                         <PlayIcon size={18} className="translate-x-[1px]" />
                     </button>
@@ -476,6 +616,19 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                     <span>{sig.den}</span>
                 </span>
 
+                {onOpenStudio ? (
+                    <button
+                        ref={studioButtonRef}
+                        type="button"
+                        title="Open Studio"
+                        onClick={onOpenStudio}
+                        className={pillButton(false)}
+                    >
+                        <MusicIcon size={14} />
+                        <span>Studio</span>
+                    </button>
+                ) : null}
+
                 <button
                     type="button"
                     aria-label={expanded ? 'Hide playback options' : 'Show playback options'}
@@ -490,12 +643,7 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
                 <div
                     className={`${expanded ? 'flex' : 'hidden'} flex-wrap items-center gap-x-2 gap-y-1 pointer-coarse:gap-y-3 sm:flex`}
                 >
-                    <TempoControl
-                        bpm={bpm}
-                        onBpm={setBpm}
-                        compound={isCompoundMeter(score)}
-                        inferred={tempoIsInferred(score)}
-                    />
+                    <TempoControl bpm={bpm} onBpm={setBpm} compound={isCompoundMeter(score)} cue={bpmCue} />
 
                     <div className="mx-0.5 hidden h-6 w-px bg-stone-200 sm:block" />
 
@@ -576,9 +724,6 @@ const ReadyTransport = (props: TransportBarProps & { score: ScoreData }) => {
     );
 };
 
-/** Bars a fresh loop covers — a short phrase you can hear round without editing. */
-const DEFAULT_LOOP_BARS = 4;
-
 const LoopEdge = ({
     edge,
     label,
@@ -609,23 +754,35 @@ const LoopEdge = ({
     </div>
 );
 
+const TEMPO_CUE_COPY: Record<TempoCue, { label: string; description: string; title: string }> = {
+    default: {
+        label: 'App default',
+        description: 'No starting tempo detected. Using the app default.',
+        title: 'Tempo (quarter note BPM) — no starting tempo detected; using the app default',
+    },
+    inferred: {
+        label: 'est. from marking',
+        description: 'Estimated from the tempo marking, which prints no number.',
+        title: 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number',
+    },
+};
+
+export interface TempoControlProps {
+    bpm: number;
+    onBpm: (bpm: number) => void;
+    compound: boolean;
+    cue: TempoCue | null;
+}
+
 /**
  * Tempo to the nearest BPM: −/+ step by one, and the number itself is typable
  * for a big jump. The draft state lets "1…0…5" exist mid-keystroke without the
  * clamp snapping it to 40 on the way.
  */
-const TempoControl = ({
-    bpm,
-    onBpm,
-    compound,
-    inferred,
-}: {
-    bpm: number;
-    onBpm: (bpm: number) => void;
-    compound: boolean;
-    inferred: boolean;
-}) => {
+export const TempoControl = ({ bpm, onBpm, compound, cue }: TempoControlProps) => {
     const [draft, setDraft] = useState<string | null>(null);
+    const cueDescriptionId = useId();
+    const activeCue = draft === null && cue !== null ? TEMPO_CUE_COPY[cue] : null;
 
     const commit = (text: string) => {
         const parsed = Number.parseInt(text, 10);
@@ -637,12 +794,8 @@ const TempoControl = ({
 
     return (
         <div
-            className="flex items-center gap-0.5 pointer-coarse:gap-1.5"
-            title={
-                inferred
-                    ? 'Tempo (quarter note BPM) — estimated from the tempo marking, which prints no number'
-                    : 'Tempo (quarter note BPM)'
-            }
+            className="relative flex flex-wrap items-center gap-0.5 pointer-coarse:gap-1.5"
+            title={activeCue?.title ?? 'Tempo (quarter note BPM)'}
         >
             <span className="text-sm text-stone-500">♩=</span>
             <button type="button" aria-label="Slower" onClick={() => onBpm(bpm - 1)} className={squareButton(false)}>
@@ -652,6 +805,7 @@ const TempoControl = ({
                 type="text"
                 inputMode="numeric"
                 aria-label="Tempo in beats per minute"
+                aria-describedby={activeCue ? cueDescriptionId : undefined}
                 min={BPM_MIN}
                 max={BPM_MAX}
                 value={draft ?? String(bpm)}
@@ -677,7 +831,14 @@ const TempoControl = ({
             </button>
             {compound ? <span className="ml-0.5 text-xs text-stone-400">(♩· = {Math.round(bpm / 1.5)})</span> : null}
             {/* Said inline, not in a tooltip, so touch sees why the number is a guess. */}
-            {inferred ? <span className="ml-0.5 text-xs text-stone-500">est. from marking</span> : null}
+            {activeCue ? (
+                <>
+                    <span className="ml-0.5 text-xs text-stone-500">{activeCue.label}</span>
+                    <span id={cueDescriptionId} className="sr-only">
+                        {activeCue.description}
+                    </span>
+                </>
+            ) : null}
         </div>
     );
 };
@@ -733,7 +894,7 @@ const isCompoundMeter = (score: ScoreData): boolean => {
 
 const pillButton = (active: boolean, attention = false): string =>
     [
-        'flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] pointer-coarse:hit-44',
+        'flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:hit-44',
         active
             ? 'border-accent bg-accent-soft text-accent'
             : attention
@@ -743,7 +904,7 @@ const pillButton = (active: boolean, attention = false): string =>
 
 const squareButton = (active: boolean): string =>
     [
-        'flex h-8 w-8 items-center justify-center rounded-lg text-stone-600 transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] pointer-coarse:hit-44',
+        'flex h-8 w-8 items-center justify-center rounded-lg text-stone-600 transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:hit-44',
         active ? 'bg-accent-soft text-accent' : 'hover:bg-ink/5',
     ].join(' ');
 
@@ -754,7 +915,7 @@ const squareButton = (active: boolean): string =>
  */
 const roundButton = (primary: boolean): string =>
     [
-        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:animate-pulse disabled:active:scale-100 pointer-coarse:hit-44',
+        'flex h-10 w-10 items-center justify-center rounded-full transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:hit-44',
         primary
             ? 'bg-accent text-white shadow-sm hover:opacity-90'
             : 'border border-stone-200 text-stone-600 hover:bg-ink/5',
@@ -762,4 +923,4 @@ const roundButton = (primary: boolean): string =>
 
 /** Loop-edge nudges: 24px on a mouse; 32px plus a 44px hit area on touch. */
 const stepperButton =
-    'flex h-6 w-6 items-center justify-center rounded-md text-stone-600 transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] hover:bg-ink/10 pointer-coarse:size-8 pointer-coarse:hit-44';
+    'flex h-6 w-6 items-center justify-center rounded-md text-stone-600 transition-[color,background-color,border-color,scale] duration-(--duration-press) ease-out active:scale-[0.97] hover:bg-ink/10 motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:size-8 pointer-coarse:hit-44';

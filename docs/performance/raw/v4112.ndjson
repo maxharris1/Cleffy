@@ -1,0 +1,448 @@
+{"start": 1797517502381, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517502381, "mark": "session-known", "at": 133.5}
+{"start": 1797517502381, "mark": "library-cache-paint", "at": 179.3}
+{"start": 1797517502381, "mark": "library-network-paint", "at": 205.7}
+{"start": 1797517502381, "event": "reload", "at": 120.1, "title": 23.4, "titles": 24, "covers": 86.9, "allRows": 105.2}
+{"start": 1797517502381, "event": "libraryEdit", "label": "Beethoven", "at": 5305.100000023842, "ms": 59.8, "count": 38, "hash": -1217516165}
+{"start": 1797517502381, "event": "libraryEdit", "label": "reset", "at": 5390.100000023842, "ms": 12.6, "count": 100, "hash": 1724618901}
+{"start": 1797517502381, "event": "librarySort", "label": "A\u2013Z", "at": 5436, "ms": 37.8, "count": 100, "hash": 196392185}
+{"start": 1797517502381, "event": "librarySort", "label": "Recent", "at": 5517.399999976158, "ms": 7.7, "count": 100, "hash": 1724618901}
+{"start": 1797517507942.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517507942.1, "mark": "session-known", "at": 32.6}
+{"start": 1797517507942.1, "mark": "library-cache-paint", "at": 120.4}
+{"start": 1797517507942.1, "mark": "library-network-paint", "at": 132.3}
+{"start": 1797517507942.1, "event": "reload", "at": 20, "title": 20.2, "titles": 20.8, "covers": 133.3, "allRows": 148}
+{"start": 1797517508118.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508118.2, "mark": "session-known", "at": 24.1}
+{"start": 1797517508118.2, "mark": "library-cache-paint", "at": 76.1}
+{"start": 1797517508118.2, "mark": "library-network-paint", "at": 131.4}
+{"start": 1797517508118.2, "event": "reload", "at": 19.8, "title": 11.4, "titles": 12, "covers": 121.6, "allRows": 132.9}
+{"start": 1797517508296.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508296.3, "mark": "session-known", "at": 25.7}
+{"start": 1797517508296.3, "mark": "library-cache-paint", "at": 108}
+{"start": 1797517508296.3, "mark": "library-network-paint", "at": 125.3}
+{"start": 1797517508296.3, "event": "reload", "at": 21.4, "title": 15, "titles": 15.5, "covers": 116.1, "allRows": 130.8}
+{"start": 1797517508466.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508466.3, "mark": "session-known", "at": 24.2}
+{"start": 1797517508466.3, "mark": "library-cache-paint", "at": 115.7}
+{"start": 1797517508466.3, "mark": "library-network-paint", "at": 135.8}
+{"start": 1797517508466.3, "event": "reload", "at": 19.7, "title": 15.1, "titles": 15.7, "covers": 129.4, "allRows": 145.6}
+{"start": 1797517508640.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508640.6, "mark": "session-known", "at": 23.4}
+{"start": 1797517508640.6, "mark": "library-cache-paint", "at": 117.4}
+{"start": 1797517508640.6, "mark": "library-network-paint", "at": 120.6}
+{"start": 1797517508640.6, "event": "reload", "at": 19.3, "title": 15.2, "titles": 15.7, "covers": 117.7, "allRows": 135.5}
+{"start": 1797517508804.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508804.3, "mark": "session-known", "at": 27.1}
+{"start": 1797517508804.3, "mark": "library-cache-paint", "at": 118.1}
+{"start": 1797517508804.3, "mark": "library-network-paint", "at": 124.5}
+{"start": 1797517508804.3, "event": "reload", "at": 22.9, "title": 14.6, "titles": 15.2, "covers": 119.4, "allRows": 146}
+{"start": 1797517508987.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517508987.6, "mark": "session-known", "at": 36.8}
+{"start": 1797517508987.6, "mark": "library-cache-paint", "at": 128.3}
+{"start": 1797517508987.6, "mark": "library-network-paint", "at": 136.5}
+{"start": 1797517508987.6, "event": "reload", "at": 32.4, "title": 14.7, "titles": 15.3, "covers": 122.4, "allRows": 140.6}
+{"start": 1797517509170.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517509170.2, "mark": "session-known", "at": 25.1}
+{"start": 1797517509170.2, "mark": "library-cache-paint", "at": 112.7}
+{"start": 1797517509170.2, "mark": "library-network-paint", "at": 134.4}
+{"start": 1797517509170.2, "event": "reload", "at": 20.4, "title": 12.8, "titles": 13.3, "covers": 127.7, "allRows": 142.7}
+{"start": 1797517509343.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517509343.6, "mark": "session-known", "at": 23}
+{"start": 1797517509343.6, "mark": "library-cache-paint", "at": 115.4}
+{"start": 1797517509343.6, "mark": "library-network-paint", "at": 116.2}
+{"start": 1797517509343.6, "event": "reload", "at": 18.4, "title": 15.8, "titles": 16.3, "covers": 117.8, "allRows": 142}
+{"start": 1797517509520.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517509520.4, "mark": "session-known", "at": 24.4}
+{"start": 1797517509520.4, "mark": "library-cache-paint", "at": 117.3}
+{"start": 1797517509520.4, "mark": "library-network-paint", "at": 121.7}
+{"start": 1797517509520.4, "event": "reload", "at": 20, "title": 15.4, "titles": 15.9, "covers": 122.1, "allRows": 144.8}
+{"start": 1797517509703.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517509703.4, "mark": "session-known", "at": 25.4}
+{"start": 1797517509703.4, "mark": "library-cache-paint", "at": 114.6}
+{"start": 1797517509703.4, "mark": "library-network-paint", "at": 130.8}
+{"start": 1797517509703.4, "event": "reload", "at": 20.9, "title": 14.8, "titles": 15.3, "covers": 131.3, "allRows": 138.7}
+{"start": 1797517509896.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517509896.2, "mark": "session-known", "at": 28.7}
+{"start": 1797517509896.2, "mark": "library-cache-paint", "at": 84.5}
+{"start": 1797517509896.2, "mark": "library-network-paint", "at": 133.8}
+{"start": 1797517509896.2, "event": "reload", "at": 24.4, "title": 12, "titles": 12.5, "covers": 127.1, "allRows": 147.2}
+{"start": 1797517510078.1, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510078.1, "mark": "session-known", "at": 25}
+{"start": 1797517510078.1, "mark": "library-cache-paint", "at": 119.2}
+{"start": 1797517510078.1, "mark": "library-network-paint", "at": 123.6}
+{"start": 1797517510078.1, "event": "reload", "at": 20.4, "title": 15, "titles": 15.5, "covers": 127.1, "allRows": 142.2}
+{"start": 1797517510247.8, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510247.8, "mark": "session-known", "at": 24.2}
+{"start": 1797517510247.8, "mark": "library-cache-paint", "at": 114.1}
+{"start": 1797517510247.8, "mark": "library-network-paint", "at": 124.6}
+{"start": 1797517510247.8, "event": "reload", "at": 19.9, "title": 14.2, "titles": 14.7, "covers": 116.2, "allRows": 138.2}
+{"start": 1797517510427.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510427.7, "mark": "session-known", "at": 24}
+{"start": 1797517510427.7, "mark": "library-cache-paint", "at": 78.2}
+{"start": 1797517510427.7, "mark": "library-network-paint", "at": 140.3}
+{"start": 1797517510427.7, "event": "reload", "at": 19.7, "title": 11.6, "titles": 12.2, "covers": 121.9, "allRows": 139.8}
+{"start": 1797517510602.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510602.4, "mark": "session-known", "at": 23.6}
+{"start": 1797517510602.4, "mark": "library-cache-paint", "at": 105.1}
+{"start": 1797517510602.4, "mark": "library-network-paint", "at": 129.4}
+{"start": 1797517510602.4, "event": "reload", "at": 19.6, "title": 11.1, "titles": 11.6, "covers": 111.7, "allRows": 133.7}
+{"start": 1797517510764.6, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510764.6, "mark": "session-known", "at": 24.3}
+{"start": 1797517510764.6, "mark": "library-cache-paint", "at": 115.3}
+{"start": 1797517510764.6, "mark": "library-network-paint", "at": 129.5}
+{"start": 1797517510764.6, "event": "reload", "at": 19.6, "title": 15, "titles": 15.5, "covers": 122.4, "allRows": 146.1}
+{"start": 1797517510947.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517510947.5, "mark": "session-known", "at": 32}
+{"start": 1797517510947.5, "mark": "library-cache-paint", "at": 131.2}
+{"start": 1797517510947.5, "mark": "library-network-paint", "at": 137.8}
+{"start": 1797517510947.5, "event": "reload", "at": 26.5, "title": 19.2, "titles": 19.8, "covers": 126.8, "allRows": 152.7}
+{"start": 1797517511134.7, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517511134.7, "mark": "session-known", "at": 25.2}
+{"start": 1797517511134.7, "mark": "library-cache-paint", "at": 115}
+{"start": 1797517511134.7, "mark": "library-network-paint", "at": 136.3}
+{"start": 1797517511134.7, "event": "reload", "at": 20.8, "title": 11.8, "titles": 12.4, "covers": 125.9, "allRows": 149.3}
+{"start": 1797517511314.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517511314.4, "mark": "session-known", "at": 23.5}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 112.5}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 126.8}
+{"start": 1797517511314.4, "event": "reload", "at": 19.1, "title": 14.4, "titles": 14.9, "covers": 113.4, "allRows": 139.6}
+{"start": 1797517511314.4, "event": "find", "at": 209.4, "editable": 23.3, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 269.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 292.7}
+{"start": 1797517511314.4, "event": "library", "at": 257.5, "title": 18.1, "titles": 18.7, "covers": 18.7, "allRows": 41.7}
+{"start": 1797517511314.4, "event": "find", "at": 316.7, "editable": 26.8, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 369.9}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 395.4}
+{"start": 1797517511314.4, "event": "library", "at": 358.2, "title": 18.2, "titles": 18.6, "covers": 18.6, "allRows": 43.5}
+{"start": 1797517511314.4, "event": "find", "at": 418.7, "editable": 11.9, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 467.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 473.8}
+{"start": 1797517511314.4, "event": "library", "at": 451.6, "title": 12.5, "titles": 13.3, "covers": 13.4, "allRows": 45.2}
+{"start": 1797517511314.4, "event": "find", "at": 509.2, "editable": 12, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 563.2}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 575.2}
+{"start": 1797517511314.4, "event": "library", "at": 541.6, "title": 21.9, "titles": 22.2, "covers": 22.3, "allRows": 48.9}
+{"start": 1797517511314.4, "event": "find", "at": 610.2, "editable": 12.4, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 659.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 675.8}
+{"start": 1797517511314.4, "event": "library", "at": 646.4, "title": 10, "titles": 10.6, "covers": 10.6, "allRows": 40.3}
+{"start": 1797517511314.4, "event": "find", "at": 703.9, "editable": 19.5, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 750.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 769.6}
+{"start": 1797517511314.4, "event": "library", "at": 735, "title": 20.7, "titles": 21, "covers": 21.1, "allRows": 43.1}
+{"start": 1797517511314.4, "event": "find", "at": 795.5, "editable": 18.8, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 840}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 861.2}
+{"start": 1797517511314.4, "event": "library", "at": 829, "title": 17.4, "titles": 17.8, "covers": 17.8, "allRows": 40.5}
+{"start": 1797517511314.4, "event": "find", "at": 888, "editable": 17.8, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 928.7}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 937.3}
+{"start": 1797517511314.4, "event": "library", "at": 918.4, "title": 7.5, "titles": 8, "covers": 8, "allRows": 33.3}
+{"start": 1797517511314.4, "event": "find", "at": 969.5, "editable": 18.2, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1014.9}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1026.4}
+{"start": 1797517511314.4, "event": "library", "at": 1002.4, "title": 8.1, "titles": 8.6, "covers": 8.6, "allRows": 42.7}
+{"start": 1797517511314.4, "event": "find", "at": 1066.2, "editable": 8.3, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1113.7}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1125.1}
+{"start": 1797517511314.4, "event": "library", "at": 1097.7, "title": 13.1, "titles": 13.7, "covers": 13.8, "allRows": 41}
+{"start": 1797517511314.4, "event": "find", "at": 1155, "editable": 12.3, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1203.3}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1211.5}
+{"start": 1797517511314.4, "event": "library", "at": 1190.3, "title": 10.2, "titles": 10.7, "covers": 10.7, "allRows": 38.6}
+{"start": 1797517511314.4, "event": "find", "at": 1246.6, "editable": 24.5, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1296.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1311.4}
+{"start": 1797517511314.4, "event": "library", "at": 1282.5, "title": 10.6, "titles": 11.1, "covers": 11.1, "allRows": 38.7}
+{"start": 1797517511314.4, "event": "find", "at": 1339.3, "editable": 12.4, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1387.8}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1395.5}
+{"start": 1797517511314.4, "event": "library", "at": 1375.9, "title": 8.9, "titles": 9.4, "covers": 9.5, "allRows": 35.2}
+{"start": 1797517511314.4, "event": "find", "at": 1431.5, "editable": 10.9, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1483.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1503.5}
+{"start": 1797517511314.4, "event": "library", "at": 1468.2, "title": 20.3, "titles": 20.7, "covers": 20.8, "allRows": 43.8}
+{"start": 1797517511314.4, "event": "find", "at": 1529.6, "editable": 10.9, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1570.2}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1591.6}
+{"start": 1797517511314.4, "event": "library", "at": 1558.2, "title": 17.4, "titles": 17.9, "covers": 18, "allRows": 41.7}
+{"start": 1797517511314.4, "event": "find", "at": 1616.8, "editable": 18.8, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1667}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1681.5}
+{"start": 1797517511314.4, "event": "library", "at": 1650.5, "title": 13.5, "titles": 14, "covers": 14.1, "allRows": 40.3}
+{"start": 1797517511314.4, "event": "find", "at": 1715.8, "editable": 7.2, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1761.3}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1781.9}
+{"start": 1797517511314.4, "event": "library", "at": 1748.7, "title": 18.2, "titles": 18.7, "covers": 18.8, "allRows": 41.5}
+{"start": 1797517511314.4, "event": "find", "at": 1807, "editable": 18.2, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 1874.7}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 1891.2}
+{"start": 1797517511314.4, "event": "library", "at": 1859.9, "title": 11.9, "titles": 12.5, "covers": 12.6, "allRows": 40.9}
+{"start": 1797517511314.4, "event": "find", "at": 1924.8, "editable": 20.7, "focus": true}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 2309.0999999046326, "ms": 28.8, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 2352.6999999284744, "ms": 12.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 2401.899999976158, "ms": 38.4, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 2062.8}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 2078.9}
+{"start": 1797517511314.4, "event": "library", "at": 2050.8, "title": 9.1, "titles": 9.7, "covers": 9.7, "allRows": 37.4}
+{"start": 1797517511314.4, "event": "find", "at": 2109.7, "editable": 21.4, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 2157.4}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 2173.8}
+{"start": 1797517511314.4, "event": "library", "at": 2145.7, "title": 8.5, "titles": 9, "covers": 9.1, "allRows": 34.4}
+{"start": 1797517511314.4, "event": "find", "at": 2201.2, "editable": 16.9, "focus": true}
+{"start": 1797517511314.4, "mark": "library-cache-paint", "at": 2250.1}
+{"start": 1797517511314.4, "mark": "library-network-paint", "at": 2277.3}
+{"start": 1797517511314.4, "event": "library", "at": 2236.2, "title": 20, "titles": 20.6, "covers": 20.6, "allRows": 50.9}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 2475, "ms": 11.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 2510.5, "ms": 15, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 2542.6999999284744, "ms": 15.4, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 2603.5, "ms": 25.3, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 2650.7999999523163, "ms": 6.8, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 2690.399999976158, "ms": 23.9, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 2727.6999999284744, "ms": 13.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 2774.0999999046326, "ms": 34.7, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 2832.899999976158, "ms": 7.2, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 2870.5999999046326, "ms": 16.9, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 2897.899999976158, "ms": 11.9, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 2942.1999999284744, "ms": 28.4, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 2990.5999999046326, "ms": 7.1, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3017.5, "ms": 24.2, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 3080.2999999523163, "ms": 23.8, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 3172, "ms": 29.1, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 3227.2999999523163, "ms": 10.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3269.899999976158, "ms": 34.4, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 3329.899999976158, "ms": 18.5, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 3386.399999976158, "ms": 39.8, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 3448.5999999046326, "ms": 10.8, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3491.5, "ms": 24.5, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 3526.5, "ms": 11.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 3565.899999976158, "ms": 35.1, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 3626.2999999523163, "ms": 6.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3661.899999976158, "ms": 21.8, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 3696.899999976158, "ms": 14.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 3745, "ms": 24.7, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 3786, "ms": 10.9, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3817.7999999523163, "ms": 32.8, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 3865.7999999523163, "ms": 12.5, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 3914.0999999046326, "ms": 26.2, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 3962.6999999284744, "ms": 7.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 3991.5999999046326, "ms": 16.3, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4018.0999999046326, "ms": 12.1, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 4061.2999999523163, "ms": 23.7, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 4105.399999976158, "ms": 24.1, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 4161.399999976158, "ms": 19.5, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4199.399999976158, "ms": 12.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 4236.599999904633, "ms": 26.8, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 4277.599999904633, "ms": 7.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 4317.199999928474, "ms": 57.8, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4390, "ms": 18.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 4453.5, "ms": 27.9, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 4505, "ms": 7.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 4554.699999928474, "ms": 24.5, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4591.799999952316, "ms": 13.1, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 4644.599999904633, "ms": 28.9, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 4697.299999952316, "ms": 7.1, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 4736.599999904633, "ms": 34.5, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4796, "ms": 12.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 4843.899999976158, "ms": 30.6, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 4900.299999952316, "ms": 7.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 4938.099999904633, "ms": 16.7, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 4967.199999928474, "ms": 15.9, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 5013.899999976158, "ms": 32, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 5079.799999952316, "ms": 11.8, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 5121.899999976158, "ms": 15.9, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 5155.799999952316, "ms": 16.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 5208.099999904633, "ms": 34, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 5265.399999976158, "ms": 13, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 5302, "ms": 15.3, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 5334.199999928474, "ms": 13.2, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 5374.899999976158, "ms": 30.6, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 5426.599999904633, "ms": 7.5, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 5456.199999928474, "ms": 16, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 5492.799999952316, "ms": 13.6, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 5541.799999952316, "ms": 28.8, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 5590.099999904633, "ms": 7.4, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "Beethoven", "at": 5621.199999928474, "ms": 21.4, "count": 38, "hash": -1217516165}
+{"start": 1797517511314.4, "event": "libraryEdit", "label": "reset", "at": 5653.799999952316, "ms": 13.7, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "event": "librarySort", "label": "A\u2013Z", "at": 5706.699999928474, "ms": 44.6, "count": 100, "hash": 196392185}
+{"start": 1797517511314.4, "event": "librarySort", "label": "Recent", "at": 5775.5, "ms": 11.3, "count": 100, "hash": 1724618901}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5879.4, "ms": 11.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5896.9, "ms": 7.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5908.1, "ms": 7.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5924.2, "ms": 6.9, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5944.1, "ms": 10.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5963.9, "ms": 7.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5979, "ms": 7.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 5989.8, "ms": 10.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6003.1, "ms": 7.6, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6012.5, "ms": 5.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6019.4, "ms": 4.9, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6025.8, "ms": 5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6031.7, "ms": 5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6040.6, "ms": 4.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6046.3, "ms": 4.9, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6052.6, "ms": 5.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6058.7, "ms": 4.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6064.1, "ms": 4.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6070.2, "ms": 8.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6080.6, "ms": 4.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6087.2, "ms": 7, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6099.4, "ms": 7.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6108.3, "ms": 5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6114.5, "ms": 4.6, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6120.2, "ms": 5.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6126.7, "ms": 4.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6132.7, "ms": 4.9, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6138.6, "ms": 4.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6144.5, "ms": 5.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6151.7, "ms": 9.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6166.6, "ms": 10.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6179.3, "ms": 11.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6198.8, "ms": 9.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6212.2, "ms": 6.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6219.6, "ms": 5.6, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6226.5, "ms": 5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6232.6, "ms": 4.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6237.8, "ms": 4.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6244.6, "ms": 4.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6249.8, "ms": 4.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6255.1, "ms": 4.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6260.3, "ms": 3.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6264.3, "ms": 4.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6269.3, "ms": 4.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6274.3, "ms": 5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6280.1, "ms": 4.2, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6285.6, "ms": 4.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6291, "ms": 4.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6296.1, "ms": 4.6, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6301.5, "ms": 4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6306.3, "ms": 4.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6311.3, "ms": 4.6, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6317.1, "ms": 4.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6322.6, "ms": 4.9, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6328.3, "ms": 3.7, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6333.4, "ms": 4.4, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6339.2, "ms": 4.8, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6344.7, "ms": 4.1, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6349.7, "ms": 4.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 6355, "ms": 4.9, "status": 200}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 5830.199999928474, "error": "timeout", "gaps": [1.3, 7.2, 9.6, 7.8, 8.3, 7.1, 11.4, 6.6, 12.2, 7.2, 9.8, 5.7, 11.5, 11.9, 6.6, 10.5, 7.3, 7.3, 4.5, 7, 8.5, 5.6, 7.8, 6.7, 8.7, 11, 6.3, 8.3, 6.4, 10, 10.4, 10.7, 3.1, 9.7, 6.1, 8.2, 8.4, 8, 8.4, 8.6, 9.5, 10.3, 5.3, 14.1, 8, 6.6, 6.8, 4.7, 8.4, 7.7, 9.3, 8.6, 7.2, 9, 8.8, 8.2, 8.7, 6, 8.6, 9.9, 7.2, 7.4, 8.3, 9.2, 8.4, 9.1, 7.2, 8.6, 8.9, 7.8, 9.5, 7.9, 6.8, 8.1, 8.2, 10.3, 6.7, 7.9, 10.4, 6, 8.1, 8.2, 8.3, 8.8, 6.1, 8.5, 9.4, 8.7, 7.7, 10, 6.1, 9.3, 6.6, 8.9, 7.7, 9.1, 10.6, 6.2, 10.1, 6.1, 9.8, 6.2, 8.6, 7.1, 8.1, 8.6, 9.2, 10.6, 5.5, 8.7, 6.4, 8.6, 7.2, 20.1, 12.2, 9.1, 8.5, 8.2, 8.7, 6.7, 8.6, 8.3, 8.9, 8.4, 6.8, 8.3, 7.2, 10.1, 9.1, 6.8, 8.2, 9.8, 7.2, 8, 8.1, 10.2, 6.4, 9.8, 6.4, 9.4, 7.4, 8.8, 7, 8.4, 9.4, 7.3, 9.3, 6.2, 9.2, 10.8, 4.4, 8.3, 9.1, 8.6, 8.7, 8, 7.4, 8.5, 9.2, 7, 8.5, 8.8, 7.5, 8.3, 8.4, 7.9, 8.8, 7.3, 10, 7.4, 7.5, 9.7, 8.6, 6.3, 8.2, 10.3, 5.8, 7.9, 10.4, 6, 10.6, 5.8, 9.3, 8, 10.3, 5.7, 10.1, 6.5, 8.4, 7.9, 9.3, 6.4, 9.1, 8.3, 8.1, 27.5, 0.9, 4.7, 8.3, 8.1, 9, 7.5, 10, 5, 9.7, 8.3, 7.6, 9.4, 6.5, 9.7, 6.7, 8.5, 9.8, 7.1, 8.6, 6.9, 8.3, 8.1, 8.6, 8.2, 8.4, 10.6, 5.6, 8.6, 9.1, 8.6, 8.9, 6.4, 8.5, 6.9, 9.1, 8.7, 6.5, 8.8, 8.4, 8.4, 8.6, 10.4, 5.2, 8.6, 8.9, 7.9, 7.1, 9.4, 10.1, 6.2, 9.3, 7, 9.5, 6.7, 10.3, 6.8, 10, 5, 9.2, 10, 6.3, 10.2, 7.3, 7.4, 12.2, 5.7, 6.9, 7.8, 9.4, 8.6, 6.6, 9.5, 6.1, 8.8, 8.5, 7.3, 9.3, 10.3, 6.2, 7.5, 8.9, 9.4, 7, 10.1, 6, 8.2, 9.4, 6.6, 8.9, 9.1, 6.9, 7.2, 9.6, 10.4, 5.9, 9.8, 7.7, 21.8, 16.9, 7.6, 6.6, 8.2, 10, 6.2, 8.9, 8.7, 8.1, 9.2, 7.3, 8, 7.9, 8.5, 6.7, 9.8, 9.3, 6.7, 8.7, 8.8, 6.3, 8.7, 10.7, 7.7, 6.8, 8.2, 9.4, 6.9, 10.4, 5.4, 9.5, 7.6, 8.6, 7.8, 8.2, 8.9, 7.8, 8.9, 7, 9.7, 7.8, 6.2, 9.4, 8.3, 7.5, 8.7, 9.2, 8.9, 6.5, 8.3, 10.6, 5.8, 8.5, 6.7, 7.8, 8.3, 10.5, 5.9, 10, 9.8, 6.7, 8.1, 7.3, 8.7, 8.3, 10.5, 6.6, 7.6, 8.5, 8.3, 7.8, 8.4, 8.2, 8.7, 7.4, 8.3, 10.1, 6.2, 9.5, 6.5, 8.1, 8.9, 10.1, 6, 8.5, 8.1, 8.7, 8, 7, 9.4, 6.9, 9.6, 9.3, 6.8, 8.6, 6.5, 8.1, 9.6, 8.2, 9.9, 7.9, 6.1, 8, 9.3, 10.1, 5.7, 8.9, 7.3, 9.1, 8.7, 8, 6.5, 8.7, 8.5, 8.6, 9, 8.2, 8, 6.9, 8.4, 8.8, 8, 9, 7.1, 10.1, 6.7, 8.4, 10.2, 6.3, 9.2, 7.4, 10.3, 6.1, 9.2, 6.6, 8.7, 8.2, 8.8, 7.4, 8.2, 9.5, 5.7, 8.5, 9.6, 9.1, 6.9, 10.4, 6.4, 8.1, 10.3, 5.2, 9.5, 8.2, 7.6, 8.3, 8.4, 9.9, 6.4, 8.6, 6.5, 9.6, 10.3, 6.3, 8.5, 7.2, 8.3, 8.6, 10.3, 5.9, 9.2, 6.6, 8.4, 8.8, 8.3, 8.5, 6.5, 8.4, 9.9, 7.9, 9.9, 22.2, 15.1, 9.4, 6.2, 8.6, 9.5]}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 10976.399999976158, "ms": 122.10000002384186, "gaps": [3.8, 10.2, 7.2, 8.1, 7.7, 9.2, 8.4, 14.7, 13, 13.9, 11.9, 7.7, 6.3], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 11191.299999952316, "ms": 140.89999997615814, "gaps": [7.7, 6.7, 8.1, 9.7, 7.9, 8.4, 7.1, 10, 7.8, 8.5, 8.3, 9, 8.2, 7.6, 7.1, 8.2, 10.6], "count": 112}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 10988.1, "ms": 9.3, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 11000, "ms": 5.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 11007.5, "ms": 6.5, "status": 200}
+{"start": 1797517511314.4, "endpoint": "thumbnails", "at": 11019.4, "ms": 7.4, "status": 200}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 11390.899999976158, "ms": 116.5, "gaps": [0.1, 7.3, 6.6, 10.3, 7.8, 8.5, 6.6, 10.4, 8, 7.4, 9.6, 6.6, 8.8, 9.6, 8.9], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 11594.199999928474, "ms": 147, "gaps": [3.9, 8.4, 8.4, 8.6, 8, 8.2, 7.5, 9.6, 7.9, 8.5, 17.4, 8, 9, 8.1, 20.1, 5.4], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 11811.299999952316, "ms": 120.10000002384186, "gaps": [3.4, 8.6, 6.6, 10.2, 7.9, 7.8, 8.2, 7.6, 10.4, 7.4, 9.1, 7.6, 8, 9.3, 8], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 12019.099999904633, "ms": 137.40000009536743, "gaps": [3.9, 8.6, 8.2, 8, 9.2, 6.7, 10.1, 7, 7.4, 8.8, 9.8, 6.7, 8, 10.8, 7.7, 8.2, 8.3], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 12226.799999952316, "ms": 121.29999995231628, "gaps": [4.8, 8.2, 8.6, 8, 7.1, 9.4, 7.4, 7.9, 10.2, 7.1, 9.2, 7.2, 8.4, 8.4, 9.4], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 12437, "ms": 144.29999995231628, "gaps": [1.3, 11.2, 7.1, 6.8, 9.4, 7.4, 10.3, 7.2, 10.1, 7.4, 8.1, 8.2, 10.3, 11.6, 6.1, 5.3, 6.8, 9.7], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 12635.199999928474, "ms": 121.60000002384186, "gaps": [3.1, 10.3, 6.6, 9.9, 8.2, 8.1, 7.8, 9.3, 9.1, 8, 7.6, 9.2, 8.6, 8.4, 7.4], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 12845.099999904633, "ms": 136.60000002384186, "gaps": [2.9, 9.2, 8, 8.4, 7.3, 10.5, 6.5, 9.3, 9.5, 10.8, 9.9, 10.5, 9.8, 7.8, 8, 8.2], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 13044.799999952316, "ms": 120.70000004768372, "gaps": [3.6, 8.6, 8.2, 8.3, 8.5, 8.2, 8.6, 9.3, 7, 8.5, 8.6, 8.3, 11.1, 6.7, 7.2], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 13258.699999928474, "ms": 139.89999997615814, "gaps": [6.9, 7.2, 9.6, 8.2, 8.7, 7.6, 7.3, 7.8, 10.3, 7.9, 9.1, 7.8, 8.1, 8.4, 7, 10.1, 7.9], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 13466.399999976158, "ms": 115.5, "gaps": [7.2, 8.4, 7.4, 9.3, 7.5, 7.6, 10.1, 8, 8.5, 7.7, 9.1, 8.1, 8.3, 8.3], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 13679.799999952316, "ms": 135.60000002384186, "gaps": [2.1, 8.5, 7.6, 8.4, 7.9, 9.7, 7.1, 9.3, 8.3, 6.9, 10.2, 7.9, 8.1, 8.7, 7.6, 8.9, 8.4], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 13880.399999976158, "ms": 120.19999992847443, "gaps": [1.4, 7.9, 9.7, 6.3, 9.9, 8.1, 6.8, 10.2, 7.9, 7.7, 9.8, 7.7, 10.6, 9.9, 6.3], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 14079.5, "ms": 136.39999997615814, "gaps": [2.5, 8.5, 8.3, 8.3, 7.4, 9, 8.7, 8.3, 8.3, 6.6, 9, 8.6, 7.6, 10.2, 6.5, 9.3, 9.3], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 14270.899999976158, "ms": 121.39999997615814, "gaps": [3.1, 8.2, 5.2, 7.6, 10.5, 7.3, 6.8, 9.6, 7.6, 8.1, 6.5, 8, 8.5, 7.5, 10.3, 6.6], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 14472.5, "ms": 137.19999992847443, "gaps": [7.1, 10.1, 7.4, 8.1, 8.8, 6, 9.5, 7.4, 8.4, 6.8, 8.9, 6.8, 8.1, 7.8, 9.9, 7.2, 8.9], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 14675.199999928474, "ms": 120.80000007152557, "gaps": [5.6, 8.6, 7.9, 7.8, 8.1, 7.3, 7.6, 9.6, 7.4, 9.7, 8.5, 8.1, 9.5, 9.3, 5.8], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "End", "at": 14875.299999952316, "ms": 142.89999997615814, "gaps": [6.1, 8.3, 8.3, 14.6, 3, 6.7, 7.3, 8, 8, 7.5, 8.4, 7.5, 8.8, 6.7, 9.6, 7.6, 6.6, 9.9], "count": 112}
+{"start": 1797517511314.4, "event": "scroll", "label": "Home", "at": 15075.699999928474, "ms": 117.60000002384186, "gaps": [5.7, 8.5, 8, 8.1, 7.9, 6.9, 9.4, 7, 8, 7.5, 7.7, 8, 8.4, 9.5, 7], "count": 112}
+{"start": 1797517511314.4, "event": "find", "at": 15288.5, "editable": 10.6, "focus": true}
+{"start": 1797517511314.4, "endpoint": "imslp-search", "at": 20626.8, "ms": 276.8, "status": 200}
+{"start": 1797517511314.4, "event": "search", "at": 20614.1, "q": "sonata", "first": 9.3, "complete": 305.2, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517511314.4, "endpoint": "imslp-work", "at": 20785.3, "ms": 124.5, "status": 200}
+{"start": 1797517511314.4, "event": "clear", "at": 38887.3, "popular": 26.3}
+{"start": 1797517550234.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517550234.2, "mark": "session-known", "at": 117.8}
+{"start": 1797517550234.2, "endpoint": "imslp-search", "at": 496, "ms": 77.2, "status": 200}
+{"start": 1797517550234.2, "event": "search", "at": 489.5, "q": "sonata", "first": 8.7, "complete": 96.3, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517550234.2, "event": "clear", "at": 621.3, "popular": 8.4}
+{"start": 1797517550234.2, "endpoint": "imslp-search", "at": 659.9, "ms": 58.1, "status": 200}
+{"start": 1797517550234.2, "event": "search", "at": 652.2, "q": "Bach", "first": 4.6, "complete": 74.1, "count": 50, "firstTitle": "Bach Album", "hash": 462411940}
+{"start": 1797517550234.2, "event": "clear", "at": 745.2, "popular": 7.7}
+{"start": 1797517550234.2, "endpoint": "imslp-search", "at": 779.5, "ms": 22.2, "status": 200}
+{"start": 1797517550234.2, "event": "search", "at": 776.6, "q": "Beethoven", "first": 3.8, "complete": 39.3, "count": 91, "firstTitle": "Beethoven-Album", "hash": -1132230014}
+{"start": 1797517550234.2, "event": "clear", "at": 840.4, "popular": 8.3}
+{"start": 1797517550234.2, "endpoint": "imslp-search", "at": 871.4, "ms": 24.5, "status": 200}
+{"start": 1797517550234.2, "event": "search", "at": 867.9, "q": "nocturne", "first": 4.4, "complete": 45.2, "count": 100, "firstTitle": "Nocturne", "hash": 96742047}
+{"start": 1797517550234.2, "event": "clear", "at": 940.1, "popular": 8.7}
+{"start": 1797517550234.2, "endpoint": "imslp-search", "at": 970.2, "ms": 53.4, "status": 200}
+{"start": 1797517550234.2, "event": "search", "at": 967.1, "q": "piano", "first": 4.7, "complete": 70.3, "count": 91, "firstTitle": "Piano Piano", "hash": 1267546022}
+{"start": 1797517550234.2, "event": "clear", "at": 1058.9, "popular": 8.1}
+{"start": 1797517551317.5, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517551317.5, "mark": "session-known", "at": 27.8}
+{"start": 1797517551317.5, "endpoint": "imslp-search", "at": 372, "ms": 144.9, "status": 200}
+{"start": 1797517551317.5, "event": "search", "at": 361.5, "q": "sonata", "first": 6.8, "complete": 163, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517551317.5, "event": "clear", "at": 540.9, "popular": 7.5}
+{"start": 1797517551317.5, "endpoint": "imslp-search", "at": 575.7, "ms": 55.9, "status": 200}
+{"start": 1797517551317.5, "event": "search", "at": 568.4, "q": "Bach", "first": 3.9, "complete": 71.9, "count": 50, "firstTitle": "Bach Album", "hash": 462411940}
+{"start": 1797517551317.5, "event": "clear", "at": 657.9, "popular": 7.6}
+{"start": 1797517551317.5, "endpoint": "imslp-search", "at": 694.7, "ms": 21, "status": 200}
+{"start": 1797517551317.5, "event": "search", "at": 686.5, "q": "Beethoven", "first": 4.5, "complete": 43.8, "count": 91, "firstTitle": "Beethoven-Album", "hash": -1132230014}
+{"start": 1797517551317.5, "event": "clear", "at": 785.1, "popular": 8.7}
+{"start": 1797517551317.5, "endpoint": "imslp-search", "at": 838.6, "ms": 23.2, "status": 200}
+{"start": 1797517551317.5, "event": "search", "at": 832.2, "q": "nocturne", "first": 4, "complete": 44.8, "count": 100, "firstTitle": "Nocturne", "hash": 96742047}
+{"start": 1797517551317.5, "event": "clear", "at": 897, "popular": 14.3}
+{"start": 1797517551317.5, "endpoint": "imslp-search", "at": 943.5, "ms": 118.2, "status": 200}
+{"start": 1797517551317.5, "event": "search", "at": 934.6, "q": "piano", "first": 5.2, "complete": 139.6, "count": 91, "firstTitle": "Piano Piano", "hash": 1267546022}
+{"start": 1797517551317.5, "event": "clear", "at": 1097.5, "popular": 14}
+{"start": 1797517552446.2, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517552446.2, "mark": "session-known", "at": 23.8}
+{"start": 1797517552446.2, "endpoint": "imslp-search", "at": 374.3, "ms": 142.9, "status": 200}
+{"start": 1797517552446.2, "event": "search", "at": 363.5, "q": "sonata", "first": 7, "complete": 165.3, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517552446.2, "event": "clear", "at": 548.6, "popular": 7.7}
+{"start": 1797517552446.2, "endpoint": "imslp-search", "at": 584.7, "ms": 57.4, "status": 200}
+{"start": 1797517552446.2, "event": "search", "at": 575.8, "q": "Bach", "first": 5.9, "complete": 75.3, "count": 50, "firstTitle": "Bach Album", "hash": 462411940}
+{"start": 1797517552446.2, "event": "clear", "at": 666.5, "popular": 7.4}
+{"start": 1797517552446.2, "endpoint": "imslp-search", "at": 696, "ms": 21, "status": 200}
+{"start": 1797517552446.2, "event": "search", "at": 693, "q": "Beethoven", "first": 10.8, "complete": 37.4, "count": 91, "firstTitle": "Beethoven-Album", "hash": -1132230014}
+{"start": 1797517552446.2, "event": "clear", "at": 752.6, "popular": 9.2}
+{"start": 1797517552446.2, "endpoint": "imslp-search", "at": 792, "ms": 21.9, "status": 200}
+{"start": 1797517552446.2, "event": "search", "at": 783.1, "q": "nocturne", "first": 5.2, "complete": 45.1, "count": 100, "firstTitle": "Nocturne", "hash": 96742047}
+{"start": 1797517552446.2, "event": "clear", "at": 851.9, "popular": 14.9}
+{"start": 1797517552446.2, "endpoint": "imslp-search", "at": 895.9, "ms": 114.1, "status": 200}
+{"start": 1797517552446.2, "event": "search", "at": 887.6, "q": "piano", "first": 4.9, "complete": 137.8, "count": 91, "firstTitle": "Piano Piano", "hash": 1267546022}
+{"start": 1797517552446.2, "event": "clear", "at": 1046.6, "popular": 8}
+{"start": 1797517553521.4, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517553521.4, "mark": "session-known", "at": 24.3}
+{"start": 1797517553521.4, "endpoint": "imslp-search", "at": 381.2, "ms": 143, "status": 200}
+{"start": 1797517553521.4, "event": "search", "at": 370, "q": "sonata", "first": 7.5, "complete": 165.1, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517553521.4, "event": "clear", "at": 551, "popular": 15.2}
+{"start": 1797517553521.4, "endpoint": "imslp-search", "at": 596.5, "ms": 54.6, "status": 200}
+{"start": 1797517553521.4, "event": "search", "at": 589.7, "q": "Bach", "first": 4.2, "complete": 70.4, "count": 50, "firstTitle": "Bach Album", "hash": 462411940}
+{"start": 1797517553521.4, "event": "clear", "at": 675.9, "popular": 13.2}
+{"start": 1797517553521.4, "endpoint": "imslp-search", "at": 719.1, "ms": 19.8, "status": 200}
+{"start": 1797517553521.4, "event": "search", "at": 710.9, "q": "Beethoven", "first": 4.7, "complete": 41.8, "count": 91, "firstTitle": "Beethoven-Album", "hash": -1132230014}
+{"start": 1797517553521.4, "event": "clear", "at": 778.2, "popular": 14.4}
+{"start": 1797517553521.4, "endpoint": "imslp-search", "at": 820.6, "ms": 23.4, "status": 200}
+{"start": 1797517553521.4, "event": "search", "at": 814.1, "q": "nocturne", "first": 3.4, "complete": 43.8, "count": 100, "firstTitle": "Nocturne", "hash": 96742047}
+{"start": 1797517553521.4, "event": "clear", "at": 879.6, "popular": 7.8}
+{"start": 1797517553521.4, "endpoint": "imslp-search", "at": 914.8, "ms": 114, "status": 200}
+{"start": 1797517553521.4, "event": "search", "at": 907.2, "q": "piano", "first": 4.3, "complete": 133.1, "count": 91, "firstTitle": "Piano Piano", "hash": 1267546022}
+{"start": 1797517553521.4, "event": "clear", "at": 1061.4, "popular": 8.3}
+{"start": 1797517554603.3, "event": "boot", "size": [1869, 1089], "sw": false, "bundle": "index-Dvll__Bg.js"}
+{"start": 1797517554603.3, "mark": "session-known", "at": 25.6}
+{"start": 1797517554603.3, "endpoint": "imslp-search", "at": 366.2, "ms": 143.6, "status": 200}
+{"start": 1797517554603.3, "event": "search", "at": 361.7, "q": "sonata", "first": 11.9, "complete": 159.2, "count": 48, "firstTitle": "Sonata", "hash": 984374725}
+{"start": 1797517554603.3, "event": "clear", "at": 539.9, "popular": 7.6}
+{"start": 1797517554603.3, "endpoint": "imslp-search", "at": 576.5, "ms": 54.6, "status": 200}
+{"start": 1797517554603.3, "event": "search", "at": 568.3, "q": "Bach", "first": 4.2, "complete": 70.2, "count": 50, "firstTitle": "Bach Album", "hash": 462411940}
+{"start": 1797517554603.3, "event": "clear", "at": 656.3, "popular": 7.4}
+{"start": 1797517554603.3, "endpoint": "imslp-search", "at": 684.4, "ms": 19.6, "status": 200}
+{"start": 1797517554603.3, "event": "search", "at": 681.8, "q": "Beethoven", "first": 3.9, "complete": 36.2, "count": 91, "firstTitle": "Beethoven-Album", "hash": -1132230014}
+{"start": 1797517554603.3, "event": "clear", "at": 754.5, "popular": 10.2}
+{"start": 1797517554603.3, "endpoint": "imslp-search", "at": 801, "ms": 22.1, "status": 200}
+{"start": 1797517554603.3, "event": "search", "at": 798.5, "q": "nocturne", "first": 5.2, "complete": 38.1, "count": 100, "firstTitle": "Nocturne", "hash": 96742047}
+{"start": 1797517554603.3, "event": "clear", "at": 861.8, "popular": 19}
+{"start": 1797517554603.3, "endpoint": "imslp-search", "at": 908.2, "ms": 113.8, "status": 200}
+{"start": 1797517554603.3, "event": "search", "at": 905.6, "q": "piano", "first": 6.1, "complete": 128.1, "count": 91, "firstTitle": "Piano Piano", "hash": 1267546022}
+{"start": 1797517554603.3, "event": "clear", "at": 1055, "popular": 8}
+{"start": 1797517554603.3, "mark": "library-cache-paint", "at": 1099.8}
+{"start": 1797517554603.3, "mark": "library-network-paint", "at": 1134.9}
+{"start": 1797517554603.3, "event": "library", "at": 1085.6, "title": 21.7, "titles": 22.2, "allRows": 62.4, "covers": 66.8}

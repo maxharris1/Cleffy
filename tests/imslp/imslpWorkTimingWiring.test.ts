@@ -11,10 +11,15 @@ describe('imslp-work Server-Timing wiring', () => {
         );
     });
 
-    it('times the rate limit before the body read', () => {
-        const rl = source.indexOf("timing.time('rl', () => checkRateLimit(");
-        expect(rl).toBeGreaterThan(0);
-        expect(rl).toBeLessThan(source.indexOf('readCappedJson(req'));
+    it('reads capped JSON and serves warm cache hits before rate-limiting live misses', () => {
+        const readBody = source.indexOf('readCappedJson(req');
+        const cacheRead = source.indexOf("timing.time('work_cache'");
+        const liveFetch = source.indexOf("timing.time('mw_page'");
+        const liveRl = source.lastIndexOf("timing.time('rl', () => checkRateLimit(");
+        expect(readBody).toBeGreaterThan(0);
+        expect(cacheRead).toBeGreaterThan(readBody);
+        expect(liveRl).toBeGreaterThan(cacheRead);
+        expect(liveRl).toBeLessThan(liveFetch);
     });
 
     it('times the work page fetch and every imageinfo batch', () => {
@@ -44,5 +49,10 @@ describe('imslp-work Server-Timing wiring', () => {
         expect(parse).toBeGreaterThan(db);
         expect(upsert).toBeGreaterThan(parse);
         expect(licenses).not.toContain("from './imslp.ts'");
+    });
+
+    it('tightens imslp-download signed URL TTL to 10 minutes', () => {
+        const downloadSource = readFileSync('supabase/functions/imslp-download/index.ts', 'utf8');
+        expect(downloadSource).toMatch(/const IMPORT_SIGNED_URL_TTL_S\s*=\s*10 \* 60;/);
     });
 });

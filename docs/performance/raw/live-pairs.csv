@@ -1,0 +1,10 @@
+workflow,before,after,n,faster,overlap,slower,medianSavedLow,medianSavedHigh
+mixed,east,west,34,26,4,4,133.0,245.0
+mixed,west,viewer,34,11,17,6,-20.5,60.0
+mixed,east,viewer,34,29,2,3,129.5,236.0
+series,east,west,6,3,3,0,49.5,1690.0
+series,west,viewer,6,0,6,0,-381.5,889.5
+series,east,viewer,6,5,1,0,383.5,2296.0
+reopen,east,west,12,0,11,1,-174.0,146.0
+reopen,west,viewer,12,1,11,0,-134.5,170.5
+reopen,east,viewer,12,0,12,0,-141.0,147.0

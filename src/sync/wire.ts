@@ -41,11 +41,106 @@ export const inkProgressSchema = z.object({
     done: z.literal(true).optional(),
     /** Present when the stroke was abandoned (pointercancel). */
     cancel: z.literal(true).optional(),
+    /** The lesson page the stroke is on; absent for score ink. */
+    lessonPageId: z.string().uuid().optional(),
 });
 
 export type InkProgressMsg = z.infer<typeof inkProgressSchema>;
 
 export const INK_PROGRESS_EVENT = 'ink:progress';
+
+export const CALL_LIMITS = {
+    maxIdLength: 64,
+    maxSdpLength: 64 * 1024,
+    maxCandidateLength: 1024,
+    maxUsernameFragmentLength: 256,
+    maxNameLength: 80,
+} as const;
+
+const callText = (maxLength: number) => z.string().max(maxLength).regex(/\S/);
+const callIdSchema = callText(CALL_LIMITS.maxIdLength);
+const callSender = { from: callIdSchema, callId: callIdSchema };
+const callState = { muted: z.boolean(), cameraOff: z.boolean() };
+const sessionDescriptionSchema = z.strictObject({
+    ...callSender,
+    sdp: callText(CALL_LIMITS.maxSdpLength),
+});
+const iceCandidateSchema = z
+    .strictObject({
+        candidate: callText(CALL_LIMITS.maxCandidateLength),
+        sdpMid: callIdSchema.nullish(),
+        sdpMLineIndex: z.number().int().min(0).max(65535).nullish(),
+        usernameFragment: callText(CALL_LIMITS.maxUsernameFragmentLength).nullish(),
+    })
+    .refine(({ sdpMid, sdpMLineIndex }) => sdpMid != null || sdpMLineIndex != null);
+
+export const callMessageSchema = z.discriminatedUnion('event', [
+    z.object({ event: z.literal('call:offer'), payload: sessionDescriptionSchema }),
+    z.object({ event: z.literal('call:answer'), payload: sessionDescriptionSchema }),
+    z.object({
+        event: z.literal('call:ice'),
+        payload: z.union([
+            z.strictObject({ ...callSender, candidate: iceCandidateSchema }),
+            z.strictObject({ ...callSender, end: z.literal(true) }),
+        ]),
+    }),
+    z.object({
+        event: z.literal('call:hangup'),
+        payload: z.strictObject({ ...callSender, reason: z.enum(['left', 'ended', 'error']) }),
+    }),
+    z.object({ event: z.literal('call:state'), payload: z.strictObject({ ...callSender, ...callState }) }),
+]);
+
+export type CallMessage = z.infer<typeof callMessageSchema>;
+
+export const parseCallMessage = (
+    event: string,
+    payload: unknown,
+    { ownerId, studentId }: { ownerId: string; studentId: string },
+): CallMessage | null => {
+    const parsed = callMessageSchema.safeParse({ event, payload });
+    if (!parsed.success) {
+        return null;
+    }
+    const { from } = parsed.data.payload;
+    return from === ownerId || from === studentId ? parsed.data : null;
+};
+
+export const CALL_VIEWING_EVENT = 'call:viewing';
+
+export const CALL_VIEWING_TITLE_MAX = 200;
+
+/** What the teacher has open: ids and a title only, never marks or score content. */
+const callViewingPayloadSchema = z.strictObject({
+    from: callIdSchema,
+    documentId: callIdSchema.nullable(),
+    lessonPageId: callIdSchema.optional(),
+    title: callText(CALL_VIEWING_TITLE_MAX).optional(),
+});
+
+export type CallViewing = z.infer<typeof callViewingPayloadSchema>;
+
+export const parseViewingMessage = (
+    event: string,
+    payload: unknown,
+    { ownerId }: { ownerId: string },
+): CallViewing | null => {
+    if (event !== CALL_VIEWING_EVENT) {
+        return null;
+    }
+    const parsed = callViewingPayloadSchema.safeParse(payload);
+    return parsed.success && parsed.data.from === ownerId ? parsed.data : null;
+};
+
+export const callPresenceSchema = z.object({
+    userId: callIdSchema,
+    role: z.enum(['teacher', 'student']),
+    inCall: z.boolean(),
+    ...callState,
+    name: callText(CALL_LIMITS.maxNameLength).optional(),
+});
+
+export type CallPresencePeer = z.infer<typeof callPresenceSchema>;
 
 /**
  * documents-row change fanned out by the documents_broadcast trigger
@@ -99,6 +194,7 @@ const annotationRowSchema = z.object({
     updated_at: z.string(),
     deleted_at: z.string().nullable(),
     seq: z.number(),
+    lesson_page_id: z.string().nullable().default(null),
 });
 
 export const dbChangeSchema = z.object({
@@ -198,6 +294,7 @@ export const presenceSchema = z.object({
     name: z.string().min(1).max(80),
     color: z.string(),
     page: z.number().int().nonnegative(),
+    lessonPageId: z.string().uuid().optional(),
     isAnonymous: z.boolean(),
     /** 'link': a signed-out visitor on a view link (the owner's "N viewing now"). */
     via: z.literal('link').optional(),

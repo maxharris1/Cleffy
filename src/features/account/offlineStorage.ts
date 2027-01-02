@@ -1,3 +1,4 @@
+import { forgetMemoryThumbnails } from '@/features/library/thumbnailService';
 import { getDb } from '@/sync/db';
 import { cancelBackgroundPdfCache, readCachedPdfMeta } from '@/sync/pdfCache';
 
@@ -41,6 +42,7 @@ export const readOfflineStorage = async (): Promise<OfflineStorageUsage> => {
 export const clearOfflineStorage = async (): Promise<void> => {
     // Nor may a download still finishing in the background put one back.
     cancelBackgroundPdfCache();
+    forgetMemoryThumbnails();
     const db = getDb();
     await db.pdfCache.clear();
     await db.pdfMeta.clear();

@@ -34,6 +34,8 @@ import {
     parseWorkPageLicenses,
 } from '../_shared/imslpLicense.ts';
 import {
+    imslpFileId,
+    type SharedPdfEntry,
     withImslpPdfCache,
     validateSharedPdf,
     SharedPdfBlockedError,
@@ -47,6 +49,7 @@ import { wikitextFromMwPage } from '../_shared/imslpWorkPage.ts';
 import { enforce, refund } from '../_shared/quota.ts';
 import { CONTROL_BODY_MAX_BYTES, isJsonObject, PAYLOAD_TOO_LARGE, readCappedJson } from '../_shared/readCappedJson.ts';
 import { withServerTiming, type TelemetryFields } from '../_shared/serverTiming.ts';
+import { canBatchAdmission, importPreflight } from './preflight.ts';
 import { downloadFields, timedCacheDeps, timedImportDeps, type ImslpDownloadTiming } from './timing.ts';
 
 const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -75,8 +78,8 @@ const LICENSE_PARSE_OPTIONS = { attempts: 1, timeoutMs: 15_000 };
 /** Longest stored score title (the browser derives it from the IMSLP work title). */
 const MAX_TITLE_LENGTH = 300;
 
-/** TTL for the streaming signed URL handed straight to the viewer after import. */
-const IMPORT_SIGNED_URL_TTL_S = 60 * 60;
+/** TTL for the streaming signed URL handed straight to the viewer after import (10 minutes). */
+const IMPORT_SIGNED_URL_TTL_S = 10 * 60;
 
 /**
  * Who IMSLP credits for this file, read from the server-side work editions cache
@@ -143,58 +146,41 @@ const reportFailure = (flow: FlowResponse, context: Record<string, unknown>): vo
     logError('imslp-download', new Error(message), { code: 'download_failed', status: flow.status, ...context });
 };
 
-const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: TelemetryFields): Promise<Response> => {
-    const fields = downloadFields(telemetry);
-    if (req.method === 'OPTIONS') {
-        return optionsResponse();
-    }
-    if (req.method !== 'POST') {
-        return jsonResponse({ error: 'Method not allowed' }, 405);
-    }
+interface ImportSnapshot {
+    entry: SharedPdfEntry;
+    available: boolean;
+    license: Parameters<typeof imslpCachedClearance>[0];
+    taken: boolean;
+    entitlements: Entitlements;
+}
 
-    const addressRate = await timing.time('rl_ip', () =>
-        checkRateLimit(`download:${clientKey(req)}`, PER_ADDRESS_LIMIT, 60_000),
-    );
-    if (!addressRate.ok) {
-        return jsonResponse({ error: 'Too many requests', retryAfterSec: addressRate.retryAfterSec }, 429);
-    }
+// Undefined means the RPC is unavailable (e.g. an older database). Fall back
+// to independent reads in that case, never mistake an error for a cache miss.
+const readImportSnapshot = async (
+    admin: SupabaseClient,
+    fileId: string,
+    userId: string,
+    documentId: string,
+): Promise<ImportSnapshot | null | undefined> => {
+    const { data, error } = await admin.rpc('imslp_import_snapshot', {
+        p_file_id: fileId,
+        p_user: userId,
+        p_document: documentId,
+    });
+    if (error) return undefined;
+    return parseImportSnapshot(data, fileId);
+};
 
-    // The caller's id is established with the Auth server (requireUser): a
-    // new score is created as this user, and the per-caller limit keys on it.
-    const auth = await timing.time('auth', () => requireUser(req));
-    if (!auth.ok) {
-        return auth.response;
-    }
-    const { userClient, userId, isAnonymous, userType } = auth.caller;
-    // Auth-server metadata, before any cache claim or upstream request.
-    if (isAnonymous || userType === 'student') {
-        return jsonResponse({ error: 'This account cannot add scores' }, 403);
-    }
-    const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
-        userClient.rpc('can_import_imslp'),
-    );
-    if (eligibilityError) {
-        return jsonResponse({ error: 'Could not check import permissions' }, 503);
-    }
-    if (canImport !== true) {
-        return jsonResponse({ error: 'This account cannot add scores' }, 403);
-    }
+const parseImportSnapshot = (value: unknown, fileId: string): ImportSnapshot | null | undefined => {
+    const data = value as ImportSnapshot | null | undefined;
+    if (data === null) return null;
+    if (data?.entry?.imslp_file_id !== fileId || typeof data.taken !== 'boolean' || !data.entitlements?.limits)
+        return undefined;
+    if (data.available !== true) throw new SharedPdfBlockedError('This edition is unavailable for import');
+    return data as ImportSnapshot;
+};
 
-    const userRate = await timing.time('elig_rl_del', () =>
-        checkRateLimit(`download:user:${userId}`, PER_USER_LIMIT, 60_000),
-    );
-    if (!userRate.ok) {
-        return jsonResponse(
-            {
-                ok: false,
-                code: 'caller_rate_limited',
-                error: 'Too many score imports at once — waiting a moment before trying again',
-                retryAfterSec: userRate.retryAfterSec,
-            },
-            429,
-        );
-    }
-
+const readImportRequest = async (req: Request) => {
     const read = await readCappedJson(req, CONTROL_BODY_MAX_BYTES);
     if (!read.ok) {
         return read.status === 413
@@ -251,6 +237,98 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
           canonicalFilename.replace(/\.pdf$/i, '')
         : null;
 
+    return { creating, canonicalFilename, workTitle, documentId, storagePath, createTitle };
+};
+
+const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: TelemetryFields): Promise<Response> => {
+    const fields = downloadFields(telemetry);
+    if (req.method === 'OPTIONS') {
+        return optionsResponse(600);
+    }
+    if (req.method !== 'POST') {
+        return jsonResponse({ error: 'Method not allowed' }, 405);
+    }
+
+    const addressRate = await timing.time('rl_ip', () =>
+        checkRateLimit(`download:${clientKey(req)}`, PER_ADDRESS_LIMIT, 60_000),
+    );
+    if (!addressRate.ok) {
+        return jsonResponse({ error: 'Too many requests', retryAfterSec: addressRate.retryAfterSec }, 429);
+    }
+
+    // The caller's id is established with the Auth server (requireUser): a
+    // new score is created as this user, and the per-caller limit keys on it.
+    const auth = await timing.time('auth', () => requireUser(req));
+    if (!auth.ok) {
+        return auth.response;
+    }
+    const { userClient, userId, isAnonymous, userType } = auth.caller;
+    // Auth-server metadata, before any cache claim or upstream request.
+    if (isAnonymous || userType === 'student') {
+        return jsonResponse({ error: 'This account cannot add scores' }, 403);
+    }
+    const admin = serviceClient();
+    if (!admin) {
+        return jsonResponse({ error: 'Server misconfigured' }, 500);
+    }
+
+    const input = await readImportRequest(req);
+    const create = !(input instanceof Response) && input.creating ? input : null;
+    const reserve = (batch: boolean) =>
+        create
+            ? timing.time('import_preflight', () =>
+                  importPreflight(
+                      admin,
+                      userId,
+                      PER_USER_LIMIT,
+                      imslpFileId(create.canonicalFilename),
+                      create.documentId,
+                      batch,
+                  ),
+              )
+            : undefined;
+    // One attempt. Only a missing routine (PGRST202) permits the old
+    // sequence after a batched dispatch. Never retry an ambiguous write.
+    let preflight =
+        create && canBatchAdmission(req, userId, Deno.env.get('SUPABASE_URL')) ? await reserve(true) : undefined;
+    if (!preflight) {
+        const { data: canImport, error: eligibilityError } = await timing.time('elig_rl_del', () =>
+            userClient.rpc('can_import_imslp'),
+        );
+        if (eligibilityError) {
+            return jsonResponse({ error: 'Could not check import permissions' }, 503);
+        }
+        if (canImport !== true) {
+            return jsonResponse({ error: 'This account cannot add scores' }, 403);
+        }
+        preflight = await reserve(false);
+    }
+    if (preflight?.kind === 'denied') {
+        return jsonResponse({ error: 'This account cannot add scores' }, 403);
+    }
+    if (preflight?.kind === 'unavailable') {
+        logError('imslp-download', new Error('Import preflight unavailable'), { code: 'preflight_failed' });
+        return jsonResponse(DELETION_CHECK_UNAVAILABLE, 503);
+    }
+    const userRate = preflight
+        ? preflight.kind === 'limited'
+            ? { ok: false, retryAfterSec: preflight.retryAfterSec }
+            : { ok: true }
+        : await timing.time('elig_rl_del', () => checkRateLimit(`download:user:${userId}`, PER_USER_LIMIT, 60_000));
+    if (!userRate.ok) {
+        return jsonResponse(
+            {
+                ok: false,
+                code: 'caller_rate_limited',
+                error: 'Too many score imports at once — waiting a moment before trying again',
+                retryAfterSec: userRate.retryAfterSec,
+            },
+            429,
+        );
+    }
+
+    if (input instanceof Response) return input;
+    const { creating, canonicalFilename, workTitle, documentId, storagePath, createTitle } = input;
     if (!creating) {
         const { data: role, error: roleError } = await userClient.rpc('document_role', { doc: documentId });
         if (roleError || role !== 'owner') {
@@ -269,15 +347,12 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
         }
     }
 
-    const admin = serviceClient();
-    if (!admin) {
-        return jsonResponse({ error: 'Server misconfigured' }, 500);
-    }
-
     // A score imported into an account being deleted would outlive the sweep
     // (../_shared/deletionPending.ts). Asked before any quota, pacing slot or
     // write; the documents trigger stays the backstop.
-    const pending = await timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId));
+    const pending = preflight
+        ? { ok: true as const, pending: preflight.kind === 'pending' }
+        : await timing.time('elig_rl_del', async () => await accountDeletionPending(admin, userId));
     if (!pending.ok) {
         logError('imslp-download', new Error(pending.message), { code: 'deletion_check_failed' });
         return jsonResponse(DELETION_CHECK_UNAVAILABLE, 503);
@@ -289,6 +364,14 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
     let flow: FlowResponse;
     let createdDoc: Record<string, unknown> | null = null;
     try {
+        const snapshot =
+            preflight?.kind === 'ready'
+                ? parseImportSnapshot(preflight.snapshot, imslpFileId(canonicalFilename))
+                : creating
+                  ? await timing.time('cache_read_claim', () =>
+                        readImportSnapshot(admin, imslpFileId(canonicalFilename), userId, documentId),
+                    )
+                  : undefined;
         flow = await withImslpPdfCache(
             canonicalFilename,
             timedCacheDeps(timing, imslpPdfCacheStore(admin)),
@@ -313,11 +396,13 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                         // What it verified (the work page the file is listed on, IMSLP's
                         // license tag) is also what the document's provenance records.
                         cachedClearance: async () => {
-                            const { data: row } = await admin
-                                .from('imslp_file_licenses')
-                                .select('restriction, downloadable, fetched_at, license_label, work_title')
-                                .eq('filename', licenseFilename)
-                                .maybeSingle();
+                            const { data: row } = snapshot
+                                ? { data: snapshot.license }
+                                : await admin
+                                      .from('imslp_file_licenses')
+                                      .select('restriction, downloadable, fetched_at, license_label, work_title')
+                                      .eq('filename', licenseFilename)
+                                      .maybeSingle();
                             const clearance = imslpCachedClearance(row);
                             freshClearance = clearance !== null;
                             if (clearance) {
@@ -328,10 +413,12 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                         },
 
                         precheckCreate: async () => {
-                            const [{ data: existing, error: existingError }, { data: ent }] = await Promise.all([
-                                admin.from('documents').select('id').eq('id', documentId).maybeSingle(),
-                                admin.rpc('get_entitlements', { p_user: userId }),
-                            ]);
+                            const [{ data: existing, error: existingError }, { data: ent }] = snapshot
+                                ? ([{ data: snapshot.taken, error: null }, { data: snapshot.entitlements }] as const)
+                                : await Promise.all([
+                                      admin.from('documents').select('id').eq('id', documentId).maybeSingle(),
+                                      admin.rpc('get_entitlements', { p_user: userId }),
+                                  ]);
                             if (existingError) {
                                 return { status: 502, body: { error: 'Could not check the library' } };
                             }
@@ -446,6 +533,14 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                         downloadPdf: async () => {
                             let entry = cache.entry;
                             if (!entry) {
+                                // Both reads are now authorized and paced. Overlap the
+                                // best-effort credit lookup with the download, but never
+                                // publish a file until the credits have resolved.
+                                const creditsPromise = timing
+                                    .time('imslp_credits', () =>
+                                        fetchFileCredits(admin, verifiedWork, canonicalFilename),
+                                    )
+                                    .catch(() => null);
                                 const result = await tryDownloadPdf(canonicalFilename, (phase, run) =>
                                     timing.time(phase, run),
                                 );
@@ -466,9 +561,7 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                                         filename: canonicalFilename,
                                     };
                                 }
-                                const credits = await timing.time('imslp_credits', () =>
-                                    fetchFileCredits(admin, verifiedWork, canonicalFilename),
-                                );
+                                const credits = await creditsPromise;
                                 entry = await timing.time('hash_upload_pub', () =>
                                     cache.store(result.bytes, {
                                         work_title: verifiedWork,
@@ -560,7 +653,10 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
                     }),
                 );
             },
-            () => downloadQueued(30),
+            // Another import owns this edition. Follow the existing client
+            // backoff (1, 2, 4, 8, 15s) instead of sleeping 30s unconditionally.
+            () => downloadQueued(1),
+            snapshot === null ? null : snapshot?.entry,
         );
     } catch (err) {
         flow =
@@ -585,9 +681,9 @@ const handle = async (req: Request, timing: ImslpDownloadTiming, telemetry: Tele
             try {
                 // Mint through userClient so Storage RLS (including imslp_private.can_read_pdf)
                 // authorizes the caller's read of the shared original.
-                const { data: signed } = await userClient.storage
-                    .from('scores')
-                    .createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S);
+                const { data: signed } = await timing.time('url_sign', () =>
+                    userClient.storage.from('scores').createSignedUrl(path, IMPORT_SIGNED_URL_TTL_S),
+                );
                 if (signed?.signedUrl) {
                     signedUrl = signed.signedUrl;
                 }

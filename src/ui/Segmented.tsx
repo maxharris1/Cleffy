@@ -6,6 +6,7 @@ export interface SegmentedOption<V extends string> {
     label: string;
     /** Shown instead of the label's text. */
     icon?: ReactNode;
+    dot?: boolean;
 }
 
 export interface SegmentedProps<V extends string> {
@@ -14,17 +15,22 @@ export interface SegmentedProps<V extends string> {
     value: V;
     options: readonly SegmentedOption<V>[];
     onChange: (value: V) => void;
-    /** Key height: sm 32px, md 40px (icon keys go square). */
     size?: SegmentedSize;
     className?: string;
+    disabled?: boolean;
 }
 
-export type SegmentedSize = 'sm' | 'md';
+export type SegmentedSize = 'sm' | 'md' | 'lg';
 
 /** The trough is the key height plus its 3px padding, top and bottom. */
 const SIZE_CLASSES: Record<SegmentedSize, { trough: string; textKey: string; iconKey: string }> = {
-    sm: { trough: 'h-[38px]', textKey: 'px-[11px] text-[13px]', iconKey: 'min-w-8' },
-    md: { trough: 'h-[46px]', textKey: 'px-[15px] text-sm', iconKey: 'min-w-10' },
+    sm: { trough: 'h-[38px] rounded-[11px]', textKey: 'px-[11px] text-[13px]', iconKey: 'min-w-8' },
+    md: { trough: 'h-[46px] rounded-[11px]', textKey: 'px-[15px] text-sm', iconKey: 'min-w-10' },
+    lg: {
+        trough: 'h-[52px] rounded-[14px]',
+        textKey: 'px-3 text-[15px] font-semibold aria-pressed:font-bold',
+        iconKey: 'min-w-[46px]',
+    },
 };
 
 /**
@@ -38,6 +44,7 @@ export const Segmented = <V extends string>({
     onChange,
     size = 'sm',
     className = '',
+    disabled = false,
 }: SegmentedProps<V>) => {
     const index = Math.max(
         0,
@@ -47,7 +54,7 @@ export const Segmented = <V extends string>({
         <div
             role="group"
             aria-label={label}
-            className={`relative grid ${SIZE_CLASSES[size].trough} shrink-0 auto-cols-fr grid-flow-col items-center gap-(--segmented-gap) rounded-[11px] bg-trough [--segmented-gap:0px] touch-ui:[--segmented-gap:2px] p-[3px]${
+            className={`relative grid ${SIZE_CLASSES[size].trough} shrink-0 auto-cols-fr grid-flow-col items-center gap-(--segmented-gap) bg-trough [--segmented-gap:0px] touch-ui:[--segmented-gap:2px] p-[3px]${
                 className ? ` ${className}` : ''
             }`}
         >
@@ -67,13 +74,21 @@ export const Segmented = <V extends string>({
                         key={option.value}
                         type="button"
                         aria-pressed={selected}
+                        disabled={disabled}
                         aria-label={option.icon ? option.label : undefined}
                         title={option.icon ? option.label : undefined}
                         onClick={selected ? undefined : () => onChange(option.value)}
-                        className={`relative flex h-full items-center justify-center rounded-lg transition-colors touch-ui:min-w-[44px] touch-ui:before:absolute touch-ui:before:inset-x-0 touch-ui:before:-inset-y-[10px] ${
+                        className={`relative flex h-full items-center justify-center gap-2 rounded-lg transition-colors touch-ui:min-w-[44px] touch-ui:before:absolute touch-ui:before:inset-x-0 touch-ui:before:-inset-y-[10px] ${
                             option.icon ? SIZE_CLASSES[size].iconKey : SIZE_CLASSES[size].textKey
                         } ${selected ? 'font-semibold text-ink' : 'font-medium text-ink-muted hover:text-ink'}`}
                     >
+                        {option.dot && !option.icon ? (
+                            <span
+                                aria-hidden="true"
+                                data-segmented-dot=""
+                                className="size-2 shrink-0 rounded-full bg-green-600"
+                            />
+                        ) : null}
                         {option.icon ?? option.label}
                     </button>
                 );

@@ -30,7 +30,7 @@ import { toast } from '@/ui/toast';
 // Lazy for the same reason as the library shell's copy: pricing is a rare
 // destination, and the viewer should not carry it in its first paint.
 const PricingDialog = lazy(() =>
-    import('@/features/billing/PricingDialog').then((m) => ({ default: m.PricingDialog })),
+    import('@/features/billing/PricingDialog').then((m) => ({ default: m.SignedInPricingDialog })),
 );
 
 interface ShareExportMenuProps {
@@ -248,11 +248,6 @@ export const ShareExportMenu = ({
         }
     };
 
-    /**
-     * Sending the page as a photo: a PNG, which is not what the pdf_exports
-     * allowance counts (the pricing promises "1 PDF export a month"), so it is
-     * built and handed over in one step with no claim.
-     */
     const runUnmetered = async (
         label: string,
         failureLabel: string,
@@ -275,19 +270,6 @@ export const ShareExportMenu = ({
         }
     };
 
-    /**
-     * The two PDF flows, which draw down the pdf_exports allowance. In order:
-     * the source bytes, the finished PDF, the claim, then the hand-over. Both
-     * the download and the build come before the meter ticks, so a PDF that
-     * cannot be fetched or flattened fails without spending anything -- there
-     * is no refund, and spending a free account's one monthly export on a file
-     * that never existed is exactly the dishonesty this counter exists to
-     * avoid. The claim fails closed (see exportClaim.ts, and its one exception:
-     * an unlimited plan exporting offline). What can still miss after an ok --
-     * the share sheet dismissed, the answer lost -- keeps the claim id for the
-     * next PDF export, whichever it is, which the server does not count twice;
-     * a dismissed sheet says so, or the teacher would assume it had been.
-     */
     const runMetered = async (label: string, failureLabel: string, page: number | null) => {
         if (!begin(label)) {
             return;

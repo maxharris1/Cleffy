@@ -35,6 +35,9 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => VIEWPORT.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => VIEWPORT.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: VIEWPORT.height, width: VIEWPORT.width, height: 0 });
+        }
         return this.hasAttribute('data-dock')
             ? DOMRect.fromRect({ x: 0, y: VIEWPORT.height - dockPx, width: VIEWPORT.width, height: dockPx })
             : DOMRect.fromRect({ x: 0, y: 0, ...VIEWPORT });

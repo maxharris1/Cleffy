@@ -1,0 +1,514 @@
+[
+    {
+        "cat": "A major",
+        "state": "ok",
+        "pages": 12018,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 6759,
+        "digest": "863503253056f08874e8d141572b57d0"
+    },
+    {
+        "cat": "A minor",
+        "state": "ok",
+        "pages": 10354,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 5427,
+        "digest": "4147eadd532b1001bbfd8fc7bbdf7db2"
+    },
+    {
+        "cat": "Bach, Johann Sebastian",
+        "state": "ok",
+        "pages": 2793,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1431,
+        "digest": "b4671725a5b9c8dab74e75c1a355aa65"
+    },
+    {
+        "cat": "Ballets",
+        "state": "ok",
+        "pages": 1068,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 784,
+        "digest": "4fa20530bcafe02561339dc92c3a6cc8"
+    },
+    {
+        "cat": "Baroque",
+        "state": "ok",
+        "pages": 26262,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 26262,
+        "digest": "258cc2d3f6f7747108ef4688b4a5231a"
+    },
+    {
+        "cat": "Beethoven, Ludwig van",
+        "state": "ok",
+        "pages": 361,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 361,
+        "digest": "8de93f40c3f8181a2180972950f3f193"
+    },
+    {
+        "cat": "Brahms, Johannes",
+        "state": "ok",
+        "pages": 161,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 161,
+        "digest": "a512daba4ba29dca32ac6ea07142267d"
+    },
+    {
+        "cat": "C major",
+        "state": "ok",
+        "pages": 29771,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 14757,
+        "digest": "b80b08904ff11fe56f86f937ca72dafb"
+    },
+    {
+        "cat": "C minor",
+        "state": "ok",
+        "pages": 3869,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3869,
+        "digest": "fa5f62633342a0dc8cc73ea94826130b"
+    },
+    {
+        "cat": "C-sharp minor",
+        "state": "ok",
+        "pages": 658,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 579,
+        "digest": "2b31f7dcde0752d62f38aed9fdc1db23"
+    },
+    {
+        "cat": "Chopin, Frédéric",
+        "state": "ok",
+        "pages": 127,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 127,
+        "digest": "87d606cf6923dbe3636fcaee3cf19ad6"
+    },
+    {
+        "cat": "Classical",
+        "state": "ok",
+        "pages": 23496,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 22496,
+        "digest": "e934ff132d5cfbf5d06451f03adb5e93"
+    },
+    {
+        "cat": "Concertos",
+        "state": "ok",
+        "pages": 7346,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 6923,
+        "digest": "fa68700c84923ca823c76c8a6f344e47"
+    },
+    {
+        "cat": "D major",
+        "state": "ok",
+        "pages": 22854,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 11927,
+        "digest": "c997f4ec9f917cdfabb39228e5730503"
+    },
+    {
+        "cat": "D minor",
+        "state": "ok",
+        "pages": 6270,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 5885,
+        "digest": "bc24f23b8611dbeaec93750c3ae0c1d9"
+    },
+    {
+        "cat": "Debussy, Claude",
+        "state": "ok",
+        "pages": 107,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 107,
+        "digest": "3e4181070a869498190edae9d53b98f6"
+    },
+    {
+        "cat": "E minor",
+        "state": "ok",
+        "pages": 3860,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3860,
+        "digest": "57e78e2faab5d9da8e4cf8bd15c16931"
+    },
+    {
+        "cat": "E-flat major",
+        "state": "ok",
+        "pages": 21237,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 10579,
+        "digest": "65aaf64fa44bb3785ec06fce89cdb516"
+    },
+    {
+        "cat": "Early 20th century",
+        "state": "ok",
+        "pages": 34818,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 34661,
+        "digest": "e4b02985bdfbb6352328a1c65d40cea1"
+    },
+    {
+        "cat": "Etudes",
+        "state": "ok",
+        "pages": 0,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 0,
+        "digest": null
+    },
+    {
+        "cat": "For cello",
+        "state": "ok",
+        "pages": 744,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 622,
+        "digest": "5a0687afa0e272e2e737f33b1ca9a34c"
+    },
+    {
+        "cat": "For cello (arr)",
+        "state": "ok",
+        "pages": 123,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 123,
+        "digest": "734c4563cfef929e58227bf797a6899d"
+    },
+    {
+        "cat": "For clavichord",
+        "state": "ok",
+        "pages": 584,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 542,
+        "digest": "9304223e9312167d38e75569f64af598"
+    },
+    {
+        "cat": "For flute",
+        "state": "ok",
+        "pages": 894,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 697,
+        "digest": "d1f3d818590d9ebe7a4d92c40eb7f8d5"
+    },
+    {
+        "cat": "For flute (arr)",
+        "state": "ok",
+        "pages": 135,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 135,
+        "digest": "7ff8bbe476abe0ecfa6d6c10e7b2bf86"
+    },
+    {
+        "cat": "For guitar",
+        "state": "ok",
+        "pages": 5328,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 4914,
+        "digest": "a9bb3f7617a4dc74a241601aeeffb9da"
+    },
+    {
+        "cat": "For guitar (arr)",
+        "state": "ok",
+        "pages": 4320,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1940,
+        "digest": "d0c386347f786c0f68ca32aebf4be6d1"
+    },
+    {
+        "cat": "For harpsichord",
+        "state": "ok",
+        "pages": 4566,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3283,
+        "digest": "453b9ee5e43a5e70efd86c84935c15b0"
+    },
+    {
+        "cat": "For harpsichord (arr)",
+        "state": "ok",
+        "pages": 242,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 242,
+        "digest": "53fa0d815927e2e1d24baf731c05c28e"
+    },
+    {
+        "cat": "For keyboard",
+        "state": "ok",
+        "pages": 5202,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3851,
+        "digest": "29f52dc9ab627538daa1c12998d4ac44"
+    },
+    {
+        "cat": "For keyboard (arr)",
+        "state": "ok",
+        "pages": 888,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 694,
+        "digest": "b2b2058159bd668d42ed2549baf1fa9a"
+    },
+    {
+        "cat": "For orchestra",
+        "state": "ok",
+        "pages": 15626,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 12563,
+        "digest": "0fe1c66a21d20ede4e90f15829e01c7e"
+    },
+    {
+        "cat": "For orchestra (arr)",
+        "state": "ok",
+        "pages": 3992,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 2746,
+        "digest": "dc735f6fb6e203470029c7f46bb52bb8"
+    },
+    {
+        "cat": "For organ",
+        "state": "ok",
+        "pages": 15886,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 13886,
+        "digest": "144af28649cc0a4383502c483db9ef9c"
+    },
+    {
+        "cat": "For organ (arr)",
+        "state": "ok",
+        "pages": 2580,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1540,
+        "digest": "903cea5eb2968e7f6c3eacdf42451eb6"
+    },
+    {
+        "cat": "For piano",
+        "state": "ok",
+        "pages": 56663,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 54665,
+        "digest": "dd5074f65825e635f6205cc7738a8561"
+    },
+    {
+        "cat": "For piano (arr)",
+        "state": "ok",
+        "pages": 12962,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 8654,
+        "digest": "ca7319f2ff7958d72eb98be5d5444247"
+    },
+    {
+        "cat": "For violin",
+        "state": "ok",
+        "pages": 2738,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1619,
+        "digest": "c2f1ab614c0a91b295f47c6eb4708150"
+    },
+    {
+        "cat": "For violin (arr)",
+        "state": "ok",
+        "pages": 196,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 196,
+        "digest": "3885d7acc334610360816881c3f3c55d"
+    },
+    {
+        "cat": "For voice, piano",
+        "state": "ok",
+        "pages": 40013,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 35513,
+        "digest": "a66ac2266eb069a46203e1ba0eb13b2e"
+    },
+    {
+        "cat": "For voice, piano (arr)",
+        "state": "ok",
+        "pages": 2472,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1486,
+        "digest": "d0e19e09cf8e447f310e7ad721d397e9"
+    },
+    {
+        "cat": "Fugues",
+        "state": "ok",
+        "pages": 6773,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 4591,
+        "digest": "c029d08c5c32a434647729fcd75dd559"
+    },
+    {
+        "cat": "G major",
+        "state": "ok",
+        "pages": 28914,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 14457,
+        "digest": "dc43e8f34c7ce15999bd00e8ef12e0e6"
+    },
+    {
+        "cat": "Handel, George Frideric",
+        "state": "ok",
+        "pages": 648,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 574,
+        "digest": "ed69ee956e630fa6c6b6f34e02c144f8"
+    },
+    {
+        "cat": "Haydn, Joseph",
+        "state": "ok",
+        "pages": 836,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 668,
+        "digest": "c7f5ad5915afceecc5517aeb0bc1a97f"
+    },
+    {
+        "cat": "Joplin, Scott",
+        "state": "ok",
+        "pages": 59,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 59,
+        "digest": "bb5116b5fc6e780b07befc16f952953d"
+    },
+    {
+        "cat": "Liszt, Franz",
+        "state": "ok",
+        "pages": 598,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 549,
+        "digest": "780c0885966ff12b9af693feea8e9e6c"
+    },
+    {
+        "cat": "Mendelssohn, Felix",
+        "state": "ok",
+        "pages": 248,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 248,
+        "digest": "acac05efd3f12da4856f7234f24c4d21"
+    },
+    {
+        "cat": "Modern",
+        "state": "ok",
+        "pages": 50927,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 50427,
+        "digest": "04d29bd0120ffa3333e211176e3f76ee"
+    },
+    {
+        "cat": "Mozart, Wolfgang Amadeus",
+        "state": "ok",
+        "pages": 1008,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 754,
+        "digest": "78c0c242409d7feffa45a0af242785e9"
+    },
+    {
+        "cat": "Nocturnes",
+        "state": "ok",
+        "pages": 2564,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1782,
+        "digest": "82938a45abdafac2c53a036b467f32ae"
+    },
+    {
+        "cat": "Operas",
+        "state": "ok",
+        "pages": 13366,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 6933,
+        "digest": "10ef2b5206ded1d360c555d87e326593"
+    },
+    {
+        "cat": "Preludes",
+        "state": "ok",
+        "pages": 6104,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3802,
+        "digest": "f215bf05b7bc5102858f56a5bc2abace"
+    },
+    {
+        "cat": "Rachmaninoff, Sergei",
+        "state": "ok",
+        "pages": 80,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 80,
+        "digest": "6f9d1420144c085e87c1ab74575849b4"
+    },
+    {
+        "cat": "Ravel, Maurice",
+        "state": "ok",
+        "pages": 84,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 84,
+        "digest": "59109b5333538005b6761ab549a70aea"
+    },
+    {
+        "cat": "Romantic",
+        "state": "ok",
+        "pages": 105948,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 105448,
+        "digest": "dd61edb039844f8338f3e8fcbe02cfd6"
+    },
+    {
+        "cat": "Satie, Erik",
+        "state": "ok",
+        "pages": 84,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 84,
+        "digest": "8e346c0d411035dc79da6e788a0135fa"
+    },
+    {
+        "cat": "Schubert, Franz",
+        "state": "ok",
+        "pages": 1046,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 1023,
+        "digest": "dd39caa96007f617ce15f29bd676bd14"
+    },
+    {
+        "cat": "Schumann, Robert",
+        "state": "ok",
+        "pages": 169,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 169,
+        "digest": "37926f627311ba6a2c65b0e93d8da056"
+    },
+    {
+        "cat": "Sonatas",
+        "state": "ok",
+        "pages": 15674,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 13337,
+        "digest": "48c35a26ea2aaa0665e02e43b8a3da82"
+    },
+    {
+        "cat": "Symphonies",
+        "state": "ok",
+        "pages": 3616,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 3116,
+        "digest": "cb438804bddf0c41ca97f4799728a214"
+    },
+    {
+        "cat": "Tchaikovsky, Pyotr",
+        "state": "ok",
+        "pages": 155,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 155,
+        "digest": "96f3aab46d0f8d1833ebc96590b41aef"
+    },
+    {
+        "cat": "Vivaldi, Antonio",
+        "state": "ok",
+        "pages": 840,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 670,
+        "digest": "98f2d2e9bcf59bb48a979d880d46e48e"
+    },
+    {
+        "cat": "Waltzes",
+        "state": "ok",
+        "pages": 13205,
+        "completed_at": "2026-09-10 18:18:08.609+00",
+        "n": 8705,
+        "digest": "75f6a214c4e0837d613aa7671472b66f"
+    }
+]

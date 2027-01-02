@@ -40,7 +40,9 @@ describe('the privacy policy discloses first-party web events and campaign tags'
         expect(sectionText('retention')).toContain('Usage records are deleted after 13 months.');
     });
 
-    it('still says there is no third-party analytics', () => {
-        expect(legalText(PRIVACY_POLICY)).toContain('use third-party analytics or advertising trackers');
+    it('discloses cookie-free page view counts alongside the advertising policy in the overview', () => {
+        expect(sectionText('overview')).toContain(
+            'We do not sell or share your personal information for advertising, show advertising, or use advertising trackers. Cleffy counts anonymous page views with Vercel Web Analytics, using no cookies.',
+        );
     });
 });

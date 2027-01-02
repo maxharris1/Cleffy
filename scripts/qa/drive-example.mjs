@@ -55,16 +55,17 @@ try {
     await logIn.click();
     await page.waitForURL(/\/library$/, { timeout: TIMEOUT });
     step(`landed on ${page.url()}`);
-    const emptyLibrary = page.getByText('No scores yet');
+    // The card's cover repeats the title, so only the link's full name is unique.
+    const starter = page.getByRole('link', { name: 'Für Elise (Beethoven, Ludwig van)', exact: true });
     const accountMenu = page.getByRole('button', { name: `Account menu (${EMAIL})` });
-    await settle(emptyLibrary);
+    await settle(starter);
     await settle(accountMenu);
-    step('empty library and account menu settled');
+    step('starter score and account menu settled');
     await page.screenshot({ path: evidence('after.png') });
 
     Object.assign(result, {
         url: page.url(),
-        emptyLibraryText: (await emptyLibrary.textContent())?.trim(),
+        libraryTitle: (await starter.textContent())?.trim(),
         accountMenuLabel: await accountMenu.getAttribute('aria-label'),
         pass: true,
     });

@@ -12,6 +12,7 @@ import {
     parseLimitResponse,
     parseLooseLimitError,
     parsePostgrestLimitError,
+    trialOfferFor,
 } from '@/features/billing/limitErrors';
 
 const entitlementsOf = (tier: Entitlements['tier'], cloudScores: number): Entitlements => ({
@@ -254,6 +255,12 @@ describe('limit copy', () => {
         expect(limitAction(payload)).toContain('get in touch');
     });
 
+    it('names the monthly Free PDF export allowance when it is spent', () => {
+        expect(limitHeadline({ code: 'limit_reached', metric: 'pdf_exports', limit: 10, tier: 'free' })).toBe(
+            'You have used your 10 free PDF exports this month',
+        );
+    });
+
     it('words a refusal of unknown size without a number', () => {
         expect(limitHeadline({ code: 'limit_reached', metric: 'pdf_exports', limit: null, tier: 'free' })).toBe(
             'You have used this month’s PDF exports',
@@ -275,6 +282,27 @@ describe('limit copy', () => {
         const payload = { code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' } as const;
         expect(limitHeadline(payload)).toMatch(/student/i);
         expect(limitHeadline(payload)).not.toContain('0');
-        expect(limitAction(payload)).toContain('Upgrade');
+        expect(limitAction(payload)).toBe('Upgrade to Teacher to add students.');
     });
+});
+
+describe('trialOfferFor', () => {
+    const students = { code: 'limit_reached', metric: 'students', limit: 0, tier: 'free' } as const;
+
+    it.each(['free', 'personal'] as const)('offers Teacher for a %s roster limit', (tier) => {
+        expect(trialOfferFor({ ...students, tier })).toEqual({
+            line: 'Teacher adds a roster, assignments and practice notes. Share links keep working on every plan.',
+        });
+    });
+
+    it('excludes paid roster plans and fair-use caps', () => {
+        expect(trialOfferFor({ ...students, tier: 'teacher' })).toBeNull();
+        expect(trialOfferFor({ ...students, tier: 'academy' })).toBeNull();
+        expect(trialOfferFor({ ...students, code: 'fair_use_cap' })).toBeNull();
+    });
+
+    it.each(['cloud_scores', 'omr_runs', 'vision_reads', 'smart_imports', 'pdf_exports'] as const)(
+        'does not offer a roster for %s',
+        (metric) => expect(trialOfferFor({ ...students, metric })).toBeNull(),
+    );
 });

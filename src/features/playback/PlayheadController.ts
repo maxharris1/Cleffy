@@ -1,9 +1,9 @@
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { measureIndexAtTick, xAtTickInMeasure } from '@/features/playback/scoreTime';
 import { NO_OBSCURED, clampScroll, scrollForPagePoint, type ObscuredEdges } from '@/features/viewer/geometry';
-import type { DocumentLayout } from '@/features/viewer/geometry';
+import type { DocumentLayout, PageLayout } from '@/features/viewer/geometry';
 import { prefersReducedMotion } from '@/lib/motion';
-import { useViewerStore } from '@/state/store';
+import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import type { ViewState } from '@/types/models';
 import type { ScoreData } from '@/types/scoreData';
 
@@ -60,6 +60,23 @@ export const playheadRect = (score: ScoreData, tick: number): PlayheadRect | nul
     };
 };
 
+const lineOnScreen = (view: ViewState, page: PageLayout, rect: PlayheadRect) => ({
+    top: (page.top + rect.y0 * page.height) * view.scale - view.scrollY,
+    bottom: (page.top + rect.y1 * page.height) * view.scale - view.scrollY,
+    x: (page.left + rect.x * page.width) * view.scale - view.scrollX,
+});
+
+const isActivePlayback = (status: PlaybackStatus): boolean => status === 'playing' || status === 'counting';
+
+const pagesResized = (prev: DocumentLayout | null, next: DocumentLayout): boolean =>
+    prev !== null &&
+    prev !== next &&
+    prev.layouts.length === next.layouts.length &&
+    next.layouts.some(({ width, height }, index) => {
+        const before = prev.layouts[index]!;
+        return width !== before.width || height !== before.height;
+    });
+
 export interface PlayheadDeps {
     getEngine: () => PlaybackEngine | null;
     getScore: () => ScoreData | null;
@@ -70,6 +87,8 @@ export interface PlayheadDeps {
     getViewportSize: () => { width: number; height: number };
     /** Viewport strips under the toolbars: following keeps the system clear of them. */
     getObscured?: () => ObscuredEdges;
+    /** The toolbars' share of getObscured, without notices: only these can settle late after a resize. */
+    getToolbarEdges?: () => ObscuredEdges;
     /**
      * Something else places the view (stand mode shows one page whole): the
      * playhead still draws, but following leaves the view alone and a glide
@@ -82,8 +101,15 @@ export interface PlayheadDeps {
 const FOLLOW_TOP_FRAC = 0.05;
 const FOLLOW_BOTTOM_FRAC = 0.85;
 /** Where the system lands after a follow scroll. */
+const FOLLOW_ANCHOR_X = 0.35;
 const FOLLOW_ANCHOR_Y = 0.12;
 const FOLLOW_ANIM_MS = 280;
+/** How long after a resize a toolbar edge that moves still counts as part of it. */
+const RESIZE_SETTLE_MS = 300;
+const FLOAT_NOISE_PX = 1e-7;
+
+/** In the wrapper's coordinates, so it stretches on screen until the render scale catches up with a zoom. */
+const LINE_HALF_WIDTH_PX = 1;
 
 export class PlayheadController {
     private readonly deps: PlayheadDeps;
@@ -95,9 +121,19 @@ export class PlayheadController {
     private lastRenderScale = -1;
     private lastScore: ScoreData | null = null;
     private lastLayout: DocumentLayout | null = null;
+    private lastViewport = { width: 0, height: 0 };
+    private lastToolbar = NO_OBSCURED;
+    private resizedAt = -Infinity;
     private forceFollow = false;
+    private checkStartFollow = false;
+    private userFramed = false;
 
-    private anim: { from: { x: number; y: number }; to: { x: number; y: number }; startedAt: number } | null = null;
+    private anim: {
+        from: { x: number; y: number };
+        to: { x: number; y: number };
+        startedAt: number;
+        resuming: boolean;
+    } | null = null;
 
     private unsubscribeStore: () => void;
 
@@ -111,8 +147,16 @@ export class PlayheadController {
         // "Resume follow" is just a store write (the transport needs no handle
         // on this controller): suspended → on glides back to the playhead.
         this.unsubscribeStore = useViewerStore.subscribe((state, prev) => {
-            if (state.followMode === 'on' && prev.followMode !== 'on') {
-                this.forceFollow = true;
+            if (state.followMode !== prev.followMode) {
+                this.forceFollow = state.followMode === 'on';
+                this.anim = null;
+            }
+            if (state.playbackStatus !== prev.playbackStatus) {
+                if (!isActivePlayback(prev.playbackStatus) && isActivePlayback(state.playbackStatus)) {
+                    this.checkStartFollow = true;
+                } else if (!isActivePlayback(state.playbackStatus)) {
+                    this.checkStartFollow = false;
+                }
             }
             if (
                 state.followMode !== prev.followMode ||
@@ -149,8 +193,10 @@ export class PlayheadController {
     /** Called from gesture callbacks — a real user pan/zoom suspends following. */
     notifyUserGesture(): void {
         this.anim = null;
+        this.userFramed = true;
+        this.checkStartFollow = false;
         const { followMode, playbackStatus, setFollowMode } = useViewerStore.getState();
-        if (followMode === 'on' && (playbackStatus === 'playing' || playbackStatus === 'counting')) {
+        if (followMode === 'on' && isActivePlayback(playbackStatus)) {
             setFollowMode('suspended');
         }
     }
@@ -183,33 +229,70 @@ export class PlayheadController {
         const tick = engine ? engine.getPositionTicks() : 0;
         const renderScale = this.deps.getRenderScale();
         const layoutNow = this.deps.getLayout();
+        const viewport = this.deps.getViewportSize();
+        const toolbar = this.deps.getToolbarEdges?.() ?? NO_OBSCURED;
+        const viewportResized =
+            viewport.width !== this.lastViewport.width || viewport.height !== this.lastViewport.height;
+        const toolbarMoved = toolbar.top !== this.lastToolbar.top || toolbar.bottom !== this.lastToolbar.bottom;
+        const resizeSettling = performance.now() - this.resizedAt <= RESIZE_SETTLE_MS;
+        const bandResized = viewportResized || (toolbarMoved && resizeSettling);
+        const tickMoved = tick !== this.lastTick;
         // Page geometry is part of the frame's identity: a paused transport
         // holds one tick forever, so without this the overlays would stay
         // wherever (or hidden) they were when the pages first measured.
         if (
-            tick === this.lastTick &&
+            !tickMoved &&
             renderScale === this.lastRenderScale &&
             score === this.lastScore &&
             layoutNow === this.lastLayout &&
-            !this.forceFollow
+            !bandResized &&
+            !this.forceFollow &&
+            !this.checkStartFollow
         ) {
             return;
+        }
+        const previousLayout = this.lastLayout;
+        const checkStart = this.checkStartFollow;
+        if (tickMoved || this.forceFollow || checkStart) {
+            this.userFramed = false;
         }
         this.lastTick = tick;
         this.lastRenderScale = renderScale;
         this.lastScore = score;
         this.lastLayout = layoutNow;
+        this.lastViewport = viewport;
+        this.lastToolbar = toolbar;
 
         const rect = playheadRect(score, tick);
         const measureIndex = rect ? rect.measureIndex : measureIndexAtTick(score.measures, tick);
-        if (measureIndex !== this.lastMeasureIndex || this.forceFollow) {
-            const store = useViewerStore.getState();
-            store.setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
-            if (rect && store.followMode === 'on') {
-                this.followTo(rect);
-            }
+        const measureChanged = measureIndex !== this.lastMeasureIndex;
+        const followSystem = measureChanged || this.forceFollow;
+        if (followSystem) {
+            useViewerStore.getState().setCurrentMeasureIndex(measureIndex >= 0 ? measureIndex : null);
             this.lastMeasureIndex = measureIndex;
-            this.forceFollow = false;
+        }
+        const active = isActivePlayback(useViewerStore.getState().playbackStatus);
+        if (viewportResized && active) {
+            this.resizedAt = performance.now();
+            this.anim = null;
+        }
+        if (rect && useViewerStore.getState().followMode === 'on') {
+            if (followSystem) {
+                this.followTo(rect, measureChanged ? 'measure' : 'tick', renderScale);
+            } else {
+                if (checkStart) {
+                    this.followTo(rect, 'start', renderScale);
+                } else if (!this.userFramed && (pagesResized(previousLayout, layoutNow) || (bandResized && active))) {
+                    this.followTo(rect, 'resize', renderScale);
+                }
+                if (tickMoved) {
+                    this.followTo(rect, 'tick', renderScale);
+                }
+            }
+        }
+        this.forceFollow = false;
+        if (!rect || layoutNow.layouts[rect.pageIndex]) {
+            this.checkStartFollow = false;
         }
 
         if (!rect) {
@@ -223,7 +306,6 @@ export class PlayheadController {
             // Pages have not been measured yet (the controller can outrun the
             // PDF's first layout pass). Drop the memo so the next frame retries
             // instead of latching "hidden" until the tick moves.
-            this.lastTick = -1;
             this.lastLayout = null;
             lineEl.style.display = 'none';
             highlightEl.style.display = 'none';
@@ -234,7 +316,7 @@ export class PlayheadController {
         const top = (layout.top + rect.y0 * layout.height) * renderScale;
         const height = (rect.y1 - rect.y0) * layout.height * renderScale;
         lineEl.style.display = 'block';
-        lineEl.style.transform = `translate(${x - 1}px, ${top}px)`; // center the 2px line
+        lineEl.style.transform = `translate(${x - LINE_HALF_WIDTH_PX}px, ${top}px)`;
         lineEl.style.height = `${height}px`;
 
         highlightEl.style.display = 'block';
@@ -243,8 +325,7 @@ export class PlayheadController {
         highlightEl.style.height = `${height}px`;
     }
 
-    /** Glide the view so the playhead's system sits near the top of the viewport. */
-    private followTo(rect: PlayheadRect): void {
+    private followTo(rect: PlayheadRect, reason: 'measure' | 'tick' | 'resize' | 'start', renderScale: number): void {
         if (this.deps.isViewHeld?.()) {
             this.anim = null;
             return;
@@ -263,38 +344,115 @@ export class PlayheadController {
         // The follow band is the part of the viewport no toolbar covers.
         const obscured = this.deps.getObscured?.() ?? NO_OBSCURED;
         const bandTop = Math.max(0, obscured.top);
-        const bandHeight = Math.max(1, height - bandTop - Math.max(0, obscured.bottom));
+        const bandBottom = height - Math.max(0, obscured.bottom);
+        const bandHeight = Math.max(1, bandBottom - bandTop);
 
-        const topPx = (pageLayout.top + rect.y0 * pageLayout.height) * view.scale - view.scrollY;
-        const bottomPx = (pageLayout.top + rect.y1 * pageLayout.height) * view.scale - view.scrollY;
-        const linePx = (pageLayout.left + rect.x * pageLayout.width) * view.scale - view.scrollX;
-        const fits =
-            topPx >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
-            bottomPx <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
-            linePx >= width * 0.05 &&
-            linePx <= width * 0.95;
-        if (fits && !this.forceFollow) {
-            return;
-        }
-
+        const line = lineOnScreen(view, pageLayout, rect);
+        const halfWidth = (LINE_HALF_WIDTH_PX * view.scale) / renderScale;
+        const inViewX = (x: number, margin = halfWidth) => x >= margin && x <= width - margin;
+        const comfort = Math.max(halfWidth, width * 0.05);
         const anchorY = (bandTop + bandHeight * FOLLOW_ANCHOR_Y) / height;
-        const target = clampScroll(
-            scrollForPagePoint(view, pageLayout, rect.x0, rect.y0, width, height, 0.35, anchorY),
-            layout,
-            width,
-            height,
-            obscured,
-        );
-        if (prefersReducedMotion()) {
-            // No glide: the view jumps straight to the playhead's system.
-            this.anim = null;
-            store.setView({ scale: view.scale, scrollX: target.scrollX, scrollY: target.scrollY });
+        const fitsBand = line.bottom - line.top <= bandHeight + FLOAT_NOISE_PX;
+        const minScrollYToFit = fitsBand ? line.bottom + view.scrollY - bandBottom : -Infinity;
+        const fillsBand = reason === 'resize' && !fitsBand;
+        const targetAt = (x: number) => {
+            const anchored = scrollForPagePoint(view, pageLayout, x, rect.y0, width, height, FOLLOW_ANCHOR_X, anchorY);
+            return clampScroll(
+                {
+                    ...anchored,
+                    scrollY: fillsBand
+                        ? line.top + view.scrollY - bandTop
+                        : Math.max(anchored.scrollY, minScrollYToFit),
+                },
+                layout,
+                width,
+                height,
+                obscured,
+            );
+        };
+
+        const showsLineY = (at: ViewState): boolean => {
+            const { top, bottom } = lineOnScreen(at, pageLayout, rect);
+            if (fillsBand) {
+                return top <= bandTop + FLOAT_NOISE_PX && bottom >= bandBottom - FLOAT_NOISE_PX;
+            }
+            return top >= bandTop - FLOAT_NOISE_PX && bottom <= bandBottom + FLOAT_NOISE_PX;
+        };
+        const showsLine = (at: ViewState): boolean => showsLineY(at) && inViewX(lineOnScreen(at, pageLayout, rect).x);
+
+        if (reason === 'tick' && !this.forceFollow) {
+            const visible = inViewX(line.x);
+            const afterX = this.anim ? line.x + view.scrollX - this.anim.to.x : line.x;
+            // Re-follow can start far off screen. Keep its destination while it still shows both edges.
+            if (this.anim?.resuming && inViewX(afterX)) {
+                return;
+            }
+            if (!visible || !inViewX(afterX, comfort)) {
+                this.keepLineInViewX(view, targetAt(rect.x).scrollX, visible);
+            }
             return;
         }
+
+        if (reason === 'start' && !this.forceFollow) {
+            const verticallyVisible = fitsBand
+                ? showsLineY(view)
+                : line.bottom > bandTop + FLOAT_NOISE_PX && line.top < bandBottom - FLOAT_NOISE_PX;
+            if (verticallyVisible) {
+                if (!inViewX(line.x)) {
+                    this.keepLineInViewX(view, targetAt(rect.x).scrollX, false);
+                }
+                return;
+            }
+        }
+
+        const comfortable =
+            line.top >= bandTop + bandHeight * FOLLOW_TOP_FRAC &&
+            line.bottom <= bandTop + bandHeight * FOLLOW_BOTTOM_FRAC &&
+            inViewX(line.x, comfort);
+        // A glide still heading for the last measure can carry this one out of sight.
+        const viewAfterGlide = this.anim
+            ? { scale: view.scale, scrollX: this.anim.to.x, scrollY: this.anim.to.y }
+            : view;
+        const fits = reason === 'resize' ? showsLine(view) : comfortable;
+        if (fits && showsLine(viewAfterGlide) && !this.forceFollow) {
+            return;
+        }
+
+        const barline = targetAt(rect.x0);
+        const target = inViewX(lineOnScreen(barline, pageLayout, rect).x) ? barline : targetAt(rect.x);
+        if (prefersReducedMotion() || (reason !== 'tick' && !showsLine(view) && showsLine(target))) {
+            this.anim = null;
+            store.setView(target);
+            return;
+        }
+        this.glideTo(view, target.scrollX, target.scrollY, this.forceFollow && !inViewX(line.x));
+    }
+
+    private keepLineInViewX(view: ViewState, scrollX: number, visible: boolean): void {
+        if (visible && !prefersReducedMotion()) {
+            if (scrollX !== (this.anim?.to.x ?? view.scrollX)) {
+                this.glideTo(view, scrollX, this.anim?.to.y ?? view.scrollY);
+            }
+            return;
+        }
+        if (this.anim && this.anim.to.y !== view.scrollY) {
+            this.anim.resuming = false;
+            this.anim.from.x = scrollX;
+            this.anim.to.x = scrollX;
+            return;
+        }
+        this.anim = null;
+        if (scrollX !== view.scrollX) {
+            useViewerStore.getState().setView({ ...view, scrollX });
+        }
+    }
+
+    private glideTo(view: ViewState, x: number, y: number, resuming = false): void {
         this.anim = {
             from: { x: view.scrollX, y: view.scrollY },
-            to: { x: target.scrollX, y: target.scrollY },
+            to: { x, y },
             startedAt: performance.now(),
+            resuming,
         };
     }
 
@@ -344,10 +502,6 @@ export class PlayheadController {
         if (Math.abs(target.scrollX - anim.to.x) < 0.5 && Math.abs(target.scrollY - anim.to.y) < 0.5) {
             return;
         }
-        this.anim = {
-            from: { x: view.scrollX, y: view.scrollY },
-            to: { x: target.scrollX, y: target.scrollY },
-            startedAt: performance.now(),
-        };
+        this.glideTo(view, target.scrollX, target.scrollY, anim.resuming);
     }
 }

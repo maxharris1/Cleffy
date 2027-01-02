@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { ERROR_CODES, JobError } from './errors.js';
 
@@ -38,8 +38,49 @@ const AUDIVERIS_BIN = process.env.AUDIVERIS_BIN ?? '/opt/audiveris/bin/Audiveris
  */
 export const PLAY_ALONG_AUDIVERIS_OPTIONS = ['-option', 'Book.Lyrics=false'] as const;
 
-const STEP_RE = /\b(LOAD|BINARY|GRID|HEADERS|STEMS|BEAMS|LEDGERS|HEADS|TEXTS|SYMBOLS|SLURS|CURVES|PAGES|REDUCTION|SHEET)\b/gi;
+const STEP_RE =
+    /\b(LOAD|BINARY|GRID|HEADERS|STEMS|BEAMS|LEDGERS|HEADS|TEXTS|SYMBOLS|SLURS|CURVES|PAGES|REDUCTION|SHEET)\b/gi;
 const SHEET_RE = /sheet#(\d+)/gi;
+const MOVEMENT_MXL_RE = /^(.+)\.mvt(\d+)\.mxl$/i;
+
+const compareDecimal = (a: string, b: string): number => {
+    const na = a.replace(/^0+/, '') || '0';
+    const nb = b.replace(/^0+/, '') || '0';
+    if (na.length !== nb.length) {
+        return na.length - nb.length;
+    }
+    return na < nb ? -1 : na > nb ? 1 : 0;
+};
+
+const orderMovementOutputs = (sortedPaths: string[]): string[] => {
+    const groups = new Map<string, Array<{ index: number; path: string; suffix: string }>>();
+    for (let i = 0; i < sortedPaths.length; i++) {
+        const path = sortedPaths[i]!;
+        const match = MOVEMENT_MXL_RE.exec(basename(path));
+        if (!match) {
+            continue;
+        }
+        const key = `${dirname(path)}\0${match[1]!}`;
+        let group = groups.get(key);
+        if (!group) {
+            group = [];
+            groups.set(key, group);
+        }
+        group.push({ index: i, path, suffix: match[2]! });
+    }
+    const ordered = [...sortedPaths];
+    for (const group of groups.values()) {
+        if (group.length < 2) {
+            continue;
+        }
+        const slots = group.map((entry) => entry.index);
+        group.sort((a, b) => compareDecimal(a.suffix, b.suffix) || a.index - b.index);
+        for (let i = 0; i < slots.length; i++) {
+            ordered[slots[i]!] = group[i]!.path;
+        }
+    }
+    return ordered;
+};
 
 /** Split AUDIVERIS_EXTRA_OPTS on whitespace; supports simple double-quoted tokens. */
 export const parseExtraOpts = (raw: string | undefined): string[] => {
@@ -207,9 +248,7 @@ export const runAudiveris = async (
 };
 
 /** Find produced artifacts wherever Audiveris put them (layout differs across versions). */
-export const discoverOutputs = async (
-    outDir: string,
-): Promise<{ mxlPaths: string[]; omrPath: string | null }> => {
+export const discoverOutputs = async (outDir: string): Promise<{ mxlPaths: string[]; omrPath: string | null }> => {
     const mxlPaths: string[] = [];
     let omrPath: string | null = null;
 
@@ -230,7 +269,7 @@ export const discoverOutputs = async (
     };
     await walk(outDir, 0);
     mxlPaths.sort();
-    return { mxlPaths, omrPath };
+    return { mxlPaths: orderMovementOutputs(mxlPaths), omrPath };
 };
 
 /** Generous wall-clock budget: dense scans run ~30-60 s/page on small instances. */

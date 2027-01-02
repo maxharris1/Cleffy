@@ -26,7 +26,11 @@ const PAGE_SIZES = [
 vi.mock('@/features/viewer/pdf/pdfContext', () => ({
     usePdf: () => ({ doc: {}, pageSizes: PAGE_SIZES, status: 'ready', error: null }),
 }));
-vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
+vi.mock('@/features/viewer/pdf/PageView', () => ({
+    PageView: ({ pageIndex, onRasterSettled }: { pageIndex: number; onRasterSettled: () => void }) => (
+        <div data-testid={'raster-' + pageIndex} onClick={onRasterSettled} />
+    ),
+}));
 vi.mock('@/features/viewer/toolbar/Toolbar', () => ({ Toolbar: () => null }));
 
 /** jsdom lays nothing out: the viewport reports this size, and the notice stack these heights. */
@@ -61,6 +65,9 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: viewport.height, width: viewport.width, height: 0 });
+        }
         if (this.hasAttribute('data-viewer-notices')) {
             const cards = this.children.length;
             const height = cards === 0 ? 0 : cards * noticePx + (cards - 1) * NOTICE_GAP_PX;
@@ -880,6 +887,32 @@ describe('PdfViewport when a notice comes up over a score that fits', () => {
         frames.advance(1000);
         expect(view().scrollY).toBe(-stackBottomPx(3));
         expect(frames.pending()).toHaveLength(0);
+    });
+});
+
+describe('initial visible PDF rows', () => {
+    afterEach(() => {
+        useViewerStore.setState({ pageColumns: 1, spreadCover: false });
+    });
+
+    it('waits for the visible page before mounting the next row', async () => {
+        viewport = { width: 1024, height: 600 };
+        render(<PdfViewport docId="doc-visible" />);
+        const first = await screen.findByTestId('raster-0');
+        expect(screen.queryByTestId('raster-1')).toBeNull();
+        fireEvent.click(first);
+        expect(screen.getByTestId('raster-1')).toBeInTheDocument();
+    });
+
+    it('mounts both sides of a spread and follows a page jump before paint', async () => {
+        viewport = { width: 1100, height: 540 };
+        useViewerStore.setState({ pageColumns: 2, spreadCover: false });
+        render(<PdfViewport docId="doc-spread" />);
+        await screen.findByTestId('raster-0');
+        expect(screen.getByTestId('raster-1')).toBeInTheDocument();
+        expect(screen.queryByTestId('raster-2')).toBeNull();
+        act(() => useViewerStore.getState().setView({ ...useViewerStore.getState().view, scrollY: 790 }));
+        expect(screen.getByTestId('raster-2')).toBeInTheDocument();
     });
 });
 

@@ -1,3 +1,4 @@
+import '../access-grant-accept/handler_test.ts';
 import { passwordProblem, passwordProblemMessage } from '../_shared/passwordPolicy.ts';
 import { readCappedJson } from '../_shared/readCappedJson.ts';
 import {

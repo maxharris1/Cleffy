@@ -58,6 +58,7 @@ class BillingBackedStore implements WebhookStore {
     };
     userIdForCustomer = async () => null;
     linkCustomer = async () => undefined;
+    recordTrialUse = async () => undefined;
     upsertSubscription = async (row: SubscriptionUpsert) => {
         this.rows.set(row.stripe_subscription_id, row);
         this.billing.subscriptions = [...this.rows.values()].map((r) => ({

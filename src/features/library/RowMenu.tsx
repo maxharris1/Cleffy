@@ -59,6 +59,7 @@ export const SharedScoreMenu = ({ onLeave, inline = false }: { onLeave: () => vo
 
 const ScoreMenu = ({ inline, children }: { inline: boolean; children: ReactNode }) => (
     <Menu
+        deferUntilOpen
         label="Score actions"
         triggerContent={<MoreVerticalIcon size={inline ? 16 : 18} />}
         triggerClassName={

@@ -259,6 +259,34 @@ export interface RefundRequestMail {
     replyTo: string;
 }
 
+export interface InvoiceLike {
+    status?: string | null;
+    amount_paid?: number | null;
+    created?: number | null;
+    status_transitions?: { paid_at?: number | null } | null;
+}
+
+/** Earliest paid non-zero invoice's `paid_at` (ms), or null when nothing has been charged. */
+export const firstChargeAtOf = (invoices: readonly InvoiceLike[]): number | null => {
+    let earliestSec: number | null = null;
+    for (const invoice of invoices) {
+        const paidAt = invoice.status_transitions?.paid_at;
+        if (
+            invoice.status !== 'paid' ||
+            typeof invoice.amount_paid !== 'number' ||
+            invoice.amount_paid <= 0 ||
+            typeof paidAt !== 'number' ||
+            !Number.isFinite(paidAt)
+        ) {
+            continue;
+        }
+        if (earliestSec === null || paidAt < earliestSec) {
+            earliestSec = paidAt;
+        }
+    }
+    return earliestSec === null ? null : earliestSec * 1000;
+};
+
 export interface CancelDeps {
     json: (body: unknown, status?: number) => Response;
     /**
@@ -279,8 +307,8 @@ export interface CancelDeps {
     sendQueued: () => void;
     emailOfUser: (userId: string) => Promise<string | null>;
     cancellableSubscription: (userId: string, mode: StripeMode) => Promise<CancellableSubscription | null>;
-    /** Earliest subscription this account ever started in this mode (ms), for the refund window. */
-    firstPurchaseAt: (userId: string, mode: StripeMode) => Promise<number | null>;
+    /** Earliest paid non-zero charge for this account in this mode (ms), for the refund window. */
+    firstChargeAt: (userId: string, mode: StripeMode) => Promise<number | null>;
     /**
      * The token's account and mode if the DATABASE says it can still be used
      * -- unused, and unexpired on its clock -- else null. Its expiry is never
@@ -583,10 +611,10 @@ interface Resolved {
     email: string | null;
     /** The mirror's copy: only which subscription. What it is now is Stripe's answer (liveCopy). */
     mirrored: CancellableSubscription | null;
-    firstPurchaseAt: number | null;
+    firstChargeAt: number | null;
 }
 
-/** The link and the account behind it, from the database alone: no Stripe call. */
+/** The link and the account behind it, plus the earliest paid invoice from Stripe for the refund window. */
 const resolveToken = async (deps: CancelDeps, token: unknown): Promise<Resolved | Response> => {
     const live = await liveToken(deps, token);
     if (live === 'error') {
@@ -596,12 +624,12 @@ const resolveToken = async (deps: CancelDeps, token: unknown): Promise<Resolved 
         return deps.json(CANCEL_ERRORS.linkInvalid, 404);
     }
     try {
-        const [email, mirrored, firstPurchaseAt] = await Promise.all([
+        const [email, mirrored, firstChargeAt] = await Promise.all([
             deps.emailOfUser(live.row.userId),
             deps.cancellableSubscription(live.row.userId, live.row.mode),
-            deps.firstPurchaseAt(live.row.userId, live.row.mode),
+            deps.firstChargeAt(live.row.userId, live.row.mode),
         ]);
-        return { ...live, email, mirrored, firstPurchaseAt };
+        return { ...live, email, mirrored, firstChargeAt };
     } catch (err) {
         deps.logError('cancel_lookup_failed', err);
         return deps.json(CANCEL_ERRORS.unavailable, 503);
@@ -637,23 +665,25 @@ const summaryOf = (deps: CancelDeps, resolved: Resolved, subscription: Cancellab
     status: subscription.status,
     periodEnd: subscription.periodEnd,
     alreadyCancelling: subscription.cancelAtPeriodEnd,
-    refundEligible: deps.terms.withinRefundWindow(resolved.firstPurchaseAt, deps.now()),
+    refundEligible: deps.terms.withinRefundWindow(resolved.firstChargeAt, deps.now()),
 });
 
 /**
  * While the link's account is being deleted (launch-fix item 16, decision
  * 70(1)). The deletion cancels every subscription itself, immediately, so the
- * page leaves Stripe alone; and the link is NOT spent, so if the deletion is
- * abandoned the same link -- or a new one -- cancels as usual. What it still
- * does is the one thing the deletion does not: a refund request inside the 14
- * days goes to support, because withdrawing is the buyer's legal right whatever
- * happens to the account. The answer says plainly that nothing was cancelled
- * here, and why.
+ * page leaves the subscription alone in Stripe; and the link is NOT spent, so
+ * if the deletion is abandoned the same link -- or a new one -- cancels as
+ * usual. What it still does is the one thing the deletion does not: a refund
+ * request inside the 14 days goes to support, because withdrawing is the
+ * buyer's legal right whatever happens to the account. The answer says plainly
+ * that nothing was cancelled here, and why.
  *
- * Nothing here reads Stripe: by now the deletion has usually cancelled the
- * subscription already, and the page would otherwise answer "nothing to
- * cancel" and never reach the refund request. The mirror says which
+ * Nothing here reads or updates the subscription in Stripe: by now the deletion
+ * has usually cancelled it already, and the page would otherwise answer "nothing
+ * to cancel" and never reach the refund request. The mirror says which
  * subscription; the webhook leaves it alone while the deletion is pending.
+ * Paid invoices survive cancellation, so `firstChargeAt` in `resolveToken`
+ * still answers the refund window (or 503 during a Stripe outage, retryable).
  */
 const deletionPendingSummary = (deps: CancelDeps, resolved: Resolved, mirrored: CancellableSubscription) => ({
     ...summaryOf(deps, resolved, mirrored),
@@ -843,7 +873,7 @@ const requestRefund = async (
     subscription: CancellableSubscription,
 ): Promise<{ refundRequested: boolean; refundRequestFailed: boolean }> => {
     const wantsRefund = body.requestRefund === true;
-    const refundEligible = deps.terms.withinRefundWindow(resolved.firstPurchaseAt, deps.now());
+    const refundEligible = deps.terms.withinRefundWindow(resolved.firstChargeAt, deps.now());
     let refundRequested = false;
     if (wantsRefund && refundEligible && resolved.email) {
         // Keyed by this link's hash: one request per link, never the address.
@@ -870,7 +900,7 @@ const requestRefund = async (
                     subscriptionId: subscription.subscriptionId,
                     planName: deps.planNameForPrice(subscription.priceId),
                     mode: resolved.row.mode,
-                    firstPurchaseAtMs: resolved.firstPurchaseAt,
+                    firstChargeAtMs: resolved.firstChargeAt,
                 }),
                 replyTo: resolved.email,
             };

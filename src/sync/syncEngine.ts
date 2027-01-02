@@ -183,6 +183,7 @@ export const fromServerRow = (row: AnnotationRow): Annotation => ({
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
     seq: row.seq,
+    ...(row.lesson_page_id ? { lessonPageId: row.lesson_page_id } : {}),
 });
 
 interface PushResult {
@@ -598,6 +599,7 @@ export class SyncEngine {
     private readonly engineId = crypto.randomUUID();
     private releaseViewerLock: (() => void) | null = null;
     private repairListener = (message: SyncMessage) => this.onMessage(message);
+    private readonly pages = new Map<string, AnnotationStore>();
 
     constructor(
         private deps: {
@@ -627,16 +629,71 @@ export class SyncEngine {
         this.legacyOwners = deps.legacyOwners ?? new Map();
     }
 
-    start(): void {
-        this.deps.store.setDirtyHook((ids) => {
+    attachPage(store: AnnotationStore): () => void {
+        const id = store.lessonPageId;
+        if (id === null || store.docId !== this.deps.docId) {
+            throw new Error('Expected a lesson page store for this document');
+        }
+        const previous = this.pages.get(id);
+        if (previous) {
+            this.clearHooks(previous);
+        }
+        this.pages.set(id, store);
+        this.installHooks(store);
+        return () => {
+            if (this.pages.get(id) === store) {
+                this.clearHooks(store);
+                this.pages.delete(id);
+            }
+        };
+    }
+
+    private get stores(): AnnotationStore[] {
+        return [this.deps.store, ...this.pages.values()];
+    }
+
+    private storeFor(lessonPageId: string | null | undefined): AnnotationStore {
+        return (lessonPageId && this.pages.get(lessonPageId)) || this.deps.store;
+    }
+
+    private byStore<T>(items: readonly T[], pageOf: (item: T) => string | null | undefined): Map<AnnotationStore, T[]> {
+        const groups = new Map<AnnotationStore, T[]>();
+        for (const item of items) {
+            const store = this.storeFor(pageOf(item));
+            const group = groups.get(store);
+            if (group) {
+                group.push(item);
+            } else {
+                groups.set(store, [item]);
+            }
+        }
+        return groups;
+    }
+
+    private installHooks(store: AnnotationStore): void {
+        store.setDirtyHook((ids) => {
+            if (this.stopped) {
+                return;
+            }
+            const pageId = store.lessonPageId;
+            if (pageId !== null) {
+                const current = this.pages.get(pageId);
+                if (current && current !== store) {
+                    void current.reloadFromMirror(ids, { includeQueued: true }).catch(() => undefined);
+                }
+            }
             this.announce('written', ids);
             this.requestFlush();
         });
         // Ink the store could not write: the status says so (see drain).
-        this.deps.store.setHeldHook(() => this.requestFlush());
+        store.setHeldHook(() => {
+            if (!this.stopped) {
+                this.requestFlush();
+            }
+        });
         // Its Retry asks the server whether a newer version overtook a held
         // mark, and draws the server's version of any that one did.
-        this.deps.store.setRetryHooks({
+        store.setRetryHooks({
             serverRows: async (ids) => {
                 const { data, error } = await this.withAuth(() => this.deps.api.fetchMany(this.deps.docId, ids));
                 return error || !data ? null : data.map(fromServerRow);
@@ -649,6 +706,16 @@ export class SyncEngine {
                 }
             },
         });
+    }
+
+    private clearHooks(store: AnnotationStore): void {
+        store.setDirtyHook(null);
+        store.setHeldHook(null);
+        store.setRetryHooks(null);
+    }
+
+    start(): void {
+        this.installHooks(this.deps.store);
         window.addEventListener('online', this.onlineListener);
         window.addEventListener('offline', this.offlineListener);
         activeEngines.set(this.deps.docId, this);
@@ -663,9 +730,8 @@ export class SyncEngine {
 
     stop(): void {
         this.stopped = true;
-        this.deps.store.setDirtyHook(null);
-        this.deps.store.setHeldHook(null);
-        this.deps.store.setRetryHooks(null);
+        this.stores.forEach((store) => this.clearHooks(store));
+        this.pages.clear();
         window.removeEventListener('online', this.onlineListener);
         window.removeEventListener('offline', this.offlineListener);
         if (activeEngines.get(this.deps.docId) === this) {
@@ -699,13 +765,17 @@ export class SyncEngine {
             .catch(() => undefined);
     }
 
+    private async reloadFromMirror(ids: readonly string[], includeQueued = false): Promise<void> {
+        await Promise.all(this.stores.map((store) => store.reloadFromMirror(ids, { includeQueued })));
+    }
+
     /**
      * Another engine changed rows of this document (see SyncMessage): draw
      * them as they now are, and pass a refusal on to the viewer, which is the
      * one that can tell the user.
      */
     private onMessage(message: SyncMessage): void {
-        const { db, store, docId } = this.deps;
+        const { db, docId } = this.deps;
         if (this.stopped || message.origin === this.engineId || message.docId !== docId || message.db !== db.name) {
             return;
         }
@@ -714,13 +784,13 @@ export class SyncEngine {
         switch (message.kind) {
             case 'written':
                 // The mirror holds the device's newest intent for these, queued or not.
-                work = store.reloadFromMirror(ids, { includeQueued: true });
+                work = this.reloadFromMirror(ids, true);
                 break;
             case 'settled':
                 work = this.settledElsewhere(ids);
                 break;
             default:
-                work = store.reloadFromMirror(ids).then(() => {
+                work = this.reloadFromMirror(ids).then(() => {
                     if (message.rejection && !this.stopped) {
                         this.deps.onRejected?.(message.rejection);
                     }
@@ -794,7 +864,7 @@ export class SyncEngine {
             }
         }
         if (rows.length > 0) {
-            const reheld = await this.deps.store.applyRemoteBatch(rows.map(fromServerRow), queued);
+            const reheld = await this.applyRows(rows, queued);
             for (const row of rows) {
                 if (reheld.has(row.id)) {
                     // Held again, still as old as when it was first read.
@@ -843,11 +913,11 @@ export class SyncEngine {
      * brings anything newer.
      */
     private async settledElsewhere(ids: readonly string[]): Promise<void> {
-        const { api, store, docId } = this.deps;
+        const { api, docId } = this.deps;
         const at = ++this.clock;
         ids.forEach((id) => this.landed.set(id, { at, op: null }));
         const held = ids.filter((id) => this.deferred.delete(id));
-        await store.reloadFromMirror(ids);
+        await this.reloadFromMirror(ids);
         if (held.length === 0 || this.stopped) {
             return;
         }
@@ -859,7 +929,7 @@ export class SyncEngine {
         if (this.stopped) {
             return;
         }
-        this.applyHeld(data, await store.applyRemoteBatch(data.map(fromServerRow), queued));
+        this.applyHeld(data, await this.applyRows(data, queued));
     }
 
     /** Defer the rows applyRemoteBatch held back for local intent. */
@@ -1209,7 +1279,7 @@ export class SyncEngine {
      * tombstone.
      */
     private async reconcileGroup(group: OpGroup, row: AnnotationRow | undefined): Promise<boolean> {
-        const { db, store, docId } = this.deps;
+        const { db, docId } = this.deps;
         const { annotationId } = group;
         if (!row) {
             // Not visible (or gone): send the ops as queued, and the
@@ -1219,6 +1289,7 @@ export class SyncEngine {
         }
         // Adopting below changes memory inside a transaction the store
         // could not hydrate in.
+        const store = this.storeFor(row.lesson_page_id);
         await store.load();
         for (;;) {
             if (this.stopped) {
@@ -1347,7 +1418,8 @@ export class SyncEngine {
             settledEntries.push({ id, createdBy: op.type === 'create' ? userId : null });
         }
         if (settledEntries.length > 0) {
-            await this.deps.store.markSyncedBatch(settledEntries);
+            const groups = this.byStore(settledEntries, ({ id }) => byAnnotation.get(id)!.annotation.lessonPageId);
+            await Promise.all([...groups].map(([store, entries]) => store.markSyncedBatch(entries)));
             for (const { id } of settledEntries) {
                 // A row held back since before this push predates the change it
                 // just landed; one that came after may be its echo, or newer —
@@ -1391,7 +1463,7 @@ export class SyncEngine {
      * the op is kept for an engine whose refusal someone will see.
      */
     private async reject(op: PendingOp, reason: string): Promise<boolean> {
-        const { api, db, store, docId } = this.deps;
+        const { api, db, docId } = this.deps;
         const [archive, signIn, seat] = await Promise.all([
             this.withAuth(() => api.fetchDocumentArchived(docId)),
             api.fetchSignInEnded
@@ -1441,7 +1513,7 @@ export class SyncEngine {
             // intent and get their own verdict. Only adopt the server row when
             // nothing local is left to apply on top of it.
             if ((await this.queuedFor(op.annotationId)) === 0) {
-                await store.adoptServerRow(fromServerRow(data));
+                await this.storeFor(data.lesson_page_id).adoptServerRow(fromServerRow(data));
                 await this.applyDeferred([op.annotationId]);
             }
         } else {
@@ -1454,7 +1526,7 @@ export class SyncEngine {
                 .delete();
             this.deferred.delete(op.annotationId);
             if ((await this.queuedFor(op.annotationId)) === 0) {
-                await store.discardLocal(op.annotationId);
+                await this.storeFor(op.annotation.lessonPageId).discardLocal(op.annotationId);
             }
         }
         const rejection: SyncRejection = { annotationId: op.annotationId, opType: op.type, reason };
@@ -1506,6 +1578,7 @@ export class SyncEngine {
                     created_by: userId,
                     created_at: a.createdAt,
                     deleted_at: a.deletedAt,
+                    lesson_page_id: a.lessonPageId ?? null,
                 };
             });
             const { error } = await this.withAuth(() => this.deps.api.insertMany(rows));
@@ -1551,6 +1624,14 @@ export class SyncEngine {
         return { error, updatedIds: updatedIds ? new Set(updatedIds) : null };
     }
 
+    private async applyRows(rows: readonly AnnotationRow[], pendingIds: ReadonlySet<string>): Promise<Set<string>> {
+        const groups = this.byStore(rows, (row) => row.lesson_page_id);
+        const held = await Promise.all(
+            [...groups].map(([store, batch]) => store.applyRemoteBatch(batch.map(fromServerRow), pendingIds)),
+        );
+        return new Set(held.flatMap((ids) => [...ids]));
+    }
+
     /**
      * Merge pulled or broadcast rows into the store, holding back (deferring)
      * those it skipped for local intent. The mark's queue may have settled
@@ -1562,7 +1643,7 @@ export class SyncEngine {
         pendingIds: ReadonlySet<string>,
         sentAt?: number,
     ): Promise<void> {
-        const held = await this.deps.store.applyRemoteBatch(rows.map(fromServerRow), pendingIds);
+        const held = await this.applyRows(rows, pendingIds);
         if (held.size === 0 || this.stopped) {
             return;
         }
@@ -1754,7 +1835,8 @@ export class SyncEngine {
             // not return is gone there. Above it, a mark not returned may simply
             // have arrived since the pull read past it, and is kept.
             watermark = Math.max(watermark, floor);
-            await this.deps.store.dropAbsent(seen, watermark, await this.queuedIds());
+            const queued = await this.queuedIds();
+            await Promise.all(this.stores.map((store) => store.dropAbsent(seen, watermark, queued)));
             if (this.stopped) {
                 return;
             }

@@ -4,6 +4,7 @@ import { Badge } from '@/ui/Badge';
 
 export interface PlanBadgeProps {
     tier: EffectiveTier;
+    trial?: boolean;
     className?: string;
 }
 
@@ -14,8 +15,13 @@ export interface PlanBadgeProps {
  * provisioned student never sees this chrome, and if one ever did, the honest
  * answer is what they are, not a plan they cannot buy.
  */
-export const PlanBadge = ({ tier, className = '' }: PlanBadgeProps) => (
-    <Badge tone={tier === 'free' || tier === 'student' ? 'neutral' : 'accent'} className={className}>
-        {PLAN_LABELS[tier]}
-    </Badge>
-);
+export const PlanBadge = ({ tier, trial, className = '' }: PlanBadgeProps) => {
+    const isPaid = tier !== 'free' && tier !== 'student';
+    const trialing = isPaid && trial;
+    const classes = [trialing ? 'bg-rose-100! text-rose-800!' : '', className].filter(Boolean).join(' ');
+    return (
+        <Badge tone={isPaid ? 'accent' : 'neutral'} className={classes}>
+            {trialing ? `${PLAN_LABELS[tier]} · trial` : PLAN_LABELS[tier]}
+        </Badge>
+    );
+};

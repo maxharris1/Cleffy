@@ -117,16 +117,20 @@ describe('Content-Security-Policy', () => {
 });
 
 describe('other security headers', () => {
-    it('sends HSTS, nosniff, a referrer policy and a minimal permissions policy', () => {
+    it('sends HSTS, nosniff, a referrer policy and a permissions policy', () => {
         const headers = globalHeaders();
         expect(headers.get('strict-transport-security')).toMatch(/max-age=\d{8,}/);
         expect(headers.get('x-content-type-options')).toBe('nosniff');
         expect(headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
         expect(headers.get('x-frame-options')).toBe('DENY');
         const permissions = headers.get('permissions-policy') ?? '';
-        for (const feature of ['camera', 'microphone', 'geolocation', 'payment']) {
-            expect(permissions).toContain(`${feature}=()`);
-        }
+        expect(permissions).toContain('camera=(self)');
+        expect(permissions).toContain('microphone=(self)');
+        expect(permissions).toContain('geolocation=()');
+        expect(permissions).toContain('payment=()');
+        expect(permissions).toBe(
+            'camera=(self), microphone=(self), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=(), browsing-topics=()',
+        );
     });
 
     it('names only Permissions-Policy features Chromium recognizes', () => {

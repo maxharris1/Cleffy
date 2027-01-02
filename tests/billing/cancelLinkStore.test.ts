@@ -56,7 +56,7 @@ vi.mock('../../supabase/functions/_shared/rateLimit', () => ({
     },
 }));
 vi.mock('../../supabase/functions/_shared/errorReporting', () => ({ logError: () => undefined }));
-vi.mock('../../supabase/functions/_shared/stripe', () => ({ slotForPrice: () => null }));
+vi.mock('../../supabase/functions/_shared/stripe', () => ({ slotForPrice: () => null, stripeClient: () => null }));
 
 /**
  * The Deno-wired modules, loaded by a path tsc does not follow: their type-only

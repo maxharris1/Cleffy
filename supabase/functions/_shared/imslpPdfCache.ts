@@ -93,9 +93,11 @@ export const withImslpPdfCache = async <T>(
     deps: PdfCacheDeps,
     run: (session: PdfCacheSession) => Promise<T>,
     busy: () => T,
+    initialEntry?: SharedPdfEntry | null,
 ): Promise<T> => {
     const fileId = imslpFileId(filename);
-    let entry = await deps.read(fileId);
+    // Explicit null is a verified miss. Always re-read after a claim.
+    let entry = initialEntry === undefined ? await deps.read(fileId) : initialEntry;
     const token = crypto.randomUUID();
     let claimed = false;
     if (!entry) {

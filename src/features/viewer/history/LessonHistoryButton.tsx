@@ -15,9 +15,13 @@ import { useGhostActionClassName } from '@/ui/onInk';
 interface LessonHistoryButtonProps {
     store: AnnotationStore;
     canRestore: boolean;
+    /** Reveals the score before viewing or replacing its marks (e.g. from the phone lesson tab). */
+    onRevealScore?: () => void;
+    /** Runs after a restore completes so the score's own toolbar and Undo are exposed. */
+    onRestore?: () => void;
 }
 
-export const LessonHistoryButton = ({ store, canRestore }: LessonHistoryButtonProps) => {
+export const LessonHistoryButton = ({ store, canRestore, onRevealScore, onRestore }: LessonHistoryButtonProps) => {
     const [open, setOpen] = useState(false);
     const ghostClassName = useGhostActionClassName();
 
@@ -26,12 +30,23 @@ export const LessonHistoryButton = ({ store, canRestore }: LessonHistoryButtonPr
             <button
                 type="button"
                 title="Lesson history — starting points by day"
-                onClick={() => setOpen(true)}
+                onClick={() => {
+                    onRevealScore?.();
+                    setOpen(true);
+                }}
                 className={ghostClassName}
             >
                 History
             </button>
-            {open ? <LessonHistoryDialog store={store} canRestore={canRestore} onClose={() => setOpen(false)} /> : null}
+            {open ? (
+                <LessonHistoryDialog
+                    store={store}
+                    canRestore={canRestore}
+                    onRevealScore={onRevealScore}
+                    onRestore={onRestore}
+                    onClose={() => setOpen(false)}
+                />
+            ) : null}
         </>
     );
 };
@@ -39,10 +54,14 @@ export const LessonHistoryButton = ({ store, canRestore }: LessonHistoryButtonPr
 const LessonHistoryDialog = ({
     store,
     canRestore,
+    onRevealScore,
+    onRestore,
     onClose,
 }: {
     store: AnnotationStore;
     canRestore: boolean;
+    onRevealScore?: () => void;
+    onRestore?: () => void;
     onClose: () => void;
 }) => {
     const [rows, setRows] = useState<LocalAnnotationSnapshot[] | null>(null);
@@ -78,6 +97,7 @@ const LessonHistoryDialog = ({
                 setError('Snapshot not found');
                 return;
             }
+            onRevealScore?.();
             store.setHistoryOverlay(snap.payload);
             onClose();
         } finally {
@@ -97,6 +117,7 @@ const LessonHistoryDialog = ({
                 return;
             }
             await store.restoreFromSnapshot(snap.payload);
+            onRestore?.();
             // Fired with the close, so the dialog's exit and the toast's
             // entrance read as one hand-off.
             toast.success('Marks restored', {
@@ -112,6 +133,7 @@ const LessonHistoryDialog = ({
     };
 
     const exitView = () => {
+        onRevealScore?.();
         store.setHistoryOverlay(null);
         onClose();
     };

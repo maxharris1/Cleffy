@@ -12,4 +12,9 @@ export const jsonResponse = (body: unknown, status = 200): Response =>
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
 
-export const optionsResponse = (): Response => new Response('ok', { headers: corsHeaders });
+// Cache the browser's method/header permission only. Every POST still
+// passes through the gateway, caller checks, and the original rate limits.
+export const optionsResponse = (maxAgeSeconds?: number): Response =>
+    new Response('ok', {
+        headers: maxAgeSeconds ? { ...corsHeaders, 'Access-Control-Max-Age': String(maxAgeSeconds) } : corsHeaders,
+    });

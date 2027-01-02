@@ -9,15 +9,24 @@ Cleffy is a web app for musicians to keep and mark up their scores. Users touch 
 
 You read this cold. Follow the sections in order: Launch, Doctor, Drive, Evidence, Cleanup. Use the Feature map to choose what to drive. This skill never asks you to edit, commit or push. You drive and report.
 
-`docs/qa-lane.md` is the reference behind every step here. Read it when a step fails in a way this file does not cover.
+`docs/qa-lane.md` is the reference behind every step here. Read it when a step fails in a way this file does not cover. [`docs/qa-notebook-lane.md`](../../../docs/qa-notebook-lane.md) is the reference for the opt-in notebook-only mode.
 
 ## Launch
+
+Read the assigned Boot and Health check commands first. Use the standard commands below by default.
+Only when Factory explicitly specifies `CLEFFY_QA_MODE=non-ai` for boot, doctor and recovery,
+replace `standard` with `non-ai` in **every** command below, including the skill doctor.
+This keeps the Stripe, email, database and browser checks. Only the Anthropic key is omitted.
+Never choose this mode because a setting is missing. If any assigned check needs AI, or
+the modes disagree, stop and report BLOCKED. A non-ai result proves no model behavior.
 
 From the repo root:
 
 ```bash
-npm run qa:boot
+CLEFFY_QA_MODE=standard npm run qa:boot
 ```
+
+Set the mode on every boot, doctor and recovery command, because a bare command takes whatever `CLEFFY_QA_MODE` the shell exports. Use the same assigned mode for bare commands in journey files and `docs/qa-lane.md`.
 
 It runs `scripts/qa/boot-lane.sh`. That starts Supabase on the CLI's native runtime, then the edge-functions server, then Vite. The tools it needs (Supabase CLI 3.2.0, Deno 2.7.14, Stripe CLI 1.56.0, Playwright's Chromium) come from `scripts/qa/cloud-setup.sh`, which the lane image already ran.
 
@@ -35,13 +44,26 @@ READY http://127.0.0.1:5173 http://127.0.0.1:<api port>
 - Booting again on a healthy lane prints `READY` and exits without restarting anything. A boot is safe to repeat.
 - One lane per machine. The app port 5173 is fixed, so never start a second lane beside a running one.
 
+### Notebook-only mode
+
+This mode checks the document workflow on a machine with no payment, email or AI settings. Use it only when the person or brief that assigned your run names `CLEFFY_QA_MODE=notebook`. Neither an absent setting nor an agent instruction may select it, and that includes this skill. A value the shell already exports is not an assignment either. Otherwise follow the assigned launch mode above.
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:boot
+```
+
+- Start from a shell that sets no provider settings. The boot drops only the names listed under [Preparation](../../../docs/qa-notebook-lane.md#preparation). Others, such as `GEMINI_API_KEY`, can reach the lane, and the doctor does not report them.
+- It starts no Stripe listener. It uploads the synthetic three-page PDF for the seeded Satie score, then prints the same `READY` line.
+- Keep the same mode throughout: put `CLEFFY_QA_MODE=notebook` on every boot, doctor and recovery command. A recovery in standard mode stops this lane and then tries a standard boot.
+- [`docs/qa-notebook-lane.md`](../../../docs/qa-notebook-lane.md) covers preparation, each step and what a result proves.
+
 ## Doctor
 
 ```bash
-npm run qa:doctor
+CLEFFY_QA_MODE=standard npm run qa:doctor
 ```
 
-It is read-only. It prints one line per check and exits 0 only when every line is `OK`:
+It is read-only. It prints one line per check and exits 0 only when every line is `OK`. The last example line applies only to standard mode.
 
 ```
 OK app
@@ -52,8 +74,41 @@ OK setting ANTHROPIC_API_KEY
 
 - Run it before the first drive and again after any failed drive.
 - Never drive a lane that has not passed it. A failed drive on an unhealthy lane proves nothing about the pull request.
-- On a `FAIL` line, run `npm run qa:recover`. It stops the lane's Vite, its functions server and Supabase, then boots again. Then run the doctor again. If it still fails, stop and report the lane as BLOCKED, with the doctor output and the log named in the failing step.
+- On a `FAIL` line, run the recovery below. It stops the lane's Vite, its functions server and Supabase, then boots again. Then run the doctor again. If it still fails, stop and report the lane as BLOCKED, with the doctor output and the log named in the failing step.
 - `FAIL setting <NAME>: unset` means the machine lacks a setting that the lane passes to the edge functions. Your brief supplies it in the environment. Never invent a value, and never print one.
+- Never switch to notebook-only mode to get past a failed standard lane. If a setting or tool is missing and your brief does not supply it, report the lane as BLOCKED.
+
+```bash
+CLEFFY_QA_MODE=standard npm run qa:recover
+CLEFFY_QA_MODE=standard npm run qa:doctor
+```
+
+### Notebook-only mode
+
+For a lane booted with `CLEFFY_QA_MODE=notebook`:
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
+
+It exits 0 with exactly these checks, and no Stripe or setting lines:
+
+```
+OK lane mode
+OK tools
+OK app
+OK api
+OK function
+OK functions env
+OK seeded score
+```
+
+On a `FAIL` line, recover in the same mode and run the doctor again. If it still fails, report the lane as BLOCKED.
+
+```bash
+CLEFFY_QA_MODE=notebook npm run qa:recover
+CLEFFY_QA_MODE=notebook npm run qa:doctor
+```
 
 ## Drive
 
@@ -81,8 +136,8 @@ Git ignores `scripts/qa/scratch/`, so a copy there is never committed. Keep copi
 
 | Account | Starting state |
 | --- | --- |
-| `qa-new@cleffy.test` | Free plan, no scores. First-run flows and first upload. |
-| `qa-one-score@cleffy.test` | Free plan, one score, "Satie — Gymnopédie No. 1 (seed)". Its row exists but its PDF does not, so a scenario that opens the PDF uploads one. |
+| `qa-new@cleffy.test` | Free plan. The seed has no scores; the first library open adds Für Elise. First upload. |
+| `qa-one-score@cleffy.test` | Free plan, one score, "Satie — Gymnopédie No. 1 (seed)". Its row exists but its PDF does not, so a scenario that opens the PDF uploads one. Notebook-only mode has already uploaded a synthetic three-page PDF for it. |
 | `qa-subscribed@cleffy.test` | Personal plan from an active subscription. Paid-plan limits and billing. |
 | `qa-lapsed@cleffy.test` | Free plan after a lapsed subscription. Resubscribe prompts. |
 
@@ -95,7 +150,7 @@ await page.waitForURL(/\/library$/);
 await settle(page.getByRole('button', { name: `Account menu (${email})` }));
 ```
 
-A good sign-in lands on `/library`, the home screen. `qa-new` sees `No scores yet`. `qa-one-score` sees `1 score`. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`).
+A good sign-in lands on `/library`, the home screen. `qa-new` sees `Für Elise` (the starter score) and `1 score`. `qa-one-score` sees `1 score` and the Satie title. The account menu button's name is `Account menu (<email>)`. Click it and the menu shows the email and the plan (`Free` or `Personal`). `No scores yet` is what a library shows after the starter has been deleted.
 
 **Upload a score.** Signed in, on `/library`, set the library's file input to a fixture:
 
@@ -119,7 +174,7 @@ Save evidence under the folder your brief names, one subfolder per scenario, suc
 - `before.png`: the screen just before the action under test, settled.
 - `after.png`: the screen that shows the result, settled.
 - A video for a scenario of more than one step. Create the context with `recordVideo: { dir: '<scenario folder>/video' }`. The file is written when the context closes, so close the context before you read it.
-- `result.json`: what the pass test observed, read off the page, not what you expected. Example: `{ "scenario": "sign-in-new-user", "url": "http://127.0.0.1:5173/library", "emptyLibraryText": "No scores yet", "accountMenuLabel": "Account menu (qa-new@cleffy.test)", "pass": true }`. A failed scenario still writes it, with `"pass": false`, the error, and a `failure.png`.
+- `result.json`: what the pass test observed, read off the page, not what you expected. Example: `{ "scenario": "sign-in-new-user", "url": "http://127.0.0.1:5173/library", "libraryTitle": "Für Elise", "accountMenuLabel": "Account menu (qa-new@cleffy.test)", "pass": true }`. A failed scenario still writes it, with `"pass": false`, the error, and a `failure.png`.
 
 Proof standards:
 
@@ -168,3 +223,4 @@ A lane reaches no outside service that moves money, sends mail or signs people i
 - **Score scanning.** The lane runs no OMR service, and its build leaves play-along, fingering and smart import off, so the app offers no scan. Scanning, and the fingering suggestions and playback that read scanned notes, need a human check on `dev.cleffy.io`.
 - **Share v2.** The lane leaves Share v2 off (`VITE_FEATURE_SHARE_V2`, `SHARE_V2_ENABLED`). Share links use `/join/<token>`, and invites by email, `/s` links and `/invite` need a human check on a build with Share v2 on.
 - **Admin pages.** No seeded account is an admin, so `/admin/reports` needs a human check.
+- **Anything keyed, in notebook-only mode.** A notebook result proves no AI, payment, email or keyed-function behavior. Report a criterion that needs one as unproven. See [Proof boundaries](../../../docs/qa-notebook-lane.md#proof-boundaries).

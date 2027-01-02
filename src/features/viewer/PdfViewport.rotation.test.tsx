@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { tinyScore } from '@/features/playback/fixtures/tinyScore';
+import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
+import { playheadRect } from '@/features/playback/PlayheadController';
 import { computeDocumentLayout, SM_BREAKPOINT } from '@/features/viewer/geometry';
 import { PdfViewport } from '@/features/viewer/PdfViewport';
 import { useViewerStore } from '@/state/store';
@@ -15,9 +18,12 @@ let pageSizes = LANDSCAPE_PAGES;
 vi.mock('@/features/viewer/pdf/pdfContext', () => ({
     usePdf: () => ({ doc: {}, pageSizes, status: 'ready', error: null }),
 }));
-vi.mock('@/features/viewer/pdf/PageView', () => ({ PageView: () => null }));
+vi.mock('@/features/viewer/pdf/PageView', () => ({
+    PageView: ({ pageIndex }: { pageIndex: number }) => <canvas data-testid={`page-${pageIndex}`} />,
+}));
 
 const viewport = { width: 390, height: 620 };
+let wideToolbarHeight = 54;
 const resizeCallbacks: ResizeObserverCallback[] = [];
 
 const resizeTo = (width: number, height: number) => {
@@ -49,6 +55,7 @@ beforeEach(() => {
     pageSizes = LANDSCAPE_PAGES;
     viewport.width = 390;
     viewport.height = 620;
+    wideToolbarHeight = 54;
     resizeCallbacks.length = 0;
     vi.stubGlobal(
         'ResizeObserver',
@@ -64,10 +71,13 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewport.width);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewport.height);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.className.includes('h-[var(--safe-bottom)]')) {
+            return DOMRect.fromRect({ x: 0, y: viewport.height, width: viewport.width, height: 0 });
+        }
         if (this.hasAttribute('data-ui-overlay') && this.querySelector('button[aria-label="Pen"]') !== null) {
             return viewport.width < SM_BREAKPOINT
                 ? DOMRect.fromRect({ x: 0, y: viewport.height - 12 - 54, width: viewport.width, height: 54 })
-                : DOMRect.fromRect({ x: 0, y: 12, width: viewport.width, height: 54 });
+                : DOMRect.fromRect({ x: 0, y: 12, width: viewport.width, height: wideToolbarHeight });
         }
         return DOMRect.fromRect({ x: 0, y: 0, ...viewport });
     });
@@ -79,6 +89,35 @@ afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe('PdfViewport during a transient empty measurement', () => {
+    it('waits for real dimensions on first mount', async () => {
+        viewport.height = 0;
+        render(<PdfViewport docId="initially-hidden" readOnly />);
+        expect(screen.queryByTestId('page-0')).toBeNull();
+        resizeTo(390, 620);
+        expect(await screen.findByTestId('page-0')).toBeVisible();
+    });
+
+    it('retains the painted canvas across empty sizes and handles the next real resize', async () => {
+        render(<PdfViewport docId="transient-resize" readOnly />);
+        const first = await screen.findByTestId('page-0');
+        const initial = useViewerStore.getState().view;
+        for (const [width, height] of [
+            [0, 620],
+            [390, 0],
+            [0, 0],
+            [390, 620],
+        ] as const) {
+            resizeTo(width, height);
+            expect(screen.getByTestId('page-0')).toBe(first);
+            expect(useViewerStore.getState().view).toEqual(initial);
+        }
+        resizeTo(844, 320);
+        await waitFor(() => expect(useViewerStore.getState().view.scale).not.toBe(initial.scale));
+        expectPageInScoreArea(0);
+    });
 });
 
 describe('PdfViewport rotating a phone into two pages', () => {
@@ -176,5 +215,73 @@ describe('PdfViewport rotating a phone into two pages', () => {
             expectPageInScoreArea(2);
             expect(pageBounds(2).top).toBeGreaterThan(0);
         });
+    });
+});
+
+describe('PdfViewport rotating a phone while playing', () => {
+    const TICK = 480;
+    const COVERED_TOP = 120;
+
+    afterEach(() => useViewerStore.getState().resetPlayback());
+
+    const rotateWhilePlaying = () => {
+        const frames = new Map<number, FrameRequestCallback>();
+        let nextId = 0;
+        let now = 10_000;
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+            nextId += 1;
+            frames.set(nextId, callback);
+            return nextId;
+        });
+        vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+        vi.spyOn(performance, 'now').mockImplementation(() => now);
+        const advance = (ms: number) => {
+            now += ms;
+            act(() => {
+                const due = [...frames.values()];
+                frames.clear();
+                due.forEach((callback) => callback(now));
+            });
+        };
+        const playback = {
+            score: tinyScore,
+            getEngine: () => ({ getPositionTicks: () => TICK }) as unknown as PlaybackEngine,
+        };
+        const viewer = (noticeInset: number) => (
+            <PdfViewport docId="doc-rotate-playing" noticeInset={noticeInset} playback={playback} />
+        );
+        const { rerender } = render(viewer(0));
+        advance(0);
+        act(() => useViewerStore.getState().setPlaybackStatus('playing'));
+        advance(10_000);
+        resizeTo(844, 320);
+        advance(16);
+        return { advance, showNotice: (inset: number) => rerender(viewer(inset)) };
+    };
+
+    const systemTop = () => {
+        const rect = playheadRect(tinyScore, TICK)!;
+        const { top, bottom } = pageBounds(rect.pageIndex);
+        return top + rect.y0 * (bottom - top);
+    };
+
+    it('leaves the music in place when a notice arrives on the next frame', () => {
+        const { advance, showNotice } = rotateWhilePlaying();
+        const { view } = useViewerStore.getState();
+        expect(systemTop()).toBeLessThan(COVERED_TOP);
+        showNotice(COVERED_TOP);
+        advance(16);
+        advance(400);
+        expect(useViewerStore.getState().view).toEqual(view);
+    });
+
+    it('moves the music clear of a toolbar that wraps on the next frame', () => {
+        const { advance } = rotateWhilePlaying();
+        expect(systemTop()).toBeLessThan(COVERED_TOP);
+        wideToolbarHeight = COVERED_TOP - 12;
+        resizeTo(844, 320);
+        advance(16);
+        advance(400);
+        expect(systemTop()).toBeGreaterThanOrEqual(COVERED_TOP);
     });
 });

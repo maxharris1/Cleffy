@@ -98,6 +98,8 @@ export interface Annotation {
     deletedAt: string | null;
     /** Server-assigned monotonic sequence (sync watermark); 0 while local-only. */
     seq: number;
+    /** Set only on lesson page strokes; score strokes omit the key. */
+    lessonPageId?: string;
 }
 
 export const isTextPayload = (payload: AnnotationPayload): payload is TextPayload => {

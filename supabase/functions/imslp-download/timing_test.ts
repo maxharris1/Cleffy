@@ -317,6 +317,7 @@ const supabaseRoutes = (overrides: Record<string, Route>): Record<string, Route>
     'POST /rest/v1/rpc/check_edge_rate_limit': () => ({ ok: true }),
     'GET /auth/v1/user': () => ({ id: USER_ID, aud: 'authenticated', app_metadata: {}, user_metadata: {} }),
     'POST /rest/v1/rpc/can_import_imslp': () => true,
+    'POST /rest/v1/rpc/imslp_import_preflight': () => ({ rate: { ok: true }, pending: false, snapshot: null }),
     'POST /rest/v1/rpc/account_deletion_pending': () => false,
     'GET /rest/v1/imslp_pdf_cache': () => [],
     'GET /rest/v1/imslp_work_editions_cache': () => [],
@@ -441,6 +442,10 @@ Deno.test('the registered handler times the PDF hash, upload and publication as 
                     advance(1);
                     return null;
                 },
+                'POST /storage/v1/object/sign': () => {
+                    advance(13);
+                    return { signedURL: '/object/sign/scores/shared.pdf?token=signing-test' };
+                },
             }),
             { create: true, title: 'Etude' },
         );
@@ -448,6 +453,9 @@ Deno.test('the registered handler times the PDF hash, upload and publication as 
         assert(header.includes('hash_upload_pub;dur=102.0'), header);
         const log = assertSafeSingleLine(lines);
         same((log.spans as Record<string, number>).hash_upload_pub, 102, 'logged hash_upload_pub');
+        same((log.spans as Record<string, number>).url_sign, 13, 'logged signing duration');
+        assert(header.includes('url_sign;dur=13.0'), header);
+        assert(!header.includes('signing-test') && !lines[0]!.includes('signing-test'));
         same(log.cacheHit, false, 'cache miss');
     } finally {
         performance.now = realNow;

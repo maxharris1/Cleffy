@@ -116,4 +116,35 @@ describe('LessonHistoryButton', () => {
         );
         expect(screen.getByRole('button', { name: 'History' })).toHaveClass('text-[15px]!', 'font-medium!');
     });
+
+    it('notifies the viewer to reveal the score on open/view and on confirmed restore', async () => {
+        const onRevealScore = vi.fn();
+        const onRestore = vi.fn();
+        const store = storeWith(vi.fn(async () => undefined));
+        render(<LessonHistoryButton store={store} canRestore onRevealScore={onRevealScore} onRestore={onRestore} />);
+
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', { name: 'History' }));
+        expect(onRevealScore).toHaveBeenCalledTimes(1);
+
+        await user.click(await screen.findByRole('button', { name: 'View' }));
+        await waitFor(() => expect(store.setHistoryOverlay).toHaveBeenCalledWith([]));
+        expect(onRevealScore).toHaveBeenCalledTimes(2);
+        expect(onRestore).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'History' }));
+        await user.click(await screen.findByRole('button', { name: 'Restore' }));
+        const cancelDialog = await screen.findByRole('alertdialog');
+        await user.click(
+            [...cancelDialog.querySelectorAll('button')].find((b) => b.textContent === 'Cancel') as HTMLButtonElement,
+        );
+        expect(onRestore).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Restore' }));
+        const confirmDialog = await screen.findByRole('alertdialog');
+        await user.click(
+            [...confirmDialog.querySelectorAll('button')].find((b) => b.textContent === 'Restore') as HTMLButtonElement,
+        );
+        await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+    });
 });

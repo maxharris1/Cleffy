@@ -49,12 +49,12 @@ const tagMapFrom = (rows: Array<{ document_id: string; tag_id: string }>): Map<s
     return map;
 };
 
-const cacheBootstrap = async (userId: string, boot: LibraryBootstrap): Promise<void> => {
+const cacheBootstrap = async (userId: string, boot: LibraryBootstrap, dispatchedAt: number): Promise<void> => {
     const now = new Date().toISOString();
     writeHotEntitlements(userId, boot.entitlements);
     await Promise.all([
         getDb().entitlements.put({ userId, entitlements: boot.entitlements, cachedAt: now }),
-        writeCachedLibraryList(userId, boot, boot.fetchedAtEpoch),
+        writeCachedLibraryList(userId, boot, boot.fetchedAtEpoch, dispatchedAt),
     ]);
 };
 
@@ -75,14 +75,15 @@ export interface LibraryListSnapshot {
  * `incomingEpoch` is libraryMutationEpoch() at the caller's decision to write
  * (dispatch-time for bootstrap, commit-time for persist/prepend). The put
  * runs in an explicit readwrite transaction: it refuses if the epoch has
- * moved since then, or if a newer generation is already stored — so a
- * detached bootstrap cannot clobber a post-edit snapshot, and a stale
- * persist cannot wipe a prepend.
+ * moved since then. Epochs start over on every page load, so they cannot
+ * order stored snapshots across reloads. Compare a network request's dispatch
+ * time to the stored write time to protect edits committed by another tab.
  */
 export const writeCachedLibraryList = async (
     userId: string,
     snapshot: LibraryListSnapshot,
     incomingEpoch: number = libraryMutationEpoch(),
+    dispatchedAt?: number,
 ): Promise<void> => {
     const db = getDb();
     let wrote = false;
@@ -90,9 +91,11 @@ export const writeCachedLibraryList = async (
         if (libraryMutationEpoch() !== incomingEpoch) {
             return;
         }
-        const existing = await db.libraryList.get(userId);
-        if ((existing?.writtenAtEpoch ?? 0) > incomingEpoch) {
-            return;
+        if (dispatchedAt !== undefined) {
+            const existing = await db.libraryList.get(userId);
+            const savedAt = existing && Date.parse(existing.cachedAt);
+            // A clock change must not pin a future-dated row forever.
+            if (savedAt !== undefined && savedAt > dispatchedAt && savedAt <= Date.now()) return;
         }
         // Re-check immediately before put: a mutation can land after the
         // get() yield, and a stale bootstrap must not persist over it.
@@ -107,7 +110,6 @@ export const writeCachedLibraryList = async (
             tags: snapshot.tags,
             documentTags: [...snapshot.documentTags.entries()],
             cachedAt: new Date().toISOString(),
-            writtenAtEpoch: incomingEpoch,
         });
         wrote = true;
     });
@@ -181,6 +183,7 @@ export const readCachedLibraryList = async (userId: string): Promise<LibraryList
 
 const fetchBootstrap = async (userId: string): Promise<LibraryBootstrap> => {
     const epochAtFetch = libraryMutationEpoch();
+    const dispatchedAt = Date.now();
     const { data, error } = await getSupabase().rpc('library_bootstrap');
     if (error || !data) {
         throw new Error(error?.message ?? 'library_bootstrap returned nothing');
@@ -205,7 +208,7 @@ const fetchBootstrap = async (userId: string): Promise<LibraryBootstrap> => {
     // before applying — but do not persist it over their newer state.
     // Detached: the page paints from the payload now, not after two Dexie puts.
     if (libraryMutationEpoch() === epochAtFetch) {
-        void cacheBootstrap(userId, boot).catch(() => undefined);
+        void cacheBootstrap(userId, boot, dispatchedAt).catch(() => undefined);
     }
     return boot;
 };

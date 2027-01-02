@@ -13,9 +13,11 @@ afterEach(() => {
 });
 
 describe('parseAuthNext', () => {
-    it('allows library and assignments and rejects everything else', () => {
+    it('allows library, assignments and gift and rejects everything else', () => {
         expect(parseAuthNext('/library')).toBe('/library');
         expect(parseAuthNext('/assignments')).toBe('/assignments');
+        expect(parseAuthNext('/gift')).toBe('/gift');
+        expect(parseAuthNext('/gift?token=x')).toBe('/library');
         expect(parseAuthNext(null)).toBe('/library');
         expect(parseAuthNext('https://evil.example/')).toBe('/library');
         expect(parseAuthNext('//evil.example')).toBe('/library');
@@ -27,6 +29,7 @@ describe('loginPathWithNext', () => {
     it('encodes the next path on /login', () => {
         expect(loginPathWithNext('/library')).toBe('/login?next=%2Flibrary');
         expect(loginPathWithNext('/assignments')).toBe('/login?next=%2Fassignments');
+        expect(loginPathWithNext('/gift')).toBe('/login?next=%2Fgift');
     });
 });
 

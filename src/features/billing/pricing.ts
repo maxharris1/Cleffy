@@ -4,10 +4,16 @@ import type { BillingTier, EffectiveTier } from '@/types/database';
 
 import {
     formatMoney,
+    formatTrialDate,
     PLAN_PRICES,
+    purchaseTermsFor,
     TAX_INCLUSIVE,
+    TRIAL_DAYS,
+    trialEndsOnFor,
+    trialTaxPhrase,
     type Currency,
     type PlanSlot,
+    type PurchaseTerms,
 } from '../../../supabase/functions/_shared/billingTerms';
 
 export type { Currency, PlanSlot };
@@ -177,7 +183,7 @@ export const tierCards = (flags: TierCardFlags): TierCard[] => {
                 ...(playalong ? ['3 play-along analyses a month'] : []),
                 '2 imports a month from Find a score',
                 `5 ${aiReads} a month`,
-                '1 PDF export a month',
+                '10 PDF exports a month',
                 fingering ? 'Unlimited annotation and fingering tools' : 'Unlimited annotation',
             ],
         },
@@ -281,6 +287,13 @@ export const priceFor = (
         : paid('teacherAnnual', prices.teacherAnnual, currency, 'per year', 'Two months free');
 };
 
+export const trialSummary = (terms: PurchaseTerms) => {
+    const renewal = `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}`;
+    return terms.interval === 'month'
+        ? `Free until ${formatTrialDate(trialEndsOnFor())}, then ${renewal}. Cancel before then and you pay nothing.`
+        : `Free for ${TRIAL_DAYS} days, then ${renewal}.`;
+};
+
 /** The Founding Teacher price -- a second annual price on the Teacher product. */
 export const foundingPrice = (currency: Currency = 'usd'): PriceDisplay | null => {
     if (!isFoundingOfferEnabled()) {
@@ -308,3 +321,45 @@ export const TIER_LABELS: Record<BillingTier, string> = {
 };
 
 export const PLAN_LABELS: Record<EffectiveTier, string> = { ...TIER_LABELS, student: 'Student' };
+
+const teacherSlotFor = (interval: BillingInterval): PlanSlot =>
+    interval === 'monthly' ? 'teacherMonthly' : 'teacherAnnual';
+
+export const billingIntervalForPriceId = (priceId: string | null | undefined): BillingInterval | null => {
+    if (!priceId) {
+        return null;
+    }
+    const prices = stripePrices();
+    if (priceId === prices.teacherMonthly) {
+        return 'monthly';
+    }
+    if (priceId === prices.teacherAnnual) {
+        return 'annual';
+    }
+    const vars = priceVars();
+    const matches = (entry: PriceVars) =>
+        nonEmpty(entry.explicit) === priceId || nonEmpty(entry.live) === priceId || nonEmpty(entry.test) === priceId;
+    if (matches(vars.TEACHER_MONTHLY)) {
+        return 'monthly';
+    }
+    if (matches(vars.TEACHER_ANNUAL)) {
+        return 'annual';
+    }
+    return null;
+};
+
+export const formatTrialCharge = (
+    interval: BillingInterval,
+    currency: Currency = 'usd',
+    cardLast4?: string | null,
+): string => {
+    const terms = purchaseTermsFor(teacherSlotFor(interval), currency);
+    const last4 = cardLast4?.trim() ?? '';
+    const cardSuffix = /^\d{4}$/.test(last4) ? ` to the card ending ${last4}` : '';
+    return `${terms.price} a ${terms.interval} ${trialTaxPhrase(terms)}${cardSuffix}`;
+};
+
+export const formatTrialBannerPrice = (interval: BillingInterval, currency: Currency = 'usd'): string => {
+    const terms = purchaseTermsFor(teacherSlotFor(interval), currency);
+    return `${terms.price} ${trialTaxPhrase(terms)}`;
+};

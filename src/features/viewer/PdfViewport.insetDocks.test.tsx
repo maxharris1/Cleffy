@@ -308,3 +308,28 @@ describe('PdfViewport at the end of the score with SignedOutInkNotice and DemoVa
         },
     );
 });
+
+describe('PdfViewport inset change after a settled dock growth left the end (#486)', () => {
+    it.each([true, false])(
+        'keeps the reading position when the inset grows after a dock moved the end past the view (reducedMotion %s)',
+        async (reducedMotion) => {
+            stubAnimate({ reducedMotion });
+            const { rerender } = await mountAtEnd('doc-anchor-after-dock', 0);
+            harness.changeInset(17, 'toolbar-first', 'batched');
+            harness.flushFrames(30);
+            const before = scrollY();
+            expect(nextButton()).toBeDisabled();
+
+            rerender(withDock('doc-anchor-after-dock', true));
+            harness.flushFrames(30);
+            expect(scrollY()).toBeCloseTo(before, 3);
+            expect(nextButton()).toBeEnabled();
+
+            harness.changeInset(SAFE_BOTTOM_PX, 'toolbar-first', 'batched');
+            harness.flushFrames(30);
+
+            expect(scrollY()).toBeCloseTo(before, 3);
+            expect(nextButton()).toBeEnabled();
+        },
+    );
+});
