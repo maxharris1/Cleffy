@@ -2,10 +2,20 @@
 // Rebuilds the PDF with cleanup patches (and stripped, now-native PDF
 // annotations) off the main thread — same worker shape as exportWorker.
 
-import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFRef } from 'pdf-lib';
+import {
+    degrees,
+    PDFArray,
+    PDFDict,
+    PDFDocument,
+    PDFName,
+    PDFNumber,
+    PDFRef,
+    type PDFObject,
+    type PDFPage,
+} from 'pdf-lib';
 
 import { normalizeRotation } from '@/features/export/pdfMapping';
-import { computePatchPlacement } from '@/features/import/rebuildPlacement';
+import { computePatchPlacement, resolveVisibleBox, type PdfBox } from '@/features/import/rebuildPlacement';
 
 export type RebuildPatchMsg =
     | {
@@ -74,7 +84,35 @@ const rectOfDict = (dict: PDFDict): [number, number, number, number] | null => {
 const rectsMatch = (a: [number, number, number, number], b: [number, number, number, number]): boolean =>
     a.every((v, i) => Math.abs(v - (b[i] ?? 0)) <= RECT_EPSILON);
 
-const rebuild = async ({ bytes, patches, stripAnnots }: RebuildRequest): Promise<Uint8Array> => {
+/**
+ * Nearest own or inherited page entry. An explicit null ends the search, as in
+ * PDF.js; pdf-lib's getInheritableAttribute skips it and returns the parent's value.
+ */
+const readInherited = (page: PDFPage, name: 'MediaBox' | 'CropBox' | 'Rotate'): PDFObject | undefined => {
+    const entries: PDFObject[] = [];
+    page.node.ascend((node) => {
+        const entry = node.get(PDFName.of(name), true);
+        if (entry) {
+            entries.push(entry);
+        }
+    });
+    return page.doc.context.lookup(entries[0]);
+};
+
+/** Own or inherited page box. pdf-lib's own box accessors throw on malformed entries, which PDF.js ignores. */
+const readPageBox = (page: PDFPage, name: 'MediaBox' | 'CropBox'): PdfBox | undefined => {
+    const box = readInherited(page, name);
+    if (!(box instanceof PDFArray) || box.size() !== 4) {
+        return undefined;
+    }
+    const [x1, y1, x2, y2] = box.asArray().map((_, i) => {
+        const value = box.lookup(i);
+        return value instanceof PDFNumber ? value.asNumber() : NaN;
+    }) as [number, number, number, number];
+    return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+};
+
+export const rebuild = async ({ bytes, patches, stripAnnots }: RebuildRequest): Promise<Uint8Array> => {
     // Some IMSLP scans are owner-password encrypted; loading still works.
     const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
     const pages = doc.getPages();
@@ -124,9 +162,10 @@ const rebuild = async ({ bytes, patches, stripAnnots }: RebuildRequest): Promise
             continue;
         }
         const image = await doc.embedPng('png' in patch ? patch.png : await encodePatchPng(patch));
-        const rot = normalizeRotation(page.getRotation().angle);
-        const { width: pw, height: ph } = page.getSize();
-        const placement = computePatchPlacement(rot, pw, ph, patch.bboxNorm);
+        const rotate = readInherited(page, 'Rotate');
+        const rot = normalizeRotation(rotate instanceof PDFNumber ? rotate.asNumber() : 0);
+        const visibleBox = resolveVisibleBox(readPageBox(page, 'MediaBox'), readPageBox(page, 'CropBox'));
+        const placement = computePatchPlacement(rot, visibleBox, patch.bboxNorm);
         page.drawImage(image, {
             x: placement.x,
             y: placement.y,
@@ -144,15 +183,20 @@ const rebuild = async ({ bytes, patches, stripAnnots }: RebuildRequest): Promise
     return out;
 };
 
-self.onmessage = (event: MessageEvent<RebuildRequest>) => {
-    void (async () => {
-        try {
-            const bytes = await rebuild(event.data);
-            const response: RebuildResponse = { ok: true, bytes };
-            (self as unknown as Worker).postMessage(response, [bytes.buffer as ArrayBuffer]);
-        } catch (err) {
-            const response: RebuildResponse = { ok: false, error: err instanceof Error ? err.message : String(err) };
-            (self as unknown as Worker).postMessage(response);
-        }
-    })();
-};
+if (typeof self !== 'undefined') {
+    self.onmessage = (event: MessageEvent<RebuildRequest>) => {
+        void (async () => {
+            try {
+                const bytes = await rebuild(event.data);
+                const response: RebuildResponse = { ok: true, bytes };
+                (self as unknown as Worker).postMessage(response, [bytes.buffer as ArrayBuffer]);
+            } catch (err) {
+                const response: RebuildResponse = {
+                    ok: false,
+                    error: err instanceof Error ? err.message : String(err),
+                };
+                (self as unknown as Worker).postMessage(response);
+            }
+        })();
+    };
+}
