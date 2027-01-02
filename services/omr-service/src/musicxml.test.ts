@@ -2446,6 +2446,186 @@ describe('explicit ties across overfull bars', () => {
     });
 });
 
+describe('tie stops that play again', () => {
+    const CODE = 'check_tie_stop';
+    const START = '<tie type="start"/>';
+    const STOP = '<tie type="stop"/>';
+    const attrs = (beats: number, beatType: number): string =>
+        `<attributes><divisions>480</divisions><time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time><staves>1</staves></attributes>`;
+    const TWO_FOUR = attrs(2, 4);
+    const GRAND = TWO_FOUR.replace('<staves>1<', '<staves>2<');
+    const rest = (duration: number): string => `<note><rest/><duration>${duration}</duration><voice>1</voice></note>`;
+    const tone = (
+        step: string,
+        duration: number,
+        { tie = '', octave = 4, voice = 1, staff = 1, chord = '', mark = '' } = {},
+    ): string =>
+        `<note>${chord}<pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration>${tie}<voice>${voice}</voice><staff>${staff}</staff>${mark}</note>`;
+    const bars = (...inner: string[]): string =>
+        inner.map((music, i) => `<measure number="${i + 1}">${music}</measure>`).join('');
+    const flags = (warnings: readonly string[]): string[] => warnings.filter((code) => code === CODE);
+
+    const stopBar = tone('C', 480, { tie: STOP }) + rest(480);
+    const reproduction = bars(TWO_FOUR + rest(960), stopBar);
+    const severalBars = bars(
+        TWO_FOUR + rest(960),
+        stopBar,
+        tone('E', 480, { tie: STOP }) + tone('E', 480),
+        tone('G', 960, { tie: STOP }),
+    );
+    const held = TWO_FOUR + rest(480) + tone('C', 480, { tie: START });
+
+    it.each([
+        ['with no start', wrap(reproduction), [[960, 60]]],
+        [
+            'in several bars',
+            wrap(severalBars),
+            [
+                [960, 60],
+                [1920, 64],
+                [2400, 64],
+                [2880, 67],
+            ],
+        ],
+        [
+            'after a start on another pitch',
+            wrap(bars(TWO_FOUR + rest(480) + tone('D', 480, { tie: START }), stopBar)),
+            [
+                [480, 62],
+                [960, 60],
+            ],
+        ],
+        [
+            'on one note of a chord',
+            wrap(bars(held, tone('C', 960, { tie: STOP }) + tone('E', 960, { tie: STOP, chord: '<chord/>' }))),
+            [
+                [480, 60],
+                [960, 64],
+            ],
+        ],
+        [
+            'in the second part',
+            wrap(
+                bars(TWO_FOUR + tone('C', 960, { octave: 5 }), tone('D', 960, { octave: 5 })),
+                `<part id="P2">${bars(TWO_FOUR + rest(960), tone('C', 960, { tie: STOP, octave: 3 }))}</part>`,
+            ),
+            [
+                [0, 72],
+                [960, 74],
+                [960, 48],
+            ],
+        ],
+        [
+            'in 5/8',
+            wrap(bars(attrs(5, 8) + rest(1200), tone('C', 720, { tie: STOP }) + tone('D', 480))),
+            [
+                [1200, 60],
+                [1920, 62],
+            ],
+        ],
+        [
+            'beside a sound that rules a da capo out',
+            wrap(bars(TWO_FOUR + rest(960), `<sound dacapo="no"/>${stopBar}`)),
+            [[960, 60]],
+        ],
+    ])('flags a stop %s once', (_, xml, attacks) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map((n) => [n.t, n.p])).toEqual(attacks);
+        expect(flags(score.warnings)).toEqual([CODE]);
+        expect(flags(buildScoreData(score, null).warnings)).toEqual([CODE]);
+    });
+
+    it.each([
+        ['one reattack', reproduction, [{ t: 960, d: plain(480), p: 60, h: 0 }], 1920],
+        [
+            'reattacks in several bars',
+            severalBars.replace(
+                '<measure number="2">',
+                '<measure number="2"><direction><direction-type><dynamics><f/></dynamics></direction-type></direction>',
+            ),
+            [
+                { t: 960, d: plain(480), p: 60, h: 0, v: 0.82 },
+                { t: 1920, d: plain(480), p: 64, h: 0, v: 0.82 },
+                { t: 2400, d: plain(480), p: 64, h: 0, v: 0.82 },
+                { t: 2880, d: plain(960), p: 67, h: 0, v: 0.82 },
+            ],
+            3840,
+        ],
+    ])('only adds the warning to %s', (_, music, notes, totalTicks) => {
+        const score = parseMusicXmlString(wrap(music));
+        for (const read of [score, buildScoreData(score, null)]) {
+            expect(read.notes).toEqual(notes);
+            expect(read.totalTicks).toBe(totalTicks);
+        }
+        expect(score.warnings).toEqual(['single_staff_all_rh', CODE]);
+        expect(buildScoreData(score, null).warnings).toEqual(['single_staff_all_rh', CODE, 'no_geometry']);
+    });
+
+    it.each([
+        ['a matched tie', bars(held, stopBar)],
+        ['a tie that changes voice', bars(held, tone('C', 960, { tie: STOP, voice: 2 }))],
+        [
+            'a tie that changes staff',
+            bars(GRAND + rest(480) + tone('C', 480, { tie: START }), tone('C', 960, { tie: STOP, voice: 5, staff: 2 })),
+        ],
+        ['a start left open', bars(held, rest(960))],
+        [
+            'a tie that is only notated',
+            bars(TWO_FOUR + rest(960), tone('C', 960, { mark: '<notations><tied type="stop"/></notations>' })),
+        ],
+        [
+            'a grace note',
+            bars(
+                TWO_FOUR + rest(960),
+                `<note><grace/><pitch><step>C</step><octave>4</octave></pitch>${STOP}<voice>1</voice></note>${tone('D', 960)}`,
+            ),
+        ],
+        ['a stop in the opening bar, which may continue the page before', bars(TWO_FOUR + stopBar, rest(960))],
+        ['an ordinary repeated pitch', bars(TWO_FOUR + rest(480) + tone('C', 480), tone('C', 960))],
+    ])('stays quiet for %s', (_, music) => {
+        const score = parseMusicXmlString(wrap(music));
+        expect(score.notes.length).toBeGreaterThan(0);
+        expect(flags(score.warnings)).toEqual([]);
+    });
+
+    const direction = (inner: string): string => `<direction><direction-type>${inner}</direction-type></direction>`;
+    const withMark = (mark: string): string => wrap(bars(TWO_FOUR + rest(960), stopBar + mark));
+    it.each([
+        ['a repeat', withMark('<barline location="right"><repeat direction="backward"/></barline>')],
+        ['an ending', withMark('<barline location="right"><ending number="1" type="stop"/></barline>')],
+        [
+            'a measure repeat',
+            withMark(
+                '<attributes><measure-style><measure-repeat type="start">1</measure-repeat></measure-style></attributes>',
+            ),
+        ],
+        ['a segno', withMark(direction('<segno/>'))],
+        ['a coda', withMark(direction('<coda/>'))],
+        ...[
+            'dacapo="yes"',
+            'dalsegno="a"',
+            'segno="a"',
+            'tocoda="a"',
+            'coda="a"',
+            'fine="yes"',
+            'forward-repeat="yes"',
+            'time-only="1"',
+        ].map((jump) => [`a sound with ${jump}`, withMark(`<sound ${jump}/>`)]),
+        ['a tie with time-only', wrap(reproduction.replace(STOP, '<tie type="stop" time-only="1"/>'))],
+        [
+            'a repeat in a part that is not played',
+            wrap(
+                reproduction.replace('<staves>1<', '<staves>2<'),
+                `<part id="P2">${bars(TWO_FOUR + rest(960), `${rest(960)}<barline><repeat direction="backward"/></barline>`)}</part>`,
+            ),
+        ],
+    ])('skips a movement with %s', (_, xml) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map((n) => [n.t, n.p])).toEqual([[960, 60]]);
+        expect(flags(score.warnings)).toEqual([]);
+    });
+});
+
 describe('pitched notes with no usable duration', () => {
     const CODE = 'missing_duration';
     const PITCH = /<pitch>.*?<\/pitch>/;
