@@ -8,6 +8,14 @@ fi
 TURNSTILE_TEST_SECRET_KEY=1x0000000000000000000000000000000AA
 TURNSTILE_TEST_SITE_KEY=1x00000000000000000000AA
 
+# Claude cloud sessions do not pass ANTHROPIC_API_KEY to commands, so a lane can
+# supply it as CLEFFY_QA_ANTHROPIC_API_KEY. A set ANTHROPIC_API_KEY wins. The
+# alias is removed so that modes which drop the key cannot pass it on.
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -n "${CLEFFY_QA_ANTHROPIC_API_KEY:-}" ]; then
+    export ANTHROPIC_API_KEY="$CLEFFY_QA_ANTHROPIC_API_KEY"
+fi
+unset CLEFFY_QA_ANTHROPIC_API_KEY
+
 settings() {
     if grep -q '^```qa-lane-settings$' "$SETTINGS_DOC" 2>/dev/null; then
         awk '/^```qa-lane-settings$/ {on=1; next} on && /^```/ {exit} on && NF {print $1}' "$SETTINGS_DOC"
