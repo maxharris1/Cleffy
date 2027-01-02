@@ -5617,3 +5617,244 @@ describe('listener interruptions as the count-in hands over to short notes', () 
         },
     );
 });
+
+describe('control edits from the startup status callback', () => {
+    const BPM = 88;
+    const BEAT = 480;
+    const START_S = 0.08;
+    const SEEK_S = 0.05;
+
+    const score: typeof tinyScore = {
+        ...silentScore(2, 3),
+        defaultBpm: BPM,
+        notes: [
+            { t: 0, d: 2 * BEAT, p: 60, h: 0 },
+            { t: 0, d: BEAT / 2, p: 48, h: 1 },
+            { t: BEAT, d: BEAT / 2, p: 64, h: 0 },
+            { t: BEAT, d: BEAT / 2, p: 52, h: 1 },
+        ],
+    };
+    const openingChord = ['RH 60', 'LH 48'];
+    const nextChord = ['RH 64', 'LH 52'];
+    const secondsFor = (ticks: number, bpm = BPM) => (ticks / BEAT) * (60 / bpm);
+
+    type Edit = (engine: PlaybackEngine) => void;
+    const turnClickOn: Edit = (engine) => engine.setMetronome(true);
+
+    const setup = (on: PlaybackStatus, edit: Edit, custom = score) => {
+        let armed = true;
+        const made = makeEngine({
+            score: custom,
+            bpm: BPM,
+            onStatus: (status) => {
+                if (armed && status === on) {
+                    armed = false;
+                    edit(made.engine);
+                }
+            },
+        });
+        return made;
+    };
+
+    const connected = <T extends MockSource | MockOscillator>(nodes: T[], until = Infinity) =>
+        nodes
+            .filter((n) => n.output && !n.output.disconnected)
+            .filter((n) => n.startedAt !== null && n.startedAt < Math.min(n.stoppedAt, until))
+            .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+
+    const nameOf = (ctx: MockContext, { buffer, playbackRate, output }: MockSource) => {
+        const { midi } = buffer as unknown as { midi: number };
+        const hand = output?.output === ctx.gains[BUS_RH] ? 'RH' : 'LH';
+        return `${hand} ${midi + Math.round(12 * Math.log2(playbackRate.value))}`;
+    };
+    const voices = (ctx: MockContext, until?: number) => connected(ctx.sources, until).map((s) => nameOf(ctx, s));
+    const clicks = (ctx: MockContext, until?: number) =>
+        connected(ctx.oscillators, until).map((o) => o.frequency.value);
+
+    const advanceKeepingClicks = async (ctx: MockContext, seconds: number) => {
+        for (let elapsed = 0; elapsed < seconds; elapsed += 0.025) {
+            ctx.currentTime += 0.025;
+            await vi.advanceTimersByTimeAsync(25);
+        }
+    };
+
+    const expectTimes = (nodes: Array<{ startedAt: number | null }>, expected: number[]) => {
+        expect(nodes).toHaveLength(expected.length);
+        for (const [i, time] of expected.entries()) {
+            expect(nodes[i]?.startedAt).toBeCloseTo(time, 6);
+        }
+    };
+
+    const expectSilent = (ctx: MockContext) => {
+        expect(connected(ctx.sources)).toHaveLength(0);
+        expect(connected(ctx.oscillators)).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+    };
+
+    it('strikes each hand and the downbeat once when the callback turns the metronome on', async () => {
+        const { ctx, engine } = setup('playing', turnClickOn);
+        await engine.play();
+        ctx.currentTime = START_S;
+
+        expect(voices(ctx)).toEqual(openingChord);
+        expect(clicks(ctx)).toEqual([1800]);
+        expect(vi.getTimerCount()).toBe(1);
+
+        await advanceKeepingClicks(ctx, secondsFor(BEAT) + 0.05);
+
+        expect(voices(ctx)).toEqual([...openingChord, ...nextChord]);
+        expect(clicks(ctx, ctx.currentTime)).toEqual([1800, 1300]);
+        expectTimes(connected(ctx.sources).slice(2), Array(2).fill(START_S + secondsFor(BEAT)));
+        expect(vi.getTimerCount()).toBe(1);
+
+        engine.pause();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    const starts = [
+        { on: 'playing', entry: 0, countIn: [] },
+        { on: 'playing', entry: BEAT, countIn: [] },
+        { on: 'counting', entry: 0, countIn: [1800, 1300, 1300] },
+        { on: 'counting', entry: BEAT, countIn: [1800, 1300, 1300, 1800] },
+    ] as const;
+    const edits: Array<{ name: string; edit: Edit; bpm?: number; seekTo?: number; loopStart?: number }> = [
+        { name: 'no edit', edit: () => undefined },
+        { name: 'metronome toggles', edit: (engine) => [false, true].forEach((on) => engine.setMetronome(on)) },
+        { name: 'a faster tempo', edit: (engine) => engine.setBpm(110), bpm: 110 },
+        { name: 'a loop from the start', edit: (engine) => engine.setLoop({ startTick: 0, endTick: 3 * BEAT }) },
+        {
+            name: 'a loop from beat two',
+            edit: (engine) => engine.setLoop({ startTick: BEAT, endTick: 3 * BEAT }),
+            loopStart: BEAT,
+        },
+        { name: 'a seek to beat two', edit: (engine) => engine.seek(BEAT), seekTo: BEAT },
+        {
+            name: 'a seek, tempo, loop and metronome together',
+            edit: (engine) => {
+                engine.seek(BEAT);
+                engine.setBpm(110);
+                engine.setLoop({ startTick: 0, endTick: 3 * BEAT });
+                engine.setMetronome(false);
+                engine.setMetronome(true);
+            },
+            bpm: 110,
+            seekTo: BEAT,
+        },
+    ];
+
+    it.each(starts.flatMap((start) => edits.map((edit) => ({ ...start, ...edit }))))(
+        'sounds everything once after $name while $on from $entry',
+        async ({ on, entry, countIn, edit, bpm = BPM, seekTo, loopStart = 0 }) => {
+            const { ctx, engine } = setup(on, edit);
+            engine.setMetronome(true);
+            engine.seek(entry);
+            await engine.play({ countIn: on === 'counting' });
+
+            const from = seekTo ?? entry;
+            const counted = seekTo === undefined ? countIn : [];
+            const entryAt = seekTo === undefined ? START_S + secondsFor(counted.length * BEAT, bpm) : SEEK_S;
+            const timeOf = (tick: number) => entryAt + secondsFor(Math.max(0, tick - from), bpm);
+            await advanceKeepingClicks(ctx, timeOf(BEAT) + 0.05);
+
+            const heard = score.notes.filter(({ t, d }) => t + d > from && t >= Math.min(from, loopStart));
+            expect(voices(ctx, ctx.currentTime)).toEqual(heard.map(({ p, h }) => `${h === 0 ? 'RH' : 'LH'} ${p}`));
+            expectTimes(
+                connected(ctx.sources, ctx.currentTime),
+                heard.map(({ t }) => timeOf(t)),
+            );
+            const beats = from === 0 ? [0, BEAT] : [BEAT];
+            expect(clicks(ctx, ctx.currentTime)).toEqual([...counted, ...beats.map((t) => (t === 0 ? 1800 : 1300))]);
+            expectTimes(connected(ctx.oscillators, ctx.currentTime), [
+                ...counted.map((_, i) => START_S + secondsFor(i * BEAT, bpm)),
+                ...beats.map(timeOf),
+            ]);
+            expect(vi.getTimerCount()).toBe(1);
+
+            engine.pause();
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
+
+    it('keeps one attack each when a seek out of the count-in triggers another edit', async () => {
+        const { ctx, engine } = makeEngine({
+            score,
+            bpm: BPM,
+            onStatus: (status) => {
+                if (status === 'counting') {
+                    engine.seek(BEAT);
+                } else if (status === 'playing') {
+                    engine.setMetronome(true);
+                }
+            },
+        });
+        await engine.play({ countIn: true });
+
+        expect(voices(ctx)).toEqual(['RH 60', ...nextChord]);
+        expect(clicks(ctx)).toEqual([1300]);
+        expect(vi.getTimerCount()).toBe(1);
+    });
+
+    it('applies mute and volume without adding voices', async () => {
+        const { ctx, engine } = setup('playing', (e) => {
+            e.setHandMuted(1, true);
+            e.setHandVolume(0, 0.4);
+            e.setMetronome(true);
+        });
+        await engine.play();
+
+        expect(paramValueAt(ctx.gains[BUS_LH]!.gain, 0.5)).toBeCloseTo(0, 6);
+        expect(paramValueAt(ctx.gains[BUS_RH]!.gain, 0.5)).toBeCloseTo(0.4, 6);
+        expect(voices(ctx)).toEqual(openingChord);
+        expect(clicks(ctx)).toEqual([1800]);
+    });
+
+    it('keeps simultaneous events that share a pitch', async () => {
+        const unison = [0, 1].map((h) => ({ t: 0, d: BEAT, p: 60, h: h as 0 | 1 }));
+        const { ctx, engine } = setup('playing', turnClickOn, { ...score, notes: unison });
+        await engine.play();
+
+        expect(voices(ctx)).toEqual(['RH 60', 'LH 60']);
+        expect(clicks(ctx)).toEqual([1800]);
+    });
+
+    it('keeps the hold progress when the tempo changes on a resume inside a fermata', async () => {
+        let edit = false;
+        const { ctx, engine } = makeEngine({
+            score: { ...silentScore(1), holds: [{ tick: BEAT, beats: 2 }] },
+            onStatus: (status) => {
+                if (edit && status === 'playing') {
+                    engine.setBpm(60);
+                }
+            },
+        });
+        await engine.play();
+        await advance(ctx, 1);
+        engine.pause();
+        const held = engine.getPosition();
+        edit = true;
+
+        await engine.play();
+
+        expect(engine.getPosition().tick).toBe(BEAT);
+        expect(engine.getPosition().seconds).toBeCloseTo(held.seconds * 2, 6);
+    });
+
+    it.each(
+        (['playing', 'counting'] as const).flatMap((on) =>
+            (['pause', 'stop', 'destroy'] as const).flatMap((action) =>
+                edits.map(({ name, edit }) => ({ on, action, name, edit })),
+            ),
+        ),
+    )('stays silent when $action follows $name while $on', async ({ on, action, edit }) => {
+        const { ctx, engine } = setup(on, (e) => {
+            edit(e);
+            e[action]();
+            edit(e);
+        });
+        await engine.play({ countIn: on === 'counting' });
+        await advance(ctx, 0.5);
+
+        expect(engine.getStatus()).toBe(action === 'destroy' ? 'idle' : 'paused');
+        expectSilent(ctx);
+    });
+});
