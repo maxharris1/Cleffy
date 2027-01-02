@@ -713,7 +713,7 @@ describe('reply ownership', () => {
     });
 
     it.each(['backlog_full', 'service_unreachable'])(
-        'keeps a score stamped after the click over a late %s refusal',
+        'keeps a score read after a click made during the cache lookup over a late %s',
         async (code) => {
             fake.row = readyRow();
             const releaseCache = hold<void>('cache');
