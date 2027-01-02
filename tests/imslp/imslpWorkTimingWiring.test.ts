@@ -28,7 +28,13 @@ describe('imslp-work Server-Timing wiring', () => {
     });
 
     it('hands timing to the shared resolveLicenses and no longer defines its own', () => {
-        expect(source).toContain('{ admin: serviceClient(), fetchWorkPageHtml, timing }');
+        const calls = source.match(/resolveLicenses\(\s*\{[^}]*\}/g) ?? [];
+        expect(calls).toHaveLength(2);
+        for (const call of calls) {
+            expect(call).toContain(
+                '{ admin: serviceClient(), fetchWorkPageHtml, timing, background: scheduleBackground }',
+            );
+        }
         expect(source).toContain("from '../_shared/imslpWorkLicenses.ts'");
         expect(source).not.toMatch(/const resolveLicenses\s*=/);
         expect(source).not.toContain('interface LicenseRow');

@@ -32,7 +32,11 @@ const row = (filename: string, fetchedAt = new Date().toISOString()): Row => ({
     fetched_at: fetchedAt,
 });
 
-const fakeIo = (rows: Row[], html: string | null) => {
+const fakeIo = (
+    rows: Row[],
+    html: string | null,
+    settle: () => Promise<unknown> = () => Promise.resolve({ data: null, error: null }),
+) => {
     const tables: string[] = [];
     const upserts: Record<string, unknown>[][] = [];
     const htmlFetches: string[] = [];
@@ -46,7 +50,7 @@ const fakeIo = (rows: Row[], html: string | null) => {
                 }),
                 upsert: (written: Record<string, unknown>[]) => {
                     upserts.push(written);
-                    return Promise.resolve({ data: null, error: null });
+                    return settle();
                 },
             };
         },
@@ -58,12 +62,16 @@ const fakeIo = (rows: Row[], html: string | null) => {
     return { admin, fetchWorkPageHtml, tables, upserts, htmlFetches };
 };
 
-const runWork = async (io: ReturnType<typeof fakeIo>, pdfTitles: string[]) => {
+const runWork = async (
+    io: ReturnType<typeof fakeIo>,
+    pdfTitles: string[],
+    background?: (write: Promise<unknown>) => void,
+) => {
     let result: Awaited<ReturnType<typeof resolveLicenses>> | undefined;
     let res: Response | undefined;
     const handler = withServerTiming<LicenseSpan>('imslp-work', async (_req, timing) => {
         result = await resolveLicenses(
-            { admin: io.admin, fetchWorkPageHtml: io.fetchWorkPageHtml, timing },
+            { admin: io.admin, fetchWorkPageHtml: io.fetchWorkPageHtml, timing, ...(background && { background }) },
             WORK,
             pdfTitles,
         );
@@ -114,6 +122,45 @@ Deno.test('a stale and a missing row: one page parse, upsert only what the parse
         assert(r.work_title === WORK && r.restriction === 'Non-PD US' && r.downloadable === false, JSON.stringify(r));
     }
     assert(JSON.stringify(spans) === '["lic_db","lic_parse","lic_upsert","total"]', header);
+});
+
+Deno.test('a background hook takes a write that never settles: the live result does not wait for it', async () => {
+    const io = fakeIo([], workPageHtml, () => new Promise(() => undefined));
+    const writes: Promise<unknown>[] = [];
+    let timer: number | undefined;
+    const outcome = await Promise.race([
+        runWork(io, [TWO_PIANOS, FULL_SCORE], (write) => writes.push(write)),
+        new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 1_000);
+        }),
+    ]);
+    clearTimeout(timer);
+
+    assert(outcome, 'resolveLicenses waited for the background write');
+    const { result, spans, header } = outcome!;
+    assert(result.source === 'live', result.source);
+    assert(result.licenses.size === 2, `licenses: ${result.licenses.size}`);
+    assert(writes.length === 1, `background writes: ${writes.length}`);
+    assert(io.upserts.length === 1, `upserts: ${io.upserts.length}`);
+    assert(
+        JSON.stringify(io.upserts[0]!.map((r) => r.filename)) === JSON.stringify([TWO_PIANOS, FULL_SCORE]),
+        JSON.stringify(io.upserts),
+    );
+    for (const r of io.upserts[0]!) {
+        assert(r.work_title === WORK && r.restriction === 'Non-PD US' && r.downloadable === false, JSON.stringify(r));
+    }
+    assert(JSON.stringify(spans) === '["lic_db","lic_parse","total"]', header);
+});
+
+Deno.test('a rejected background write does not reject the promise given to the hook', async () => {
+    const io = fakeIo([], workPageHtml, () => Promise.reject(new Error('database down')));
+    const writes: Promise<unknown>[] = [];
+    const { result } = await runWork(io, [TWO_PIANOS], (write) => writes.push(write));
+
+    assert(result.source === 'live', result.source);
+    assert(io.upserts.length === 1, `upserts: ${io.upserts.length}`);
+    assert(writes.length === 1, `background writes: ${writes.length}`);
+    await writes[0];
 });
 
 Deno.test('the page fetch fails: source unavailable, fresh seeded rows kept, nothing written', async () => {

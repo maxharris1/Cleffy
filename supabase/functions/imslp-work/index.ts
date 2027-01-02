@@ -157,7 +157,7 @@ Deno.serve(
                 const pdfTitles = cachedWork.editions.map((e) => e.filename);
                 fields.pdfTitles = pdfTitles.length;
                 const { licenses, source: licenseSource } = await resolveLicenses(
-                    { admin: serviceClient(), fetchWorkPageHtml, timing },
+                    { admin: serviceClient(), fetchWorkPageHtml, timing, background: scheduleBackground },
                     cachedWork.canonicalTitle,
                     pdfTitles,
                     { cacheOnly },
@@ -227,7 +227,7 @@ Deno.serve(
 
             // Run license resolution and every 40-file imageinfo batch in parallel.
             const licensePromise = resolveLicenses(
-                { admin: serviceClient(), fetchWorkPageHtml, timing },
+                { admin: serviceClient(), fetchWorkPageHtml, timing, background: scheduleBackground },
                 canonicalTitle,
                 pdfTitles,
             );
