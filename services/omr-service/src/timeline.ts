@@ -28,6 +28,55 @@ export interface TempoBar {
     marks: Array<TempoMark & { rel: number }>;
 }
 
+/** What decides whether a printed bar is padded to a full one. */
+export interface BarFill {
+    opensMovement: boolean;
+    /** Length of the written music, before any padding. */
+    contentTicks: number;
+    /** Length of a full bar in the meter in force. */
+    expectedTicks: number;
+    isPickup: boolean;
+    repeatForward: boolean;
+    repeatBackward: boolean;
+}
+
+const fillOneBar = (a: BarFill, b: BarFill): boolean =>
+    a.contentTicks > 0 &&
+    b.contentTicks > 0 &&
+    a.expectedTicks === b.expectedTicks &&
+    a.contentTicks + b.contentTicks === a.expectedTicks;
+
+const isBarSplitByRepeat = (a: BarFill, b: BarFill): boolean =>
+    a.repeatBackward && (b.repeatForward || b.isPickup) && fillOneBar(a, b);
+
+/**
+ * Indexes of the short bars that need padding. A closing bar that completes its
+ * movement's pickup is short as written, and so are the halves of a bar split by a repeat.
+ */
+export const underfullBars = (bars: readonly BarFill[]): Set<number> => {
+    const underfull = new Set<number>();
+    let opening = 0;
+    bars.forEach((bar, i) => {
+        if (bar.opensMovement) {
+            opening = i;
+        }
+        if (bar.isPickup || bar.contentTicks <= 0 || bar.contentTicks >= bar.expectedTicks) {
+            return;
+        }
+        const first = bars[opening]!;
+        const previous = i > opening ? bars[i - 1] : undefined;
+        const next = bars[i + 1]?.opensMovement ? undefined : bars[i + 1];
+        const completesPickup = !next && first.isPickup && fillOneBar(first, bar);
+        const isHalf =
+            (previous !== undefined && isBarSplitByRepeat(previous, bar)) ||
+            (next !== undefined && isBarSplitByRepeat(bar, next));
+        if (!completesPickup && !isHalf) {
+            underfull.add(i);
+        }
+    });
+    return underfull;
+};
+
 /**
  * Turn one movement's tempo marks into a stepwise map.
  *

@@ -30,7 +30,7 @@ import {
 import type { MovementTempoFacts, NoteWarningMeasures } from './mergeScoreData.js';
 import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
-import type { TempoBar } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';
 import type { Writeback } from './writeback.js';
 import type { ScoreData } from './scoreData.js';
@@ -45,7 +45,7 @@ import type { ScoreData } from './scoreData.js';
  * comparing that integer: naming this svc-3 would make every production-analyzed
  * document look NEWER than the current engine and never offer to regenerate.
  */
-export const ENGINE_VERSION = 'audiveris-5.6.1+svc-36';
+export const ENGINE_VERSION = 'audiveris-5.6.1+svc-37';
 
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
 export const MAX_PAGES = 60;
@@ -366,6 +366,7 @@ const transcribeRangeDetailed = async (
     returnWithoutOpening?: number;
     movementTempos?: MovementTempoFacts[];
     tempoBars?: TempoBar[];
+    barFills?: BarFill[];
     noteWarningMeasures?: NoteWarningMeasures;
 }> => {
     await mkdir(outDir, { recursive: true });
@@ -403,6 +404,7 @@ const transcribeRangeDetailed = async (
         returnWithoutOpening: firstReturnWithoutOpening(musical.repeats),
         movementTempos: musical.movementTempos,
         tempoBars: musical.tempoBars,
+        barFills: musical.barFills,
         ...(musical.noteWarningMeasures ? { noteWarningMeasures: musical.noteWarningMeasures } : {}),
     };
 };
