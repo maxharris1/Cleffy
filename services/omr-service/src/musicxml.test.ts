@@ -1692,6 +1692,122 @@ describe('tempo', () => {
     });
 });
 
+describe('rest fermata', () => {
+    const FERMATA = '<notations><fermata/></notations>';
+    const attrs = (divisions: number, beats = 4): string =>
+        `<attributes><divisions>${divisions}</divisions><time><beats>${beats}</beats><beat-type>4</beat-type></time></attributes>`;
+    const rest = (duration: number, extra = '', voice = 1): string =>
+        `<note><rest/><duration>${duration}</duration><voice>${voice}</voice>${extra}</note>`;
+    const ticketBar = (extra: string): string =>
+        wrap(`<measure number="1">${attrs(12)}${note('C', 4, 7)}${rest(12, extra)}${note('E', 4, 29)}</measure>`);
+    const oneBar = (content: string): string => wrap(`<measure number="1">${ATTRS_44}${content}</measure>`);
+    const restHoldsOf = (xml: string): MusicalScore['restHolds'] => parseMusicXmlString(xml).restHolds;
+
+    it('records the pause at the rest and leaves every attack where it is written', () => {
+        const marked = parseMusicXmlString(ticketBar(FERMATA));
+        expect(marked.restHolds).toEqual([{ tick: 280, beats: 1 }]);
+        expect(marked.notes.map((n) => n.t)).toEqual([0, 760]);
+        expect(marked.notes).toEqual(parseMusicXmlString(ticketBar('')).notes);
+    });
+
+    it('changes nothing else in the score, nor the ScoreData built from it', () => {
+        const marked = parseMusicXmlString(ticketBar(FERMATA));
+        const unmarked = parseMusicXmlString(ticketBar(''));
+        expect(unmarked.restHolds).toEqual([]);
+        expect({ ...marked, restHolds: [] }).toStrictEqual(unmarked);
+        expect(buildScoreData(marked, null)).toStrictEqual(buildScoreData(unmarked, null));
+    });
+
+    it('holds a whole-measure rest for the length of its bar', () => {
+        const xml = wrap(
+            `<measure number="1">${attrs(4, 3)}<note><rest measure="yes"/><duration>12</duration><voice>1</voice>${FERMATA}</note></measure>`,
+        );
+        expect(restHoldsOf(xml)).toEqual([{ tick: 0, beats: 3 }]);
+    });
+
+    it.each([
+        ['a short rest up to half a beat', 4, 1, 0.5],
+        ['a long rest down to four beats', 6, 24, 4],
+    ])('clamps %s', (_name, beats, duration, expected) => {
+        const fill = beats * 4 - duration;
+        const xml = wrap(
+            `<measure number="1">${attrs(4, beats)}${rest(duration, FERMATA)}${fill > 0 ? note('C', 4, fill) : ''}</measure>`,
+        );
+        expect(restHoldsOf(xml)).toEqual([{ tick: 0, beats: expected }]);
+    });
+
+    it.each([
+        ['<fermata>', '<notations><fermata/><fermata type="inverted"/></notations>'],
+        ['<notations>', FERMATA + FERMATA],
+    ])('counts a repeated %s once', (_name, extra) => {
+        expect(restHoldsOf(ticketBar(extra))).toEqual([{ tick: 280, beats: 1 }]);
+    });
+
+    it.each([
+        ['first', 4, 8],
+        ['last', 8, 4],
+    ])('keeps the longest of simultaneous voices when the shorter is written %s', (_name, upper, lower) => {
+        const voice = (n: number, duration: number): string => rest(duration, FERMATA, n) + rest(16 - duration, '', n);
+        const xml = oneBar(`${voice(1, upper)}<backup><duration>16</duration></backup>${voice(2, lower)}`);
+        expect(restHoldsOf(xml)).toEqual([{ tick: 0, beats: 2 }]);
+    });
+
+    it('keeps pitched holds apart from rest holds', () => {
+        const bar = (extra: string): string => oneBar(note('C', 4, 8, FERMATA) + rest(4, extra) + note('E', 4, 4));
+        const score = parseMusicXmlString(bar(FERMATA));
+        expect(score.holds).toEqual([{ tick: 0, beats: 2 }]);
+        expect(score.holds).toEqual(parseMusicXmlString(bar('')).holds);
+        expect(score.restHolds).toEqual([{ tick: 960, beats: 1 }]);
+    });
+
+    it('places each movement on the combined timeline', () => {
+        const zip = new AdmZip();
+        zip.addFile('score.xml', Buffer.from(ticketBar(FERMATA)));
+        const file = zip.toBuffer();
+        expect(parseMxlFiles([file, file]).restHolds).toEqual([
+            { tick: 280, beats: 1 },
+            { tick: 2200, beats: 1 },
+        ]);
+    });
+
+    const timed = (duration: string): string => `<note><rest/>${duration}<voice>1</voice>${FERMATA}</note>`;
+    it.each([
+        ['an unmarked rest', rest(4)],
+        ['a hidden note', `<note print-object="no"><rest/><duration>4</duration>${FERMATA}</note>`],
+        ['a hidden <rest>', `<note><rest print-object="no"/><duration>4</duration>${FERMATA}</note>`],
+        ['a hidden <notations>', rest(4, '<notations print-object="no"><fermata/></notations>')],
+        ['a hidden <fermata>', rest(4, '<notations><fermata print-object="no"/></notations>')],
+        ['a cue rest', `<note><cue/><rest/><duration>4</duration>${FERMATA}</note>`],
+        ['a grace rest', `<note><grace/><rest/><duration>4</duration>${FERMATA}</note>`],
+        ['a missing duration', timed('')],
+        ['an empty duration', timed('<duration/>')],
+        ['a worded duration', timed('<duration>abc</duration>')],
+        ['a duration with trailing text', timed('<duration>4abc</duration>')],
+        ['a zero duration', timed('<duration>0</duration>')],
+        ['a negative duration', timed('<duration>-4</duration>')],
+        ['a barline fermata', `${rest(4)}<barline location="right"><fermata/></barline>`],
+        [
+            'a worded direction',
+            `<direction><direction-type><words>fermata</words></direction-type></direction>${rest(4)}`,
+        ],
+    ])('ignores %s', (_name, content) => {
+        expect(restHoldsOf(oneBar(content + note('C', 4, 12)))).toEqual([]);
+    });
+
+    it('ignores a rest in a secondary part', () => {
+        const xml = wrap(
+            `<measure number="1">${ATTRS_44}${note('C', 5, 16)}</measure>`,
+            `<part id="P2"><measure number="1">${ATTRS_44}${rest(4, FERMATA)}${note('C', 3, 12)}</measure></part>`,
+        );
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map((n) => [n.p, n.h])).toEqual([
+            [72, 0],
+            [48, 1],
+        ]);
+        expect(score.restHolds).toEqual([]);
+    });
+});
+
 describe('repeat structure', () => {
     const bl = (inner: string, loc = 'right') => `<barline location="${loc}">${inner}</barline>`;
 

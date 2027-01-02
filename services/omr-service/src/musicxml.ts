@@ -18,6 +18,8 @@ export interface MusicalScore {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    /** Pauses printed over rests, kept apart from `holds`. Never enters ScoreData. */
+    restHolds?: ScoreHold[];
     /** One entry per movement, in score order. Never enters ScoreData. */
     movementTempos?: MovementTempoFacts[];
     /** Tempo marks per measure before they become rates, aligned with `measures`. Never enters ScoreData. */
@@ -933,6 +935,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         clefs: leadResult.clefs,
         tempos: leadResult.tempos,
         holds: leadResult.holds,
+        restHolds: leadResult.restHolds,
         movementTempos: [leadResult.tempoFacts],
         tempoBars: leadResult.tempoBars,
         repeats: leadResult.repeats,
@@ -1217,6 +1220,33 @@ const isUncertainTimedNote = (note: Elem): boolean => {
     );
 };
 
+const isHidden = (el: Elem): boolean => el.getAttribute('print-object')?.trim().toLowerCase() === 'no';
+
+const hasVisibleRestFermata = (note: Elem, rest: Elem): boolean =>
+    !isHidden(note) &&
+    !isHidden(rest) &&
+    childElements(note, 'notations').some(
+        (notations) => !isHidden(notations) && childElements(notations, 'fermata').some((el) => !isHidden(el)),
+    );
+
+const hasValidDuration = (note: Elem): boolean => {
+    const durationEl = soleChild(note, 'duration');
+    return durationEl !== null && exactPositiveDecimal(durationEl) !== null;
+};
+
+const holdBeats = (durTicks: number): number => Math.min(4, Math.max(0.5, durTicks / TICKS_PER_QUARTER));
+
+const longestHoldPerTick = (holds: readonly ScoreHold[]): ScoreHold[] => {
+    const byTick = new Map<number, ScoreHold>();
+    for (const hold of holds) {
+        const existing = byTick.get(hold.tick);
+        if (!existing || hold.beats > existing.beats) {
+            byTick.set(hold.tick, hold);
+        }
+    }
+    return [...byTick.values()].sort((a, b) => a.tick - b.tick);
+};
+
 interface PartContext {
     /** Keeps this part's ties apart from the other parts'. */
     partId: string;
@@ -1240,6 +1270,7 @@ interface PartResult {
     clefs: ScoreClef[];
     tempos: ScoreTempo[];
     holds: ScoreHold[];
+    restHolds: ScoreHold[];
     tempoFacts: MovementTempoFacts;
     tempoBars: TempoBar[];
     repeats: MeasureRepeatMarks[];
@@ -1280,6 +1311,7 @@ type RawEvent =
           fermata: boolean;
           uncertain?: boolean;
       }
+    | { k: 'restFermata'; rel: number; dur: number }
     | { k: 'grace'; rel: number; midi: number; staff: number; voice: string }
     | { k: 'dyn'; rel: number; staff: EventStaff; v: number }
     | { k: 'accentDyn'; rel: number; staff: EventStaff; toPiano: boolean }
@@ -1725,7 +1757,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const isChord = firstChild(child, 'chord') !== null;
                     const durTicks = ticksOf(childInt(child, 'duration') ?? 0, divisions);
                     const start = isChord ? lastNoteStart : cursor;
-                    const isRest = firstChild(child, 'rest') !== null || isCue;
+                    const restEl = firstChild(child, 'rest');
+                    const isRest = restEl !== null || isCue;
                     const voice = childText(child, 'voice') ?? '1';
                     extendVoice(voice, start + durTicks);
 
@@ -1771,6 +1804,15 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
                         }
+                    } else if (
+                        restEl !== null &&
+                        !isCue &&
+                        !isChord &&
+                        durTicks > 0 &&
+                        hasValidDuration(child) &&
+                        hasVisibleRestFermata(child, restEl)
+                    ) {
+                        events.push({ k: 'restFermata', rel: start, dur: durTicks });
                     }
                     if (!isChord) {
                         lastNoteStart = start;
@@ -2529,6 +2571,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     const clefs: ScoreClef[] = [];
     const tempoBars: TempoBar[] = [];
     const holds: ScoreHold[] = [];
+    const restHolds: ScoreHold[] = [];
 
     /** Grace notes buffered until their principal note arrives. */
     let pendingGraces: PendingGrace[] = [];
@@ -2714,10 +2757,13 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
                     if (ev.fermata) {
                         // Hold on ARRIVING at the onset, so the note itself still
                         // starts on time and everything sounding across it rings on.
-                        holds.push({ tick: start, beats: Math.min(4, Math.max(0.5, ev.dur / TICKS_PER_QUARTER)) });
+                        holds.push({ tick: start, beats: holdBeats(ev.dur) });
                     }
                     break;
                 }
+                case 'restFermata':
+                    restHolds.push({ tick: measureStart + ev.rel, beats: holdBeats(ev.dur) });
+                    break;
                 default:
                     break;
             }
@@ -2755,15 +2801,6 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
 
     const { tempos, facts: tempoFacts } = resolveTempos(ctx.timeline ? [] : tempoBars, ctx.tickOffset, ctx.warnings);
 
-    // Dedupe holds: a fermata over a chord is one pause, not one per note.
-    const holdByTick = new Map<number, ScoreHold>();
-    for (const hold of holds) {
-        const existing = holdByTick.get(hold.tick);
-        if (!existing || hold.beats > existing.beats) {
-            holdByTick.set(hold.tick, hold);
-        }
-    }
-
     return {
         raws,
         meterVerdicts: verdicts,
@@ -2774,7 +2811,8 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         keySignatures,
         clefs,
         tempos,
-        holds: [...holdByTick.values()].sort((a, b) => a.tick - b.tick),
+        holds: longestHoldPerTick(holds),
+        restHolds: longestHoldPerTick(restHolds),
         tempoFacts,
         tempoBars,
         repeats: raws.map((raw) => raw.repeat),
@@ -2951,6 +2989,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     const measureTies: MeasureTieData[] = [];
     const movementTempos: MovementTempoFacts[] = [];
     const tempoBars: TempoBar[] = [];
+    const restHolds: ScoreHold[] = [];
     const combined: MusicalScore = {
         notes: [],
         measures: [],
@@ -2959,6 +2998,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         clefs: [],
         tempos: [],
         holds: [],
+        restHolds,
         movementTempos,
         tempoBars,
         repeats: [],
@@ -2996,6 +3036,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         // vivace and an Andantino playing at identical speeds.
         combined.tempos.push(...parsed.tempos);
         combined.holds.push(...parsed.holds);
+        restHolds.push(...(parsed.restHolds ?? []));
         combined.repeats.push(...parsed.repeats);
         // A tie left open in one movement must not be continued by the next.
         const inMovement = <T extends { part: string }>(item: T): T => ({ ...item, part: `${index}:${item.part}` });
