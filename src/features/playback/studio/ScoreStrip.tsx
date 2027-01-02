@@ -37,8 +37,14 @@ interface PageView {
     readonly pxPerBase: number;
 }
 
+interface DrawSpec {
+    readonly target: PageView;
+    readonly pxPerBase: number;
+    readonly minPxPerBase: number;
+}
+
 interface Raster {
-    readonly view: PageView;
+    readonly spec: DrawSpec;
     readonly buffer: HTMLCanvasElement;
     readonly speculative: boolean;
     readonly failed: boolean;
@@ -121,44 +127,87 @@ const samePage = (a: PageView | null, b: PageView | null) =>
 
 const sameView = (a: PageView | null, b: PageView | null) => samePage(a, b) && a!.pxPerBase === b!.pxPerBase;
 
-const pageBitmap = (pageSize: PageSize, stripScale: number) =>
-    bitmapDims(
-        pageSize,
-        Math.max(0.01, Math.round(stripScale * 100) / 100),
-        Math.min(window.devicePixelRatio || 1, MAX_DPR),
-    );
+const pageBitmap = (pageSize: PageSize, stripScale: number) => {
+    const cssScale = Math.max(0.01, Math.round(stripScale * 100) / 100);
+    return {
+        ...bitmapDims(pageSize, cssScale, Math.min(window.devicePixelRatio || 1, MAX_DPR)),
+        minPxPerBase: cssScale,
+    };
+};
 
-const drawPage = (view: PageView, speculative: boolean, onSettled: (raster: Raster) => void) => {
+const preparedPxPerBase = (
+    viewportWidth: number,
+    viewportHeight: number,
+    target: number,
+    min: number,
+): number | null => {
+    const fits = (pxPerBase: number) => {
+        const ratio = pxPerBase / target;
+        return Math.floor(viewportWidth * ratio) * Math.floor(viewportHeight * ratio) <= MAX_PREPARED_PIXELS;
+    };
+    if (fits(target)) {
+        return target;
+    }
+    if (min > target || !fits(min)) {
+        return null;
+    }
+    let pxPerBase = Math.max(min, target * Math.sqrt(MAX_PREPARED_PIXELS / (viewportWidth * viewportHeight)));
+    while (pxPerBase > min && !fits(pxPerBase)) {
+        pxPerBase = Math.max(min, pxPerBase - 1e-6);
+    }
+    return fits(pxPerBase) ? pxPerBase : null;
+};
+
+const drawPage = (spec: DrawSpec, speculative: boolean, onSettled: (raster: Raster) => void) => {
     const buffer = document.createElement('canvas');
     let cancelled = false;
     let renderTask: RenderTask | null = null;
 
     const draw = async () => {
         try {
-            const page = await view.doc.getPage(view.pageIndex + 1);
+            const page = await spec.target.doc.getPage(spec.target.pageIndex + 1);
             if (cancelled) {
                 return;
             }
-            const viewport = page.getViewport({ scale: view.pxPerBase });
+            let pxPerBase = speculative ? spec.pxPerBase : spec.target.pxPerBase;
+            let viewport = page.getViewport({ scale: spec.target.pxPerBase });
+            if (speculative) {
+                const fitted = preparedPxPerBase(
+                    viewport.width,
+                    viewport.height,
+                    spec.target.pxPerBase,
+                    spec.minPxPerBase,
+                );
+                if (fitted === null) {
+                    freeCanvas(buffer);
+                    onSettled({ spec, buffer, speculative, failed: true });
+                    return;
+                }
+                pxPerBase = Math.min(spec.pxPerBase, fitted);
+                if (pxPerBase !== spec.target.pxPerBase) {
+                    viewport = page.getViewport({ scale: pxPerBase });
+                }
+            }
             const width = Math.floor(viewport.width);
             const height = Math.floor(viewport.height);
             if (speculative && width * height > MAX_PREPARED_PIXELS) {
                 freeCanvas(buffer);
-                onSettled({ view, buffer, speculative, failed: true });
+                onSettled({ spec, buffer, speculative, failed: true });
                 return;
             }
+            const settledSpec = pxPerBase === spec.pxPerBase ? spec : { ...spec, pxPerBase };
             buffer.width = width;
             buffer.height = height;
             renderTask = page.render({ canvas: buffer, viewport, background: 'rgba(255,255,255,1)' });
             await renderTask.promise;
             if (!cancelled) {
-                onSettled({ view, buffer, speculative, failed: false });
+                onSettled({ spec: settledSpec, buffer, speculative, failed: false });
             }
         } catch (err) {
             freeCanvas(buffer);
             if (!cancelled && !(err instanceof RenderingCancelledException)) {
-                console.warn(`PDF page ${view.pageIndex + 1} failed to render`, err);
-                onSettled({ view, buffer, speculative, failed: true });
+                console.warn(`PDF page ${spec.target.pageIndex + 1} failed to render`, err);
+                onSettled({ spec, buffer, speculative, failed: true });
             }
         }
     };
@@ -212,10 +261,10 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
         };
     }, [hasStrip, pageIndex]);
 
-    const shown: PageView | null =
-        doc && pageSize && strip ? { doc, pageIndex, pxPerBase: pageBitmap(pageSize, strip.scale).pxPerBase } : null;
+    const shownBitmap = doc && pageSize && strip ? pageBitmap(pageSize, strip.scale) : null;
+    const shown: PageView | null = doc && shownBitmap ? { doc, pageIndex, pxPerBase: shownBitmap.pxPerBase } : null;
 
-    const nextPage = (): PageView | null => {
+    const nextPage = (): DrawSpec | null => {
         const nextIndex = snapshot.performedIndex === loopRange?.b ? loopRange.a : snapshot.performedIndex + 1;
         const bar = score.measures[nextIndex];
         const nextSystem = bar && bar.page >= 0 ? score.systems[bar.sys] : undefined;
@@ -223,37 +272,60 @@ export const ScoreStrip = ({ score, snapshot, loopRange, onSeek, reducedMotion, 
         if (!doc || !anchor || !nextSize || nextSystem.page === pageIndex) {
             return null;
         }
-        const { width, height, pxPerBase } = pageBitmap(
+        const { pxPerBase: targetPxPerBase, minPxPerBase } = pageBitmap(
             nextSize,
             fitStrip(box, nextSize, nextSystem, score.systems).scale,
         );
-        return width * height <= MAX_PREPARED_PIXELS ? { doc, pageIndex: nextSystem.page, pxPerBase } : null;
+        const pxPerBase = preparedPxPerBase(
+            nextSize.width * targetPxPerBase,
+            nextSize.height * targetPxPerBase,
+            targetPxPerBase,
+            minPxPerBase,
+        );
+        return pxPerBase === null
+            ? null
+            : {
+                  target: { doc, pageIndex: nextSystem.page, pxPerBase: targetPxPerBase },
+                  pxPerBase,
+                  minPxPerBase,
+              };
     };
 
-    const onShownPage = raster && samePage(raster.view, shown) ? raster : null;
+    const onShownPage = raster && samePage(raster.spec.target, shown) ? raster : null;
     const unprepared = latest !== null && latest.speculative && latest.failed;
-    const settled = latest && !unprepared && sameView(latest.view, shown) ? latest : onShownPage;
+    const hasPreview = onShownPage !== null && !onShownPage.failed && sameView(onShownPage.spec.target, shown);
+    const upgradeFailed =
+        hasPreview && latest !== null && !latest.speculative && latest.failed && sameView(latest.spec.target, shown);
+    const settled =
+        latest && !unprepared && !upgradeFailed && sameView(latest.spec.target, shown) ? latest : onShownPage;
     const drawn = settled !== null && !settled.failed;
-    const upToDate = settled !== null && sameView(settled.view, shown);
+    const upToDate =
+        settled !== null && sameView(settled.spec.target, shown) && settled.spec.pxPerBase === shown!.pxPerBase;
     const next = drawn && upToDate ? nextPage() : null;
     if (raster !== settled) {
         setRaster(settled);
     }
-    if (latest && !sameView(latest.view, shown) && !sameView(latest.view, next)) {
+    if (latest && !sameView(latest.spec.target, shown) && !sameView(latest.spec.target, next?.target ?? null)) {
         setLatest(null);
     }
 
-    const viewToDraw = upToDate ? next : shown;
-    const pageToDraw = viewToDraw?.pageIndex ?? -1;
-    const drawPxPerBase = viewToDraw?.pxPerBase ?? 0;
-    const drawsOnDemand = unprepared && sameView(latest.view, shown);
-    const startDraw = useEffectEvent((view: PageView) => drawPage(view, upToDate, setLatest));
+    const specToDraw: DrawSpec | null = upToDate
+        ? next
+        : shown && shownBitmap
+          ? { target: shown, pxPerBase: shown.pxPerBase, minPxPerBase: shownBitmap.minPxPerBase }
+          : null;
+    const pageToDraw = specToDraw?.target.pageIndex ?? -1;
+    const targetPxPerBase = specToDraw?.target.pxPerBase ?? 0;
+    const drawPxPerBase = specToDraw?.pxPerBase ?? 0;
+    const drawsOnDemand =
+        (unprepared && sameView(latest.spec.target, shown)) || (settled !== null && !settled.failed && !upToDate);
+    const startDraw = useEffectEvent(() => (specToDraw ? drawPage(specToDraw, upToDate, setLatest) : undefined));
     useEffect(() => {
         if (!doc || pageToDraw < 0) {
             return;
         }
-        return startDraw({ doc, pageIndex: pageToDraw, pxPerBase: drawPxPerBase });
-    }, [doc, pageToDraw, drawPxPerBase, drawsOnDemand]);
+        return startDraw();
+    }, [doc, pageToDraw, targetPxPerBase, drawPxPerBase, drawsOnDemand]);
 
     // React runs this before the paint and before the cleanup above frees the bitmap.
     useLayoutEffect(() => {

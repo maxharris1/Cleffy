@@ -9,10 +9,13 @@ import { PdfContext, type PdfContextValue } from '@/features/viewer/pdf/pdfConte
 import type { ScoreData } from '@/types/scoreData';
 
 const PAGE = { width: 600, height: 800 };
+const WIDE_PAGE = { width: 600, height: 166 };
 const WIDE_BOX = { width: 1200, height: 900 };
+const HIGH_DENSITY_BOX = { width: 1728, height: 500 };
 const SHORT_BOX = { width: 1200, height: 230 };
 const PHONE_BOX = { width: 366, height: 540 };
 const LOW_BOX = { width: 366, height: 300 };
+const MAX_PREPARED_PIXELS = 3_145_728;
 
 let box = WIDE_BOX;
 const disconnect = vi.fn();
@@ -55,13 +58,13 @@ interface Raster {
     fail: (error: Error) => Promise<void>;
 }
 
-const fakePdf = (realHeights: Record<number, number> = {}) => {
+const fakePdf = (realHeights: Record<number, number> = {}, page = PAGE) => {
     const rasters: Raster[] = [];
     const doc: PDFDocumentProxy = {
         getPage: async (pageNumber: number) => ({
             getViewport: ({ scale }: { scale: number }) => ({
-                width: PAGE.width * scale,
-                height: (realHeights[pageNumber] ?? PAGE.height) * scale,
+                width: page.width * scale,
+                height: (realHeights[pageNumber] ?? page.height) * scale,
             }),
             render: ({ canvas }: { canvas: HTMLCanvasElement }) => {
                 const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -80,7 +83,7 @@ const fakePdf = (realHeights: Record<number, number> = {}) => {
             },
         }),
     } as unknown as PDFDocumentProxy;
-    const value: PdfContextValue = { doc, pageSizes: [PAGE, PAGE, PAGE], status: 'ready', error: null };
+    const value: PdfContextValue = { doc, pageSizes: [page, page, page], status: 'ready', error: null };
     return { rasters, value };
 };
 
@@ -156,7 +159,7 @@ const onOnePage = (...extents: [number, number][]): ScoreData => ({
 
 const fiveLines = onOnePage([0.015, 0.12], [0.235, 0.29], [0.302, 0.352], [0.422, 0.55], [0.697, 0.914]);
 
-const size = ({ width, height }: HTMLCanvasElement) => [width, height];
+const size = ({ width, height }: HTMLCanvasElement): [number, number] => [width, height];
 
 beforeEach(() => {
     box = WIDE_BOX;
@@ -781,6 +784,239 @@ describe('ScoreStrip', () => {
             expect(rasters.filter(({ canvas }) => canvas.width > 0).length).toBeLessThanOrEqual(1);
         }
         expect(rasters.length).toBeGreaterThan(10);
+        canvases.add(view.canvas());
+        const outstanding = rasters.at(-1)!;
+        expect(outstanding.cancel).not.toHaveBeenCalled();
+
+        view.unmount();
+        await act(async () => undefined);
+        expect(outstanding.cancel).toHaveBeenCalledTimes(1);
+        for (const freed of [...canvases, ...rasters.map((raster) => raster.canvas)]) {
+            expect(size(freed)).toEqual([0, 0]);
+        }
+    });
+});
+
+describe('bounded high-density preview', () => {
+    const overlayStyle = (element: HTMLElement | null) => ({
+        left: element?.style.left,
+        top: element?.style.top,
+        width: element?.style.width,
+        height: element?.style.height,
+    });
+
+    const sheetGeometry = (view: Awaited<ReturnType<typeof mount>>) => ({
+        width: view.sheet().style.width,
+        height: view.sheet().style.height,
+        transform: view.sheet().style.transform,
+        highlight: overlayStyle(view.find('[data-strip-highlight]')),
+        playhead: overlayStyle(view.find('[data-strip-playhead]')),
+    });
+
+    describe.each([
+        ['ordinary mode', false],
+        ['StrictMode', true],
+    ])('in %s', (_mode, reactStrictMode) => {
+        const loopRange = { a: 3, b: 5 };
+
+        it.each([
+            ['forward', at(6240), at(8160), 1, 2],
+            ['around a loop', { ...at(8160), loopRange }, { ...at(4320), loopRange }, 2, 1],
+        ])(
+            'paints a bounded preview at the first commit of a turn %s and upgrades with identical bar geometry',
+            async (_name, before, after, from, to) => {
+                box = HIGH_DENSITY_BOX;
+                vi.stubGlobal('devicePixelRatio', 2);
+                const { rasters, value } = fakePdf({}, WIDE_PAGE);
+                const view = await mount(value, before, { reactStrictMode });
+                await rasters[0]!.finish();
+                expect(rasters).toHaveLength(2);
+                const [previewWidth, previewHeight] = size(rasters[1]!.canvas);
+                expect(previewWidth * previewHeight).toBeLessThanOrEqual(MAX_PREPARED_PIXELS);
+                expect(previewWidth).toBeGreaterThanOrEqual(1728);
+                expect(previewHeight).toBeGreaterThanOrEqual(478);
+                expect([previewWidth, previewHeight]).not.toEqual([3456, 956]);
+
+                await rasters[1]!.finish();
+                expect(pixelsOn(view.canvas())).toBe(from);
+                expect(size(view.canvas())).toEqual([3456, 956]);
+                const oldSheet = view.sheet();
+                const oldCanvas = view.canvas();
+
+                view.showNow(after);
+                expect(view.canvas()).toBeVisible();
+                expect(pixelsOn(view.canvas())).toBe(to);
+                expect(view.canvas().dataset.stripPage).toBe(String(to - 1));
+                expect(size(view.canvas())).toEqual([previewWidth, previewHeight]);
+                expect(view.sheet()).not.toBe(oldSheet);
+                expect(size(oldCanvas)).toEqual([0, 0]);
+
+                await act(async () => undefined);
+                expect(rasters.map((raster) => raster.pageNumber)).toEqual([from, to, to]);
+                expect(size(rasters[1]!.canvas)).toEqual([0, 0]);
+                expect(size(rasters[2]!.canvas)).toEqual([3456, 956]);
+
+                const sheet = view.sheet();
+                const geometryBefore = sheetGeometry(view);
+                await rasters[2]!.finish();
+                expect(view.canvas()).toBeVisible();
+                expect(pixelsOn(view.canvas())).toBe(to);
+                expect(size(view.canvas())).toEqual([3456, 956]);
+                expect(view.sheet()).toBe(sheet);
+                expect(sheetGeometry(view)).toEqual(geometryBefore);
+            },
+        );
+    });
+
+    it('keeps the preview visible without an alert when the full-resolution upgrade fails', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        box = HIGH_DENSITY_BOX;
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf({}, WIDE_PAGE);
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        const previewDims = size(rasters[1]!.canvas);
+        await rasters[1]!.finish();
+
+        view.showNow(at(8160));
+        await act(async () => undefined);
+        await rasters[2]!.fail(new Error('upgrade failed'));
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(view.queryByRole('alert')).toBeNull();
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(size(view.canvas())).toEqual(previewDims);
+        expect(rasters).toHaveLength(3);
+    });
+
+    it('prepares a dpr-2 page of exactly the pixel budget at full density with no extra render', async () => {
+        box = { width: 768, height: 900 };
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        expect(rasters).toHaveLength(2);
+        expect(size(rasters[1]!.canvas)).toEqual([1536, 2048]);
+        expect(rasters[1]!.canvas.width * rasters[1]!.canvas.height).toBe(MAX_PREPARED_PIXELS);
+        await rasters[1]!.finish();
+
+        view.showNow(at(8160));
+        await act(async () => undefined);
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(size(view.canvas())).toEqual([1536, 2048]);
+        expect(rasters).toHaveLength(2);
+    });
+
+    it('prepares nothing at dpr 2 when the next page is over budget even at 1x CSS pixels', async () => {
+        box = { width: 1542, height: 900 };
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        expect(rasters).toHaveLength(1);
+
+        await view.show(at(8160));
+        expect(view.canvas()).not.toBeVisible();
+        expect(rasters.map((raster) => raster.pageNumber)).toEqual([1, 2]);
+        await rasters[1]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+    });
+
+    it('shrinks a speculative draw to a fitting preview when the real page is taller than listed', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        box = { width: 768, height: 900 };
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf({ 2: 900 });
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        expect(rasters).toHaveLength(2);
+        const [previewWidth, previewHeight] = size(rasters[1]!.canvas);
+        expect(previewWidth * previewHeight).toBeLessThanOrEqual(MAX_PREPARED_PIXELS);
+        expect(previewWidth).toBeGreaterThanOrEqual(768);
+        expect(previewHeight).toBeGreaterThanOrEqual(1152);
+        expect(previewWidth).toBeLessThan(1536);
+        expect(previewHeight).toBeLessThan(2304);
+        await rasters[1]!.finish();
+
+        view.showNow(at(8160));
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(size(view.canvas())).toEqual([previewWidth, previewHeight]);
+
+        await act(async () => undefined);
+        expect(rasters.map((raster) => raster.pageNumber)).toEqual([1, 2, 2]);
+        expect(size(rasters[2]!.canvas)).toEqual([1536, 2304]);
+        await rasters[2]!.finish();
+        expect(size(view.canvas())).toEqual([1536, 2304]);
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('skips preparation at dpr 2 when the real page exceeds the budget even at 1x CSS pixels', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        box = { width: 768, height: 900 };
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf({ 2: 3500 });
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        expect(rasters).toHaveLength(1);
+
+        await view.show(at(8160));
+        expect(view.canvas()).not.toBeVisible();
+        expect(rasters.map((raster) => raster.pageNumber)).toEqual([1, 2]);
+        expect(size(rasters[1]!.canvas)).toEqual([1536, 8960]);
+        await rasters[1]!.finish();
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('keeps already-eligible pages at exact full resolution with no extra render after a turn', async () => {
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(6240));
+        await rasters[0]!.finish();
+        await rasters[1]!.finish();
+
+        view.showNow(at(8160));
+        await act(async () => undefined);
+        expect(view.canvas()).toBeVisible();
+        expect(pixelsOn(view.canvas())).toBe(2);
+        expect(size(view.canvas())).toEqual([1200, 1600]);
+        expect(rasters).toHaveLength(2);
+    });
+
+    it('holds at most one bounded preview across repeated high-density turns and frees everything on unmount', async () => {
+        box = HIGH_DENSITY_BOX;
+        vi.stubGlobal('devicePixelRatio', 2);
+        const { rasters, value } = fakePdf({}, WIDE_PAGE);
+        const loopRange = { a: 4, b: 5 };
+        const view = await mount(value, { ...at(6240), loopRange });
+        const canvases = new Set<HTMLCanvasElement>();
+        for (let turn = 1; turn <= 12; turn++) {
+            const settles = turn % 4 !== 0;
+            for (let raster = rasters.at(-1)!; settles; raster = rasters.at(-1)!) {
+                await raster.finish();
+                if (raster === rasters.at(-1)) {
+                    break;
+                }
+            }
+            canvases.add(view.canvas());
+            view.showNow({ ...at(turn % 2 ? 8160 : 6240), loopRange });
+            await act(async () => undefined);
+            if (settles) {
+                expect(view.canvas()).toBeVisible();
+                expect(pixelsOn(view.canvas())).toBe(turn % 2 ? 2 : 1);
+                const [w, h] = size(view.canvas());
+                expect(w * h).toBeLessThanOrEqual(MAX_PREPARED_PIXELS);
+                expect(w).toBeGreaterThanOrEqual(1728);
+                expect(h).toBeGreaterThanOrEqual(478);
+            }
+            expect(rasters.filter(({ canvas }) => canvas.width > 0).length).toBeLessThanOrEqual(1);
+        }
+        expect(rasters.length).toBeGreaterThan(18);
         canvases.add(view.canvas());
         const outstanding = rasters.at(-1)!;
         expect(outstanding.cancel).not.toHaveBeenCalled();
