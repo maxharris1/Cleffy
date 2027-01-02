@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { types } from 'node:util';
 
 export const MAX_REVIEWED_PAGES = 60;
 export const MAX_REVIEWED_PDF_BYTES = 60 * 1024 * 1024;
@@ -11,8 +12,10 @@ const ENGINE_VERSION_RE = /^audiveris-\d+\.\d+\.\d+\+svc-\d+$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export type ReviewedMusicFormat = 'musicxml' | 'mxl';
+export type ReviewedSourceStatus = 'active' | 'revoked';
 
 export interface ReviewedSourceSnapshot {
+    readonly status: ReviewedSourceStatus;
     readonly format: ReviewedMusicFormat;
     /** Lowercase UUID. */
     readonly documentId: string;
@@ -50,6 +53,8 @@ export interface ReviewedSourceInput {
 
 export type ReviewedSourceRefusal =
     | 'malformed_input'
+    | 'ambiguous_input'
+    | 'revoked'
     | 'limit_exceeded'
     | 'snapshot_mismatch'
     | 'stale_selection'
@@ -61,6 +66,17 @@ export type ReviewedSourceRefusal =
 export type ReviewedSourceResult =
     | { readonly ok: true; readonly snapshot: ReviewedSourceSnapshot; readonly files: ReviewedSourceFiles }
     | { readonly ok: false; readonly reason: ReviewedSourceRefusal; readonly message: string };
+
+type Refusal = Extract<ReviewedSourceResult, { ok: false }>;
+type Read<T> = { readonly ok: true; readonly value: T } | Refusal;
+
+const INPUT_KEYS = [
+    'jobSnapshot',
+    'currentSnapshot',
+    'observedPageCount',
+    'currentEngineVersion',
+    'files',
+] as const satisfies readonly (keyof ReviewedSourceInput)[];
 
 const ARTIFACTS = ['pdf', 'music', 'layout'] as const;
 type ArtifactName = (typeof ARTIFACTS)[number];
@@ -82,20 +98,24 @@ const SNAPSHOT_FIELDS = [
     'layoutSha256',
 ] as const satisfies readonly (keyof ReviewedSourceSnapshot)[];
 
-const isIntegerFrom = (min: number, value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= min;
+const isIntegerFrom = (min: number, value: unknown): value is number =>
+    Number.isSafeInteger(value) && (value as number) >= min;
 
-const isText = (pattern: RegExp, value: unknown): boolean => typeof value === 'string' && pattern.test(value);
+const isText = (pattern: RegExp, value: unknown): value is string => typeof value === 'string' && pattern.test(value);
 
-const isSnapshot = (snapshot: ReviewedSourceSnapshot): boolean =>
-    (snapshot.format === 'musicxml' || snapshot.format === 'mxl') &&
-    isText(UUID_RE, snapshot.documentId) &&
-    isIntegerFrom(0, snapshot.pdfContentRevision) &&
-    isIntegerFrom(1, snapshot.selectionRevision) &&
-    isText(ENGINE_VERSION_RE, snapshot.engineVersion) &&
-    isIntegerFrom(1, snapshot.pageCount) &&
-    isText(SHA256_RE, snapshot.pdfSha256) &&
-    isText(SHA256_RE, snapshot.musicSha256) &&
-    isText(SHA256_RE, snapshot.layoutSha256);
+const SNAPSHOT_CHECKS: Record<keyof ReviewedSourceSnapshot, (value: unknown) => boolean> = {
+    status: (value) => value === 'active' || value === 'revoked',
+    format: (value) => value === 'musicxml' || value === 'mxl',
+    documentId: (value) => isText(UUID_RE, value),
+    pdfContentRevision: (value) => isIntegerFrom(0, value),
+    selectionRevision: (value) => isIntegerFrom(1, value),
+    engineVersion: (value) => isText(ENGINE_VERSION_RE, value),
+    pageCount: (value) => isIntegerFrom(1, value),
+    pdfSha256: (value) => isText(SHA256_RE, value),
+    musicSha256: (value) => isText(SHA256_RE, value),
+    layoutSha256: (value) => isText(SHA256_RE, value),
+};
+const SNAPSHOT_KEYS = Object.keys(SNAPSHOT_CHECKS) as (keyof ReviewedSourceSnapshot)[];
 
 const isAsciiDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
@@ -153,11 +173,77 @@ const hasExpectedHeader = (name: ArtifactName, bytes: Uint8Array, format: Review
 const matchesDigest = (bytes: Uint8Array, recordedHex: string): boolean =>
     timingSafeEqual(createHash('sha256').update(bytes).digest(), Buffer.from(recordedHex, 'hex'));
 
-const refuse = (reason: ReviewedSourceRefusal, message: string): ReviewedSourceResult => ({
-    ok: false,
-    reason,
-    message,
-});
+const refuse = (reason: ReviewedSourceRefusal, message: string): Refusal => ({ ok: false, reason, message });
+
+const copyPlainDataProperties = <K extends string>(
+    value: unknown,
+    keys: readonly K[],
+    label: string,
+): Read<Record<K, unknown>> => {
+    if (typeof value !== 'object' || value === null) {
+        return refuse('malformed_input', `The ${label} is missing or not an object`);
+    }
+    if (types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype) {
+        return refuse('ambiguous_input', `The ${label} is not a plain object`);
+    }
+    if (Reflect.ownKeys(value).some((key) => !(keys as readonly PropertyKey[]).includes(key))) {
+        return refuse('ambiguous_input', `The ${label} has an unexpected key`);
+    }
+    const record = {} as Record<K, unknown>;
+    for (const key of keys) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor) return refuse('malformed_input', `The ${label} has no ${key}`);
+        if (!('value' in descriptor) || !descriptor.enumerable) {
+            return refuse('ambiguous_input', `The ${label} ${key} is not a plain value`);
+        }
+        if (Object.is(descriptor.value, -0)) return refuse('ambiguous_input', `The ${label} ${key} is negative zero`);
+        record[key] = descriptor.value;
+    }
+    return { ok: true, value: record };
+};
+
+const readSnapshot = (value: unknown, label: string): Read<ReviewedSourceSnapshot> => {
+    const read = copyPlainDataProperties(value, SNAPSHOT_KEYS, label);
+    if (!read.ok) return read;
+    const malformed = SNAPSHOT_KEYS.find((key) => !SNAPSHOT_CHECKS[key](read.value[key]));
+    if (malformed) return refuse('malformed_input', `The ${label} ${malformed} is malformed`);
+    return { ok: true, value: read.value as unknown as ReviewedSourceSnapshot };
+};
+
+/** `at` throws when the buffer is detached or has shrunk past the view, and copying would throw too. */
+const isReadable = (view: Uint8Array): boolean => {
+    try {
+        Uint8Array.prototype.at.call(view, 0);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const isPlainByteView = (view: Uint8Array): boolean => {
+    const prototype: unknown = Object.getPrototypeOf(view);
+    return (
+        (prototype === Uint8Array.prototype || prototype === Buffer.prototype) &&
+        Object.getOwnPropertySymbols(view).length === 0 &&
+        !['buffer', 'byteLength', 'byteOffset'].some((key) => Object.hasOwn(view, key)) &&
+        types.isArrayBuffer(view.buffer) &&
+        isReadable(view)
+    );
+};
+
+const readFiles = (value: unknown): Read<ReviewedSourceFiles> => {
+    const read = copyPlainDataProperties(value, ARTIFACTS, 'reviewed files');
+    if (!read.ok) return read;
+    for (const name of ARTIFACTS) {
+        const view = read.value[name];
+        if (types.isProxy(view)) return refuse('ambiguous_input', `The ${name} file is a proxy`);
+        if (!types.isUint8Array(view)) return refuse('malformed_input', `The ${name} file is not a byte view`);
+        if (!isPlainByteView(view)) {
+            return refuse('ambiguous_input', `The ${name} file is not a plain, readable byte view`);
+        }
+    }
+    return { ok: true, value: read.value as Record<ArtifactName, Uint8Array> };
+};
 
 /**
  * Checks that the files about to be converted are the ones that were reviewed, and
@@ -166,18 +252,35 @@ const refuse = (reason: ReviewedSourceRefusal, message: string): ReviewedSourceR
  * It detects changed bytes or a changed selection between two snapshots the caller
  * has already authorized. It does not establish ownership, editorial accuracy or
  * the authority to commit a result. It enforces the `MAX_REVIEWED_*` limits before copying.
+ *
+ * A refusal carries no partial result and is never a cue to fall back to optical processing.
+ *
+ * Callers must still:
+ * - validate the contents of the returned files, which are checked here only for file kind
+ *   and digest;
+ * - recheck access, `pdfContentRevision` and `selectionRevision` atomically with committing
+ *   the result, because any of them can change after this returns.
  */
 export const verifyReviewedSource = (input: ReviewedSourceInput): ReviewedSourceResult => {
-    const { jobSnapshot, currentSnapshot, observedPageCount, currentEngineVersion } = input;
+    const inputRead = copyPlainDataProperties(input, INPUT_KEYS, 'input');
+    if (!inputRead.ok) return inputRead;
+    const jobRead = readSnapshot(inputRead.value.jobSnapshot, 'job snapshot');
+    if (!jobRead.ok) return jobRead;
+    const currentRead = readSnapshot(inputRead.value.currentSnapshot, 'current snapshot');
+    if (!currentRead.ok) return currentRead;
+    const filesRead = readFiles(inputRead.value.files);
+    if (!filesRead.ok) return filesRead;
 
-    if (!isSnapshot(jobSnapshot) || !isSnapshot(currentSnapshot)) {
-        return refuse('malformed_input', 'A reviewed-source snapshot is malformed');
-    }
+    const jobSnapshot = jobRead.value;
+    const currentSnapshot = currentRead.value;
+    const views = filesRead.value;
+    const { observedPageCount, currentEngineVersion } = inputRead.value;
     if (!isIntegerFrom(1, observedPageCount) || !isText(ENGINE_VERSION_RE, currentEngineVersion)) {
         return refuse('malformed_input', 'The observed page count or worker version is malformed');
     }
-    if (!ARTIFACTS.every((name) => input.files[name] instanceof Uint8Array)) {
-        return refuse('malformed_input', 'A reviewed file is not a byte view');
+
+    if (jobSnapshot.status === 'revoked' || currentSnapshot.status === 'revoked') {
+        return refuse('revoked', 'The reviewed source was revoked');
     }
 
     if (
@@ -188,7 +291,7 @@ export const verifyReviewedSource = (input: ReviewedSourceInput): ReviewedSource
         return refuse('limit_exceeded', `Page count exceeds the ${MAX_REVIEWED_PAGES}-page limit`);
     }
     for (const name of ARTIFACTS) {
-        if (input.files[name].byteLength > FILE_BYTE_LIMITS[name]) {
+        if (views[name].byteLength > FILE_BYTE_LIMITS[name]) {
             return refuse('limit_exceeded', `The ${name} file exceeds the ${FILE_BYTE_LIMITS[name]}-byte limit`);
         }
     }
@@ -208,9 +311,9 @@ export const verifyReviewedSource = (input: ReviewedSourceInput): ReviewedSource
     }
 
     const files: ReviewedSourceFiles = {
-        pdf: new Uint8Array(input.files.pdf),
-        music: new Uint8Array(input.files.music),
-        layout: new Uint8Array(input.files.layout),
+        pdf: new Uint8Array(views.pdf),
+        music: new Uint8Array(views.music),
+        layout: new Uint8Array(views.layout),
     };
     for (const name of ARTIFACTS) {
         if (!hasExpectedHeader(name, files[name], currentSnapshot.format)) {
@@ -222,5 +325,5 @@ export const verifyReviewedSource = (input: ReviewedSourceInput): ReviewedSource
             return refuse('digest_mismatch', `The ${name} bytes do not match the reviewed digest`);
         }
     }
-    return { ok: true, snapshot: { ...currentSnapshot }, files };
+    return { ok: true, snapshot: currentSnapshot, files };
 };

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import AdmZip from 'adm-zip';
 import { describe, expect, it } from 'vitest';
 
-import { MAX_PAGES } from './job.js';
+import { ENGINE_VERSION, MAX_PAGES } from './job.js';
 import {
     MAX_REVIEWED_LAYOUT_BYTES,
     MAX_REVIEWED_MUSIC_BYTES,
@@ -60,6 +60,7 @@ const makeInput = (study: Study = 'A', format: ReviewedMusicFormat = 'musicxml')
     const { documentId, pdfContentRevision, pageCount } = STUDIES[study];
     const files = makeFiles(study, format);
     const snapshot: ReviewedSourceSnapshot = {
+        status: 'active',
         format,
         documentId,
         pdfContentRevision,
@@ -98,7 +99,8 @@ const expectAccepted = (input: ReviewedSourceInput) => {
 
 const expectRefused = (input: unknown, reason: string) => {
     const result = verifyReviewedSource(input as ReviewedSourceInput);
-    expect(result).toEqual({ ok: false, reason, message: expect.any(String) });
+    expect(result).toEqual({ ok: false, reason, message: expect.stringMatching(/\S/) });
+    expect(Reflect.ownKeys(result).sort()).toEqual(['message', 'ok', 'reason']);
 };
 
 const withMatchedFiles = (input: ReviewedSourceInput, files: Partial<Files>): ReviewedSourceInput => {
@@ -414,4 +416,220 @@ describe('verifyReviewedSource limit boundaries', () => {
             expectRefused({ ...base, files: { ...base.files, [name]: new Uint8Array(limit + 1) } }, 'limit_exceeded');
         },
     );
+});
+
+type Replace = (input: ReviewedSourceInput, change: (value: object) => unknown) => unknown;
+
+const OBJECTS: readonly (readonly [string, string, Replace])[] = [
+    ['input', 'observedPageCount', (input, change) => change(input)],
+    ['jobSnapshot', 'status', (input, change) => ({ ...input, jobSnapshot: change(input.jobSnapshot) })],
+    ['currentSnapshot', 'status', (input, change) => ({ ...input, currentSnapshot: change(input.currentSnapshot) })],
+    ['files', 'pdf', (input, change) => ({ ...input, files: change(input.files) })],
+];
+
+const define = (value: object, key: PropertyKey, descriptor: PropertyDescriptor): object =>
+    Object.defineProperty({ ...value }, key, { configurable: true, ...descriptor });
+
+describe.each(OBJECTS)('verifyReviewedSource shape of %s', (_, key, replace) => {
+    const base = makeInput();
+
+    it.each([undefined, null, 'text', 1, true, () => ({})])('refuses %s in its place', (value) => {
+        expectRefused(
+            replace(base, () => value),
+            'malformed_input',
+        );
+    });
+
+    it('refuses each missing key', () => {
+        replace(base, (value) => {
+            for (const missing of Object.keys(value)) {
+                const partial = Object.fromEntries(Object.entries(value).filter(([name]) => name !== missing));
+                expectRefused(
+                    replace(base, () => partial),
+                    'malformed_input',
+                );
+            }
+        });
+    });
+
+    it.each<[string, (value: object) => unknown]>([
+        ['an extra key', (value) => ({ ...value, extra: 1 })],
+        ['a hidden extra key', (value) => define(value, 'extra', { value: 1, enumerable: false })],
+        ['a Symbol key', (value) => ({ ...value, [Symbol('extra')]: 1 })],
+        ['an own __proto__ key', (value) => define(value, '__proto__', { value: {}, enumerable: true })],
+        ['an own __proto__ key from JSON.parse', (value) => Object.assign(JSON.parse('{"__proto__":{}}'), value)],
+        ['a hidden required key', (value) => define(value, key, { enumerable: false })],
+        ['a setter', (value) => define(value, key, { set: () => undefined, enumerable: true })],
+        ['an array', () => []],
+        ['a Map', (value) => new Map(Object.entries(value))],
+        ['a null-prototype object', (value) => Object.assign(Object.create(null), value)],
+        ['inherited keys', (value) => Object.create(value)],
+        ['a class instance', (value) => Object.assign(new (class Selection {})(), value)],
+        ['a Proxy', (value) => new Proxy(value, {})],
+    ])('refuses %s', (_case, change) => {
+        expectRefused(replace(base, change), 'ambiguous_input');
+    });
+
+    it('refuses a getter without running it', () => {
+        let reads = 0;
+        const withGetter = (value: object) =>
+            define(value, key, {
+                get: () => {
+                    reads += 1;
+                    return Reflect.get(value, key);
+                },
+                enumerable: true,
+            });
+        expectRefused(replace(base, withGetter), 'ambiguous_input');
+        expect(reads).toBe(0);
+    });
+});
+
+describe('verifyReviewedSource ambiguous values', () => {
+    const base = makeInput();
+    const onBoth = (change: object) => {
+        const snapshot = { ...base.currentSnapshot, ...change };
+        return { ...base, jobSnapshot: snapshot, currentSnapshot: { ...snapshot } };
+    };
+
+    it.each(['pdfContentRevision', 'selectionRevision', 'pageCount'])('refuses -0 as %s', (field) => {
+        expectRefused(onBoth({ [field]: -0 }), 'ambiguous_input');
+    });
+
+    it('refuses -0 as the observed page count', () => {
+        expectRefused({ ...base, observedPageCount: -0 }, 'ambiguous_input');
+    });
+
+    it.each([null, 0, -1, 1.5, NaN, Infinity, 2 ** 53, '1', 1n])('refuses %s as the observed page count', (value) => {
+        expectRefused({ ...base, observedPageCount: value }, 'malformed_input');
+    });
+
+    const { documentId, pdfSha256 } = base.currentSnapshot;
+    it.each([
+        ['documentId', 'abcdefab-1111-4111-8111-11111111111A'],
+        ['documentId', documentId.replaceAll('-', '')],
+        ['documentId', `{${documentId}}`],
+        ['documentId', `urn:uuid:${documentId}`],
+        ['documentId', `${documentId}\n`],
+        ['pdfSha256', `0x${pdfSha256.slice(2)}`],
+        ['pdfSha256', ` ${pdfSha256}`],
+        ['pdfSha256', `${pdfSha256}\n`],
+        ['musicSha256', 'A'.repeat(64)],
+        ['layoutSha256', 'g'.repeat(64)],
+        ['engineVersion', `${ENGINE}\n`],
+        ['status', 'Revoked'],
+        ['status', undefined],
+    ])('refuses non-canonical %s %j', (field, value) => {
+        expectRefused(onBoth({ [field]: value }), 'malformed_input');
+    });
+});
+
+describe('verifyReviewedSource byte views', () => {
+    const detached = (bytes: Uint8Array) => {
+        const view = Uint8Array.from(bytes);
+        structuredClone(view.buffer, { transfer: [view.buffer] });
+        return view;
+    };
+    const shrunk = (bytes: Uint8Array) => {
+        const buffer = Reflect.construct(ArrayBuffer, [bytes.length, { maxByteLength: bytes.length }]);
+        const view = new Uint8Array(buffer, 1, bytes.length - 1);
+        Reflect.get(buffer, 'resize').call(buffer, 0);
+        return view;
+    };
+    const shared = (bytes: Uint8Array) => {
+        const view = new Uint8Array(new SharedArrayBuffer(bytes.length));
+        view.set(bytes);
+        return view;
+    };
+    const shadowed = (key: PropertyKey) => (bytes: Uint8Array) =>
+        Object.defineProperty(Uint8Array.from(bytes), key, { value: 1 });
+
+    describe.each(ARTIFACTS)('%s', (name) => {
+        const base = makeInput();
+        const withView = (change: (bytes: Uint8Array) => unknown) => ({
+            ...base,
+            files: { ...base.files, [name]: change(base.files[name]) },
+        });
+
+        it.each<[string, (bytes: Uint8Array) => unknown]>([
+            ['null', () => null],
+            ['a string', (bytes) => Buffer.from(bytes).toString('latin1')],
+            ['an ArrayBuffer', (bytes) => Uint8Array.from(bytes).buffer],
+            ['a DataView', (bytes) => new DataView(Uint8Array.from(bytes).buffer)],
+            ['an Int8Array', (bytes) => Int8Array.from(bytes)],
+            ['a Uint8ClampedArray', (bytes) => Uint8ClampedArray.from(bytes)],
+            ['an object posing as a Uint8Array', () => Object.create(Uint8Array.prototype)],
+        ])('refuses %s', (_, change) => {
+            expectRefused(withView(change), 'malformed_input');
+        });
+
+        it.each<[string, (bytes: Uint8Array) => unknown]>([
+            ['a detached view', detached],
+            ['a view outside its shrunken buffer', shrunk],
+            ['a shared-memory view', shared],
+            ['a Proxy', (bytes) => new Proxy(bytes, {})],
+            ['a subclass', (bytes) => new (class View extends Uint8Array {})(bytes)],
+            ['its own buffer', shadowed('buffer')],
+            ['its own byteLength', shadowed('byteLength')],
+            ['its own byteOffset', shadowed('byteOffset')],
+            ['a Symbol key', shadowed(Symbol('extra'))],
+        ])('refuses %s', (_, change) => {
+            expectRefused(withView(change), 'ambiguous_input');
+        });
+    });
+});
+
+describe.each(['musicxml', 'mxl'] as const)('verifyReviewedSource superseded %s selections', (format) => {
+    it.each([
+        ['job', 'revoked', 'active'],
+        ['current', 'active', 'revoked'],
+        ['job and current', 'revoked', 'revoked'],
+    ] as const)('refuses a revoked %s snapshot', (_, job, current) => {
+        const input = makeInput('A', format);
+        expectRefused(
+            {
+                ...input,
+                jobSnapshot: { ...input.jobSnapshot, status: job },
+                currentSnapshot: { ...input.currentSnapshot, status: current },
+            },
+            'revoked',
+        );
+    });
+
+    it('refuses A after A to B to A with identical bytes', () => {
+        const first = makeInput('A', format);
+        const again = { ...first.currentSnapshot, selectionRevision: first.jobSnapshot.selectionRevision + 2 };
+        const files = mapFiles(first.files, (bytes) => Uint8Array.from(bytes));
+
+        expectAccepted({ ...first, files });
+        expectAccepted({ ...first, jobSnapshot: again, currentSnapshot: { ...again }, files });
+        expectRefused({ ...first, currentSnapshot: again, files }, 'stale_selection');
+    });
+});
+
+describe('verifyReviewedSource engine version', () => {
+    const withEngine = (job: string, current: string, worker: string) => {
+        const input = makeInput();
+        return {
+            ...input,
+            jobSnapshot: { ...input.jobSnapshot, engineVersion: job },
+            currentSnapshot: { ...input.currentSnapshot, engineVersion: current },
+            currentEngineVersion: worker,
+        };
+    };
+    const OTHER_PREFIX = ENGINE_VERSION.replace(/^audiveris-[^+]+/, 'audiveris-99.0.0');
+
+    it('accepts the version this worker reports', () => {
+        expectAccepted(withEngine(ENGINE_VERSION, ENGINE_VERSION, ENGINE_VERSION));
+    });
+
+    it.each([
+        ['worker', ENGINE_VERSION, ENGINE_VERSION, OTHER_PREFIX, 'engine_mismatch'],
+        ['snapshots', OTHER_PREFIX, OTHER_PREFIX, ENGINE_VERSION, 'engine_mismatch'],
+        ['current snapshot', ENGINE_VERSION, OTHER_PREFIX, OTHER_PREFIX, 'snapshot_mismatch'],
+        ['job snapshot', OTHER_PREFIX, ENGINE_VERSION, ENGINE_VERSION, 'snapshot_mismatch'],
+    ])('refuses a changed prefix with the same service suffix on the %s', (_, job, current, worker, reason) => {
+        expect(OTHER_PREFIX.split('+')[1]).toBe(ENGINE_VERSION.split('+')[1]);
+        expectRefused(withEngine(job, current, worker), reason);
+    });
 });
