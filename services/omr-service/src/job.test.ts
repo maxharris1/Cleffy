@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import AdmZip from 'adm-zip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { NoteWarningCode } from './musicxml.js';
+import type { NoteWarningCode } from './mergeScoreData.js';
 import type { ScoreData } from './scoreData.js';
 
 const { runAudiverisMock, cacheLookupMock, cacheStoreMock } = vi.hoisted(() => ({

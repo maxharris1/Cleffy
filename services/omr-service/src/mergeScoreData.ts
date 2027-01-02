@@ -1,5 +1,4 @@
 import { ERROR_CODES, JobError } from './errors.js';
-import type { NoteWarningMeasures } from './musicxml.js';
 import { activeTimeSigAt } from './seamCompare.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER, scoreDataSchema } from './scoreData.js';
 import type { ScoreData, ScoreTempo, ScoreTimeSig } from './scoreData.js';
@@ -29,6 +28,12 @@ export interface MovementTempoFacts {
     /** The music ran out while a gradual change was still in progress. */
     rampOpenAtEnd: boolean;
 }
+
+export const NOTE_WARNING_CODES = ['uncertain_timed_note', 'dropped_pitch'] as const;
+export type NoteWarningCode = (typeof NOTE_WARNING_CODES)[number];
+
+/** Printed measure indices holding each code's notes, sorted; -1 is past the lead timeline. */
+export type NoteWarningMeasures = Partial<Record<NoteWarningCode, number[]>>;
 
 export interface ScoreDataPart {
     score: ScoreData;

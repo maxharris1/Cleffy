@@ -27,8 +27,8 @@ import {
     seamIsUnsafe,
     splitSheetRangesOverlapping,
 } from './mergeScoreData.js';
-import type { MovementTempoFacts } from './mergeScoreData.js';
-import { parseMxlFiles, type NoteWarningMeasures } from './musicxml.js';
+import type { MovementTempoFacts, NoteWarningMeasures } from './mergeScoreData.js';
+import { parseMxlFiles } from './musicxml.js';
 import { parseOmrGeometry } from './omrGeometry.js';
 import type { TempoBar } from './timeline.js';
 import { emptyTimings, type JobTimings } from './timings.js';

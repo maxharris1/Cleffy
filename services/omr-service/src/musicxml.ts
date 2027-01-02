@@ -4,7 +4,8 @@ import { DOMParser } from '@xmldom/xmldom';
 import { DEFAULT_VELOCITY, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
-import type { MovementTempoFacts } from './mergeScoreData.js';
+import { NOTE_WARNING_CODES } from './mergeScoreData.js';
+import type { MovementTempoFacts, NoteWarningCode, NoteWarningMeasures } from './mergeScoreData.js';
 import { barTicksOf, resolveTempos } from './timeline.js';
 import type { TempoBar } from './timeline.js';
 
@@ -31,19 +32,12 @@ export interface MusicalScore {
     defaultBpm: number | null;
     totalTicks: number;
     warnings: string[];
-    /** Never enters ScoreData. */
     noteWarningMeasures?: NoteWarningMeasures;
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
     /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
     openingMeterUnverified: boolean;
 }
-
-const NOTE_WARNING_CODES = ['uncertain_timed_note', 'dropped_pitch'] as const;
-export type NoteWarningCode = (typeof NOTE_WARNING_CODES)[number];
-
-/** Printed measure indices holding each code's notes, sorted; -1 is past the lead timeline. */
-export type NoteWarningMeasures = Partial<Record<NoteWarningCode, number[]>>;
 
 const groupNoteWarnings = (
     found: readonly { code: NoteWarningCode; measure: number }[],
