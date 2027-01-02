@@ -51,6 +51,9 @@ import { Wordmark } from '@/ui/Wordmark';
  */
 export const ASSIGNMENTS_REFRESH_MS = 60_000;
 
+/** Coming back to the tab fires visibilitychange and focus together: one return. */
+const WAKE_PAIR_MS = 1_000;
+
 const AddScoreSheet = lazy(() =>
     import('@/features/student/AddScoreSheet').then((m) => ({ default: m.AddScoreSheet })),
 );
@@ -77,6 +80,8 @@ const AssignmentsView = ({ session }: { session: Session }) => {
         let mounted = true;
         let inFlight = false;
         let reloadAfterRead = false;
+        let retryIfIncomplete = false;
+        let wokeAt = -Infinity;
         let hasScores = false;
 
         /**
@@ -85,12 +90,14 @@ const AssignmentsView = ({ session }: { session: Session }) => {
          * replace it quietly, so an assignment made since the page opened turns
          * up without a reload.
          */
-        const load = async (first: boolean) => {
+        const load = async (first: boolean, woken = false) => {
             if (inFlight) {
                 reloadAfterRead = true;
                 return;
             }
             inFlight = true;
+            wokeAt = woken ? performance.now() : -Infinity;
+            let complete = false;
             try {
                 let firstResolved = false;
                 const assignedP = fetchMyAssignments();
@@ -139,6 +146,7 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                     if (!mounted) {
                         return;
                     }
+                    complete = stillValid !== null;
                     if (stillValid === false) {
                         mounted = false;
                         // A roster row means the account is still there (reset,
@@ -198,8 +206,10 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                 setLoading(false);
             } finally {
                 inFlight = false;
-                if (reloadAfterRead && mounted) {
-                    reloadAfterRead = false;
+                const again = reloadAfterRead || (retryIfIncomplete && !complete);
+                reloadAfterRead = false;
+                retryIfIncomplete = false;
+                if (again && mounted) {
                     void load(false);
                 }
             }
@@ -213,14 +223,24 @@ const AssignmentsView = ({ session }: { session: Session }) => {
                 void load(false);
             }
         };
+        const wake = () => {
+            if (document.visibilityState !== 'visible') {
+                return;
+            }
+            if (inFlight && performance.now() - wokeAt < WAKE_PAIR_MS) {
+                retryIfIncomplete = true;
+            } else {
+                void load(false, true);
+            }
+        };
         const timer = window.setInterval(refresh, ASSIGNMENTS_REFRESH_MS);
-        document.addEventListener('visibilitychange', refresh);
-        window.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', wake);
+        window.addEventListener('focus', wake);
         return () => {
             mounted = false;
             window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', refresh);
-            window.removeEventListener('focus', refresh);
+            document.removeEventListener('visibilitychange', wake);
+            window.removeEventListener('focus', wake);
         };
     }, [session.user.id, navigate, askAboutHeldInk]);
 
