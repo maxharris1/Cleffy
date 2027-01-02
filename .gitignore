@@ -39,3 +39,6 @@ scripts/data/.imslp-export-progress.json
 
 # verify-cleffy scenario copies (.claude/skills/verify-cleffy/SKILL.md, Drive)
 scripts/qa/scratch
+
+# agent eval transcripts and scores (evals/agents/README.md)
+evals/agents/results
