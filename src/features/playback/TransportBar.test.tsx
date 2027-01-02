@@ -28,6 +28,8 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => ({
 }));
 
 const PICKUP_REASON = 'The metronome mark may have been read as a note. Check the pickup and tempo against the score.';
+const METER_SUSPECT_REASON = "Some bars don't match their time signature. Rhythms in that section may be off.";
+const TIE_STOP_COPY = 'Some tied notes may play again instead of staying held. Check them against the score.';
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
 const SIX_BARS = [2080, 2080, 2080, 1920, 1920, 1920].map((dTicks) => ({ dTicks }));
@@ -384,6 +386,45 @@ describe('analysis warnings', () => {
         withWarnings(['something_new_from_the_service']);
         expect(screen.queryByRole('button', { name: /things? to know/i })).toBeNull();
         expect(screen.queryByText(/something_new_from_the_service/)).toBeNull();
+    });
+
+    it('discloses check_tie_stop once for duplicate warnings without blocking Play or Studio', async () => {
+        const warnings = ['check_tie_stop', 'check_tie_stop'];
+        const onOpenStudio = vi.fn();
+        expect(reviewBeforePlayReason({ ...tinyScore, warnings })).toBeNull();
+
+        const { engine } = renderBar({
+            state: {
+                kind: 'ready',
+                score: { ...tinyScore, warnings },
+                bpmDefault: 90,
+                bpmOverride: null,
+                engineVersion: CURRENT_ENGINE,
+            },
+            onOpenStudio,
+        });
+
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        const toggle = screen.getByRole('button', { name: '1 thing to know about this play-along' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(TIE_STOP_COPY)).toBeNull();
+
+        await userEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        const items = within(screen.getByRole('list')).getAllByRole('listitem');
+        expect(items.map((li) => li.textContent)).toEqual([TIE_STOP_COPY]);
+
+        await userEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(TIE_STOP_COPY)).toBeNull();
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Studio' }));
+        expect(onOpenStudio).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -808,6 +849,30 @@ describe('review before playing an uncertain score', () => {
         const list = screen.getByRole('list');
         expect(within(list).getByText(/don't match their time signature/i)).toBeInTheDocument();
         expect(within(list).getByText(PICKUP_REASON)).toBeInTheDocument();
+    });
+
+    it.each<[string, string[]]>([
+        ['tie then meter', ['check_tie_stop', 'meter_suspect']],
+        ['meter then tie', ['meter_suspect', 'check_tie_stop']],
+    ])('keeps meter_suspect review priority ahead of check_tie_stop (%s)', async (_label, warnings) => {
+        expect(reviewBeforePlayReason({ ...tinyScore, warnings })).toBe(METER_SUSPECT_REASON);
+        const { engine } = renderBar({ state: readyState(warnings) });
+
+        expect(screen.getByText(METER_SUSPECT_REASON)).toBeInTheDocument();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+        await userEvent.click(play);
+        expect(engine.play).not.toHaveBeenCalled();
+
+        await userEvent.click(screen.getByRole('button', { name: '2 things to know about this play-along' }));
+        const items = within(screen.getByRole('list')).getAllByRole('listitem');
+        expect(items.map((li) => li.textContent)).toEqual([METER_SUSPECT_REASON, TIE_STOP_COPY]);
+
+        await userEvent.click(screen.getByRole('button', { name: /preview anyway/i }));
+        expect(screen.queryByRole('button', { name: /preview anyway/i })).toBeNull();
+        expect(play).toBeEnabled();
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
     });
 
     it('shows the top-ranked high-risk reason and keeps every warning discoverable', async () => {
