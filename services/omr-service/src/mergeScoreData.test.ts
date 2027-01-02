@@ -7,7 +7,7 @@ import {
     splitSheetRanges,
     splitSheetRangesOverlapping,
 } from './mergeScoreData.js';
-import type { MovementTempoFacts } from './mergeScoreData.js';
+import type { MovementTempoFacts, ScoreDataPart } from './mergeScoreData.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
 import type { TempoBar } from './timeline.js';
@@ -356,13 +356,29 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
         expect(mergeWith(twoSheets(0, { defaultBpm: 200 }), bars).defaultBpm).toBe(expected);
     });
 
-    it.each<[string, number[] | undefined, boolean]>([
-        ['drops uncertain_timed_note confined to the shared sheet', [0], false],
-        ['keeps uncertain_timed_note on a retained sheet', [1], true],
-        ['keeps uncertain_timed_note when present on both shared and retained sheets', [0, 1], true],
-        ['keeps uncertain_timed_note when unanchored past the lead measures', [-1], true],
-        ['keeps uncertain_timed_note when measure attribution is omitted', undefined, true],
-    ])('%s', (_label, uncertainTimedNoteMeasures, expected) => {
+    it.each<[string, string[], ScoreDataPart['noteWarningMeasures'], string[]]>([
+        ...(['uncertain_timed_note', 'dropped_pitch'] as const).flatMap(
+            (code): [string, string[], ScoreDataPart['noteWarningMeasures'], string[]][] => [
+                [`drops ${code} confined to the shared sheet`, [code], { [code]: [0] }, []],
+                [`keeps ${code} on a retained sheet`, [code], { [code]: [1] }, [code]],
+                [`keeps ${code} when present on both shared and retained sheets`, [code], { [code]: [0, 1] }, [code]],
+                [`keeps ${code} when unanchored past the lead measures`, [code], { [code]: [-1] }, [code]],
+                [`keeps ${code} when measure attribution is omitted`, [code], undefined, [code]],
+            ],
+        ),
+        [
+            'judges each code by its own measures',
+            ['uncertain_timed_note', 'dropped_pitch'],
+            { uncertain_timed_note: [0], dropped_pitch: [1] },
+            ['dropped_pitch'],
+        ],
+        [
+            'keeps an unscoped code, and a code with no entry of its own',
+            ['missing_duration', 'dropped_pitch', 'uncertain_timed_note'],
+            { dropped_pitch: [0] },
+            ['missing_duration', 'uncertain_timed_note'],
+        ],
+    ])('%s', (_label, warnings, noteWarningMeasures, expected) => {
         const merged = mergeScoreDataParts([
             {
                 pages: 'shard',
@@ -372,13 +388,14 @@ describe('mergeScoreDataParts with a shared middle sheet', () => {
             },
             {
                 pages: 'shard',
-                score: twoSheets(0, { warnings: ['uncertain_timed_note'] }),
+                score: twoSheets(0, { warnings }),
                 sheets: { from: 2, to: 3 },
                 tempoBars: [tempoBar(), tempoBar()],
-                ...(uncertainTimedNoteMeasures === undefined ? {} : { uncertainTimedNoteMeasures }),
+                ...(noteWarningMeasures === undefined ? {} : { noteWarningMeasures }),
             },
         ]);
-        expect(merged.warnings.includes('uncertain_timed_note')).toBe(expected);
+        const scoreCodes = ['uncertain_timed_note', 'dropped_pitch', 'missing_duration'];
+        expect(merged.warnings.filter((code) => scoreCodes.includes(code))).toEqual(expected);
     });
 });
 

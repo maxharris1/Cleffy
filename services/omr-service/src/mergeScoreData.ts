@@ -29,6 +29,12 @@ export interface MovementTempoFacts {
     rampOpenAtEnd: boolean;
 }
 
+export const NOTE_WARNING_CODES = ['uncertain_timed_note', 'dropped_pitch'] as const;
+export type NoteWarningCode = (typeof NOTE_WARNING_CODES)[number];
+
+/** Printed measure indices holding each code's notes, sorted; -1 is past the lead timeline. */
+export type NoteWarningMeasures = Partial<Record<NoteWarningCode, number[]>>;
+
 export interface ScoreDataPart {
     score: ScoreData;
     pages: 'pdf' | 'shard';
@@ -40,8 +46,7 @@ export interface ScoreDataPart {
     movementTempos?: MovementTempoFacts[];
     /** One entry per printed bar of this part. A merge has no tempos without it. */
     tempoBars?: TempoBar[];
-    /** Printed measure indices (or -1 if unanchored) that emitted an uncertain timed note. */
-    uncertainTimedNoteMeasures?: number[];
+    noteWarningMeasures?: NoteWarningMeasures;
 }
 
 const withPdfPages = ({ score, pages, sheets }: ScoreDataPart): ScoreData => {
@@ -453,7 +458,7 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
 };
 
 const retainedPartWarnings = (score: ScoreData, working: ScoreData, part: ScoreDataPart): string[] => {
-    if (working === score || part.uncertainTimedNoteMeasures === undefined) {
+    if (working === score || part.noteWarningMeasures === undefined) {
         return score.warnings;
     }
     const retainedSrc = new Set(
@@ -464,10 +469,11 @@ const retainedPartWarnings = (score: ScoreData, working: ScoreData, part: ScoreD
             .map((m) => m.srcIndex)
             .filter((index): index is number => index !== undefined && !retainedSrc.has(index)),
     );
-    if (droppedSrc.size === 0 || part.uncertainTimedNoteMeasures.some((index) => !droppedSrc.has(index))) {
-        return score.warnings;
-    }
-    return score.warnings.filter((w) => w !== 'uncertain_timed_note');
+    const measuresByCode = new Map<string, number[]>(Object.entries(part.noteWarningMeasures));
+    return score.warnings.filter((code) => {
+        const measures = measuresByCode.get(code);
+        return measures === undefined || measures.some((index) => !droppedSrc.has(index));
+    });
 };
 
 const dropPageFromScore = (score: ScoreData, page: number): ScoreData => {
