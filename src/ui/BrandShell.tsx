@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { LoadingText } from '@/ui/Loading';
 import { Wordmark } from '@/ui/Wordmark';
 
@@ -44,6 +45,26 @@ const BrandFrame = ({ brand, title, subtitle, children }: BrandShellProps & { br
     </main>
 );
 
+/** Tailwind's `lg`, which the pane's `lg:flex` below also uses. */
+const SPLIT_WIDE = '(min-width: 64rem)';
+
+/**
+ * The art pane, mounted only where there is room to show it. CSS alone would
+ * hide it on a phone but still download its image and handwriting font.
+ */
+const SplitArt = ({ children }: { children: ReactNode }) => {
+    const wide = useMediaQuery(SPLIT_WIDE);
+    return wide ? (
+        <aside
+            aria-hidden="true"
+            inert
+            className="hidden min-w-0 flex-[1.15_1_460px] flex-col items-center justify-center bg-ink px-14 py-16 text-paper select-none lg:flex"
+        >
+            {children}
+        </aside>
+    ) : null;
+};
+
 export const SplitBrandShell = ({
     title,
     subtitle,
@@ -79,13 +100,7 @@ export const SplitBrandShell = ({
             </div>
             {footer}
         </main>
-        <aside
-            aria-hidden="true"
-            inert
-            className="hidden min-w-0 flex-[1.15_1_460px] flex-col items-center justify-center bg-ink px-14 py-16 text-paper select-none lg:flex"
-        >
-            {art}
-        </aside>
+        <SplitArt>{art}</SplitArt>
     </div>
 );
 

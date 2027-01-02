@@ -9,6 +9,7 @@ import { StudentClaimPage } from '@/features/student/StudentClaimPage';
 import { StudentAuthError } from '@/features/student/studentApi';
 import type * as studentApiModule from '@/features/student/studentApi';
 import { stubAnimate } from '@/test/animate';
+import { useViewport } from '@/test/touchLayout';
 
 const claimStudentAccount = vi.fn();
 
@@ -61,6 +62,7 @@ beforeEach(() => {
 afterEach(() => {
     cleanup();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     resetTurnstileLoaderForTests();
     delete (window as { turnstile?: unknown }).turnstile;
     document.getElementById('cf-turnstile-script')?.remove();
@@ -97,6 +99,7 @@ describe('StudentClaimPage', () => {
     });
 
     it('draws the sample setup card as decoration outside the tab order', () => {
+        useViewport({ width: 1280, coarse: false });
         renderClaim();
 
         const art = screen.getByText('Leo Martin').closest('aside');
