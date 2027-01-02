@@ -5199,3 +5199,225 @@ describe('a live seek before a late timer callback', () => {
         expect(chord.filter((s) => s.output?.output === rhBus).map(pitchOf)).toEqual([60, 72]);
     });
 });
+
+describe('startup status listener interruptions', () => {
+    const SELECTED_TICK = 3000;
+    const loop: LoopRegion = { startTick: 2400, endTick: 6240 };
+    type Interruption = 'pause' | 'stop' | 'destroy';
+
+    const interruptStart = async (on: PlaybackStatus, action: Interruption, region: LoopRegion | null = null) => {
+        let armed = true;
+        const { ctx, engine, statuses } = makeEngine({
+            onStatus: (status) => {
+                if (armed && status === on) {
+                    armed = false;
+                    engine[action]();
+                }
+            },
+        });
+        engine.setLoop(region);
+        engine.setMetronome(true);
+        engine.seek(SELECTED_TICK);
+        await engine.play({ countIn: on === 'counting' });
+        await advance(ctx, 0.5);
+        return { ctx, engine, statuses };
+    };
+
+    const expectSilent = (ctx: MockContext) => {
+        expect(vi.getTimerCount()).toBe(0);
+        expect(ctx.sources).toHaveLength(0);
+        expect(ctx.oscillators).toHaveLength(0);
+    };
+
+    const starts = [
+        { start: 'direct', on: 'playing' },
+        { start: 'count-in', on: 'counting' },
+    ] as const;
+    const recoverable = starts.flatMap((start) => [
+        { ...start, action: 'pause', region: null, tick: SELECTED_TICK } as const,
+        { ...start, action: 'stop', region: null, tick: 0 } as const,
+        { ...start, action: 'stop', region: loop, tick: loop.startTick } as const,
+    ]);
+
+    it.each(recoverable)(
+        '$action from the $on callback holds at $tick, then plays once',
+        async ({ on, action, region, tick }) => {
+            const { ctx, engine, statuses } = await interruptStart(on, action, region);
+
+            expect(statuses).toEqual(['loading', on, 'paused']);
+            expect(engine.getPositionTicks()).toBe(tick);
+            expectSilent(ctx);
+
+            const resumedAt = ctx.currentTime;
+            await engine.play();
+            expect(vi.getTimerCount()).toBe(1);
+            await advance(ctx, 0.05);
+
+            expect(engine.getStatus()).toBe('playing');
+            const entering = tinyScore.notes.filter((n) => n.t === tick || (n.t < tick && n.t + n.d > tick));
+            const entryStarts = ctx.sources.filter((s) => Math.abs((s.startedAt ?? 0) - resumedAt - 0.08) < 1e-6);
+            expect(entryStarts).toHaveLength(entering.length);
+
+            engine.destroy();
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
+
+    it.each(['pause', 'stop'] as const)('counts in once after %s interrupts a count-in', async (action) => {
+        const { ctx, engine } = await interruptStart('counting', action);
+        const resumedAt = ctx.currentTime;
+
+        await engine.play({ countIn: true });
+
+        expect(engine.getStatus()).toBe('counting');
+        expect(vi.getTimerCount()).toBe(1);
+        const clickTimes = ctx.oscillators.map((osc) => osc.startedAt ?? 0);
+        expect(clickTimes[0]).toBeCloseTo(resumedAt + 0.08, 6);
+        expect(new Set(clickTimes).size).toBe(clickTimes.length);
+    });
+
+    it.each(starts)('destroy from the $on callback is final', async ({ on }) => {
+        const { ctx, engine, statuses } = await interruptStart(on, 'destroy');
+        expect(statuses).toEqual(['loading', on, 'idle']);
+        expectSilent(ctx);
+
+        await engine.play();
+        await engine.play({ countIn: true });
+        await advance(ctx, 0.5);
+
+        expect(engine.getStatus()).toBe('idle');
+        expectSilent(ctx);
+    });
+
+    it.each(starts)('an uninterrupted $start start runs one scheduler until the end', async ({ on }) => {
+        const { ctx, engine } = makeEngine({ score: silentScore(1) });
+        await engine.play({ countIn: on === 'counting' });
+        expect(engine.getStatus()).toBe(on);
+        expect(vi.getTimerCount()).toBe(1);
+        await advance(ctx, 4.2);
+        expect(engine.getStatus()).toBe('ended');
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('keeps the hold progress when a resume inside a fermata is paused again', async () => {
+        let interrupt = false;
+        const { ctx, engine } = makeEngine({
+            score: { ...silentScore(1), holds: [{ tick: 480, beats: 2 }] },
+            onStatus: (status) => {
+                if (interrupt && status === 'playing') {
+                    engine.pause();
+                }
+            },
+        });
+        await engine.play();
+        await advance(ctx, 1);
+        engine.pause();
+        const held = engine.getPosition();
+        interrupt = true;
+
+        await engine.play();
+
+        expect(engine.getPosition().tick).toBe(480);
+        expect(engine.getPosition().seconds).toBeCloseTo(held.seconds, 6);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('resumes at the paused spot when the pause followed a queued loop return', async () => {
+        let interrupt = false;
+        const { ctx, engine } = makeEngine({
+            onStatus: (status) => {
+                if (interrupt && status === 'playing') {
+                    engine.pause();
+                }
+            },
+        });
+        engine.setLoop({ startTick: 0, endTick: 480 });
+        await engine.play();
+        await advance(ctx, 0.5);
+        engine.pause();
+        const paused = engine.getPositionTicks();
+        expect(paused).toBeGreaterThan(360);
+        ctx.currentTime += 1;
+        interrupt = true;
+
+        await engine.play();
+
+        expect(engine.getPositionTicks()).toBeCloseTo(paused, 6);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('runs one scheduler when the listener pauses and plays again', async () => {
+        let armed = true;
+        let replay: Promise<void> | undefined;
+        const { ctx, engine } = makeEngine({
+            onStatus: (status) => {
+                if (armed && status === 'playing') {
+                    armed = false;
+                    engine.pause();
+                    replay = engine.play();
+                }
+            },
+        });
+        await engine.play();
+        await replay;
+
+        expect(engine.getStatus()).toBe('playing');
+        expect(vi.getTimerCount()).toBe(1);
+        expect(ctx.sources).toHaveLength(1);
+        engine.destroy();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('seeks out of the count-in from the counting callback without doubling notes', async () => {
+        const { ctx, engine } = makeEngine({
+            onStatus: (status) => {
+                if (status === 'counting') {
+                    engine.seek(SELECTED_TICK);
+                }
+            },
+        });
+        await engine.play({ countIn: true });
+
+        expect(engine.getStatus()).toBe('playing');
+        expect(vi.getTimerCount()).toBe(1);
+        expect(ctx.oscillators).toHaveLength(0);
+        expect(ctx.sources).toHaveLength(2);
+    });
+
+    it.each(['pause', 'stop', 'destroy'] as const)('%s as the count-in hands over stays silent', async (action) => {
+        const { ctx, engine } = makeEngine({
+            onStatus: (status) => {
+                if (status === 'playing') {
+                    engine[action]();
+                }
+            },
+        });
+        await engine.play({ countIn: true });
+        ctx.currentTime = 0.08 + 7 * 0.5;
+        const sourcesBefore = ctx.sources.length;
+        const clicksBefore = ctx.oscillators.length;
+        await advance(ctx, 0.5);
+
+        expect(engine.getStatus()).toBe(action === 'destroy' ? 'idle' : 'paused');
+        expect(vi.getTimerCount()).toBe(0);
+        expect(ctx.sources).toHaveLength(sourcesBefore);
+        expect(ctx.oscillators).toHaveLength(clicksBefore);
+    });
+
+    it('does not load samples after the loading callback destroys the engine', async () => {
+        const loadBuffers = vi.fn(async () => fakeBuffers());
+        const { engine, statuses } = makeEngine({
+            loadBuffers,
+            onStatus: (status) => {
+                if (status === 'loading') {
+                    engine.destroy();
+                }
+            },
+        });
+        await engine.play();
+
+        expect(statuses).toEqual(['loading', 'idle']);
+        expect(loadBuffers).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+});
