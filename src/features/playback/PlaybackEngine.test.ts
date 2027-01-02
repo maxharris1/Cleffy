@@ -5775,6 +5775,74 @@ describe('control edits from the startup status callback', () => {
         },
     );
 
+    describe('counting in to an entry past the end of the loop', () => {
+        const entry = 4 * BEAT;
+        const loopTo = (endTick: number, startTick = 0): Edit => (engine) => engine.setLoop({ startTick, endTick });
+        const faster: Edit = (engine) => engine.setBpm(120);
+        const inOrder =
+            (...steps: Edit[]): Edit =>
+            (engine) =>
+                steps.forEach((step) => step(engine));
+        const opening = [1800, 1300, 1300, 1800, 1300];
+
+        it.each([
+            { name: 'tempo then loop', edit: inOrder(faster, loopTo(3 * BEAT)), bpm: 120 },
+            { name: 'loop then tempo', edit: inOrder(loopTo(3 * BEAT), faster), bpm: 120 },
+            { name: 'loop only', edit: loopTo(3 * BEAT) },
+            { name: 'a loop ending earlier in the count-in', edit: loopTo(2 * BEAT) },
+            { name: 'a loop ending at the entry', edit: loopTo(entry) },
+            { name: 'a loop set before the entry was chosen', edit: () => undefined, before: loopTo(3 * BEAT) },
+        ])('sounds each beat once with $name', async ({ edit, before, bpm = BPM }) => {
+            const { ctx, engine } = setup('counting', edit);
+            engine.setMetronome(true);
+            before?.(engine);
+            engine.seek(entry);
+            await engine.play({ countIn: true });
+            await advanceKeepingClicks(ctx, START_S + secondsFor(4 * BEAT, bpm) + 0.05);
+
+            const beatAt = (beat: number) => START_S + secondsFor(beat * BEAT, bpm);
+            expect(clicks(ctx, ctx.currentTime)).toEqual(opening);
+            expectTimes(connected(ctx.oscillators, ctx.currentTime), [0, 1, 2, 3, 4].map(beatAt));
+            expect(voices(ctx, ctx.currentTime)).toEqual([...openingChord, ...nextChord]);
+            expectTimes(connected(ctx.sources, ctx.currentTime), [3, 3, 4, 4].map(beatAt));
+        });
+
+        it('counts a full bar with the metronome off before the loop sounds', async () => {
+            const { ctx, engine } = setup('counting', loopTo(2 * BEAT));
+            engine.seek(entry);
+            await engine.play({ countIn: true });
+            await advanceKeepingClicks(ctx, START_S + secondsFor(3 * BEAT) + 0.05);
+
+            expect(clicks(ctx)).toEqual([1800, 1300, 1300]);
+            expectTimes(connected(ctx.sources, ctx.currentTime), Array(2).fill(START_S + secondsFor(3 * BEAT)));
+        });
+
+        it('leads in to a loop that starts mid-bar', async () => {
+            const { ctx, engine } = setup('counting', loopTo(3 * BEAT, BEAT));
+            engine.setMetronome(true);
+            engine.seek(entry);
+            await engine.play({ countIn: true });
+            await advanceKeepingClicks(ctx, START_S + secondsFor(4 * BEAT) + 0.05);
+
+            expect(clicks(ctx, ctx.currentTime)).toEqual([1800, 1300, 1300, 1800, 1300]);
+            expect(voices(ctx, ctx.currentTime)).toEqual(nextChord);
+            expectTimes(connected(ctx.sources, ctx.currentTime), Array(2).fill(START_S + secondsFor(4 * BEAT)));
+        });
+
+        it('keeps the count-in to an entry just inside the loop', async () => {
+            const { ctx, engine } = setup('counting', inOrder(faster, loopTo(5 * BEAT)));
+            engine.setMetronome(true);
+            engine.seek(entry);
+            await engine.play({ countIn: true });
+            const beatAt = (beat: number) => START_S + secondsFor(beat * BEAT, 120);
+            await advanceKeepingClicks(ctx, beatAt(5) + 0.05);
+
+            expect(clicks(ctx, ctx.currentTime)).toEqual([1800, 1300, 1300, 1800, 1300, 1800]);
+            expectTimes(connected(ctx.oscillators, ctx.currentTime), [0, 1, 2, 3, 4, 5].map(beatAt));
+            expectTimes(connected(ctx.sources, ctx.currentTime), Array(2).fill(beatAt(5)));
+        });
+    });
+
     it('keeps one attack each when a seek out of the count-in triggers another edit', async () => {
         const { ctx, engine } = makeEngine({
             score,

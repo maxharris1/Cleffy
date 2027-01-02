@@ -131,7 +131,7 @@ interface StartedAttack {
 
 interface UnscheduledEntry {
     readonly startAt: number;
-    readonly startTick: number;
+    startTick: number;
     countInTicks: number;
     holdFraction: number;
 }
@@ -323,7 +323,7 @@ export class PlaybackEngine {
 
         // One full bar plus the entry bar's lead-in beats, so pickups and
         // mid-bar entries land on the right count (see countInClicks).
-        const clicks = options?.countIn ? countInClicks(this.score, startTick) : [];
+        let clicks = options?.countIn ? countInClicks(this.score, startTick) : [];
         const entry: UnscheduledEntry = {
             startAt,
             startTick,
@@ -343,9 +343,16 @@ export class PlaybackEngine {
             return;
         }
         if (entry.countInTicks > 0) {
-            const leadStart = secondsAtTick(this.map, startTick - entry.countInTicks);
+            if (this.loop && entry.startTick >= this.loop.endTick) {
+                // The loop would return during this count-in, so count in to its start instead.
+                entry.startTick = this.loop.startTick;
+                clicks = countInClicks(this.score, entry.startTick);
+                entry.countInTicks = clicks[0]?.offsetTicks ?? 0;
+                this.anchor = this.anchorAt(entry.startTick, startAt + this.countInSeconds(entry));
+            }
+            const leadStart = secondsAtTick(this.map, entry.startTick - entry.countInTicks);
             for (const click of clicks) {
-                const before = secondsAtTick(this.map, startTick - click.offsetTicks);
+                const before = secondsAtTick(this.map, entry.startTick - click.offsetTicks);
                 this.scheduleClick(startAt + (before - leadStart), click.accent, 'count-in');
             }
         }
