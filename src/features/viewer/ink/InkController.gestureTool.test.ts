@@ -13,6 +13,7 @@ import type * as dbModule from '@/sync/db';
 import { ScribblerDb } from '@/sync/db';
 import { accountSignedIn, lostAccessInk, rememberScoreSource, resetInkRecoveryForTests } from '@/sync/inkRecovery';
 import { useViewerStore } from '@/state/store';
+import { FakePath2D } from '@/test/fakePath2D';
 
 vi.mock('@/sync/db', async (importOriginal) => ({
     ...(await importOriginal<typeof dbModule>()),
@@ -29,15 +30,12 @@ const layout: DocumentLayout = {
     contentHeight: PAGE_H,
 };
 
-class FakePath2D {
-    constructor(readonly d = '') {}
-}
-
 const fakeCanvas = (width: number, height: number) => {
     const shown: string[] = [];
     const ctx = {
         save: () => undefined,
         restore: () => undefined,
+        scale: () => undefined,
         clearRect: () => {
             shown.length = 0;
         },

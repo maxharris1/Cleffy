@@ -9,6 +9,7 @@ import { ScribblerDb } from '@/sync/db';
 import type { LiveInkPublisher } from '@/sync/realtimeChannel';
 import type { InkProgressMsg } from '@/sync/wire';
 import { useViewerStore } from '@/state/store';
+import { FakePath2D } from '@/test/fakePath2D';
 import type { Annotation } from '@/types/models';
 
 const DOC = 'local-paint-doc';
@@ -23,10 +24,10 @@ const layout: DocumentLayout = {
     contentHeight: PAGE_H,
 };
 
-/** jsdom has no Path2D; this one counts how many paths were built. */
 let pathsBuilt = 0;
-class FakePath2D {
-    constructor(readonly d = '') {
+class CountedPath2D extends FakePath2D {
+    constructor() {
+        super();
         pathsBuilt += 1;
     }
 }
@@ -38,18 +39,24 @@ class FakePath2D {
 const fakeCanvas = (width: number, height: number) => {
     const shown: string[] = [];
     let style = '';
+    let scale: [number, number] = [1, 1];
     const ctx = {
         clears: 0,
         fills: 0,
         save: () => undefined,
-        restore: () => undefined,
+        restore: () => {
+            scale = [1, 1];
+        },
+        scale: (x: number, y: number) => {
+            scale = [x, y];
+        },
         clearRect: () => {
             ctx.clears += 1;
             shown.length = 0;
         },
         fill: (path: FakePath2D) => {
             ctx.fills += 1;
-            shown.push(`${style} ${path.d}`);
+            shown.push(`${style} ${path.coords(...scale).map((v) => v.toFixed(1))}`);
         },
         set fillStyle(value: string) {
             style = value;
@@ -116,8 +123,8 @@ const makeController = (onRegistry: CanvasRegistry) =>
     });
 
 /** What a freshly mounted page would show for the store's current marks. */
-const fullRepaint = (): string[] => {
-    const fresh = fakeCanvas(PAGE_W, PAGE_H);
+const fullRepaint = (width = PAGE_W, height = PAGE_H): string[] => {
+    const fresh = fakeCanvas(width, height);
     const otherRegistry = new CanvasRegistry();
     const other = makeController(otherRegistry);
     otherRegistry.register(0, { committed: fresh.canvas, live: fakeCanvas(0, 0).canvas });
@@ -133,7 +140,7 @@ const drawStroke = (x: number, y: number) => {
 };
 
 beforeEach(async () => {
-    vi.stubGlobal('Path2D', FakePath2D);
+    vi.stubGlobal('Path2D', CountedPath2D);
     vi.stubGlobal('requestAnimationFrame', () => 0);
     pathsBuilt = 0;
     const db = new ScribblerDb(`test-${crypto.randomUUID()}`);
@@ -224,6 +231,59 @@ describe('InkController: committed canvas repaints only what changed', () => {
         const next = fakeCanvas(PAGE_W * 2, PAGE_H * 2);
         registry.register(0, { committed: next.canvas, live: fakeCanvas(PAGE_W * 2, PAGE_H * 2).canvas });
         expect(next.shown).toHaveLength(BUSY);
+        expect(next.shown).toEqual(fullRepaint(PAGE_W * 2, PAGE_H * 2));
+    });
+
+    it('a zoom scales the paths it has instead of rebuilding them', () => {
+        pathsBuilt = 0;
+        for (const zoom of [1.5, 2, 1]) {
+            registry.unregister(0);
+            const next = fakeCanvas(PAGE_W * zoom, PAGE_H * zoom);
+            registry.register(0, { committed: next.canvas, live: fakeCanvas(0, 0).canvas });
+            expect(next.shown).toHaveLength(BUSY);
+        }
+        expect(pathsBuilt).toBe(0);
+    });
+
+    it('a page without a canvas keeps its paths until its marks change', async () => {
+        const remount = (pageIndex: number) => {
+            const next = fakeCanvas(PAGE_W, PAGE_H);
+            registry.register(pageIndex, { committed: next.canvas, live: fakeCanvas(0, 0).canvas });
+            return next;
+        };
+        registry.unregister(0);
+        remount(1);
+        pathsBuilt = 0;
+        expect(remount(0).shown).toHaveLength(BUSY);
+        expect(pathsBuilt).toBe(0);
+
+        registry.unregister(0);
+        await store.delete('m10');
+        expect(remount(0).shown).toHaveLength(BUSY - 1);
+        expect(pathsBuilt).toBe(BUSY - 1);
+    });
+
+    it('pages without a canvas keep a bounded number of paths', async () => {
+        const pages = 12;
+        for (let p = 1; p <= pages; p++) {
+            await store.createMany(Array.from({ length: BUSY }, (_, i) => ({ ...stroke(`p${p}-${i}`, i), page: p })));
+        }
+        const visit = (pageIndex: number): number => {
+            pathsBuilt = 0;
+            registry.register(pageIndex, {
+                committed: fakeCanvas(PAGE_W, PAGE_H).canvas,
+                live: fakeCanvas(0, 0).canvas,
+            });
+            registry.unregister(pageIndex);
+            return pathsBuilt;
+        };
+        registry.unregister(0);
+        for (let p = 1; p <= pages; p++) {
+            expect(visit(p)).toBe(BUSY);
+        }
+        // The latest are still there; the first were dropped (4,000 paths at most).
+        expect(visit(pages - 1)).toBe(0);
+        expect(visit(1)).toBe(BUSY);
     });
 
     it('a canvas whose 2D context was lost and restored is painted again', async () => {

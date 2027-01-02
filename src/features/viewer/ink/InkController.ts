@@ -89,6 +89,8 @@ interface PaintedPage {
 const TAP_SLOP_CSS = 6;
 /** Decimation threshold in CSS px. */
 const DECIMATE_CSS = 0.75;
+/** Paths kept for pages without a canvas, in marks (about 5 KB each). */
+const OFFSCREEN_PATHS = 4000;
 /** While dragging a text note, commit (and so live-sync) its position at most this often. */
 export const TEXT_DRAG_SYNC_MS = 250;
 
@@ -165,7 +167,10 @@ export class InkController {
     private downY = 0;
     private moved = false;
     private rafPending = false;
-    /** Per page: a full repaint keeps exactly that page's marks (StrokePathCache.retainOnly). */
+    /**
+     * Per page, last repainted last: a full repaint keeps exactly that page's
+     * marks (StrokePathCache.retainOnly).
+     */
     private pathCaches = new Map<number, StrokePathCache>();
     private painted = new Map<number, PaintedPage>();
     private unsubscribes: Array<() => void> = [];
@@ -262,6 +267,8 @@ export class InkController {
             clearInterval(this.remoteGcTimer);
             this.remoteGcTimer = null;
         }
+        this.pathCaches.clear();
+        this.painted.clear();
         this.live = null;
         this.publisher = null;
         this.opts.onRemoteCursor?.(null);
@@ -380,18 +387,34 @@ export class InkController {
             from = 0;
             ctx.clearRect(0, 0, committed.width, committed.height);
             cache.retainOnly(new Set(marks.map((mark) => mark.id)));
-            // Pages scrolled out of the window keep no paths.
-            for (const page of this.pathCaches.keys()) {
-                if (!this.opts.registry.get(page)) {
-                    this.pathCaches.delete(page);
-                    this.painted.delete(page);
-                }
-            }
+            // Move it to the end: the most recently painted.
+            this.pathCaches.delete(pageIndex);
+            this.pathCaches.set(pageIndex, cache);
+            this.dropOffscreen();
         }
         for (let i = from; i < marks.length; i++) {
             drawAnnotation(ctx, marks[i]!, committed.width, committed.height, cache);
         }
         this.painted.set(pageIndex, { canvas: committed, width: committed.width, height: committed.height, marks });
+    }
+
+    /**
+     * Pages without a canvas keep the paths of the most recently painted, up
+     * to OFFSCREEN_PATHS: a page scrolled back to needs them, and so does a
+     * zoom, which unregisters every page before it registers the first again.
+     */
+    private dropOffscreen(): void {
+        let kept = 0;
+        for (const [page, cache] of [...this.pathCaches].reverse()) {
+            if (this.opts.registry.get(page)) {
+                continue;
+            }
+            this.painted.delete(page);
+            kept += cache.size;
+            if (kept > OFFSCREEN_PATHS) {
+                this.pathCaches.delete(page);
+            }
+        }
     }
 
     // ---- InkDelegate ----------------------------------------------------

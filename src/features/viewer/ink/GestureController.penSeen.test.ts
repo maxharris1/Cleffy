@@ -13,6 +13,7 @@ import { AnnotationStore } from '@/sync/annotationStore';
 import { ScribblerDb } from '@/sync/db';
 import { trackPointerKinds, useViewerStore } from '@/state/store';
 import { useViewport } from '@/test/touchLayout';
+import { FakePath2D } from '@/test/fakePath2D';
 
 const PAGE_W = 1000;
 const PAGE_H = 1300;
@@ -23,15 +24,12 @@ const layout: DocumentLayout = {
     contentHeight: PAGE_H,
 };
 
-class FakePath2D {
-    constructor(readonly d = '') {}
-}
-
 const fakeCanvas = () => {
     const shown: string[] = [];
     const ctx = {
         save: () => undefined,
         restore: () => undefined,
+        scale: () => undefined,
         clearRect: () => {
             shown.length = 0;
         },

@@ -10,6 +10,7 @@ import type { DocumentLayout } from '@/features/viewer/geometry';
 import type { GestureCallbacks } from '@/features/viewer/ink/GestureController';
 import type { useViewerStore as ViewerStore } from '@/state/store';
 import { useViewport } from '@/test/touchLayout';
+import { FakePath2D } from '@/test/fakePath2D';
 
 /**
  * The /try and /doc loading screens, rendered through the real AppRoutes: the
@@ -58,10 +59,6 @@ const layout: DocumentLayout = {
     contentHeight: PAGE_H,
 };
 
-class FakePath2D {
-    constructor(readonly d = '') {}
-}
-
 const demoViewerStub = async () => {
     const { useEffect, useRef, useState } = await import('react');
     const { AnnotationStore } = await import('@/sync/annotationStore');
@@ -75,6 +72,7 @@ const demoViewerStub = async () => {
         const ctx = {
             save: () => undefined,
             restore: () => undefined,
+            scale: () => undefined,
             clearRect: () => {
                 shown.length = 0;
             },
