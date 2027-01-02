@@ -292,6 +292,41 @@ describe('ScoreStrip', () => {
         expect(onSeek).toHaveBeenCalledTimes(4);
     });
 
+    describe.each([
+        ['narrow', PHONE_BOX, 366],
+        ['wide', WIDE_BOX, 1200],
+    ])('on a %s sheet', (_name, size, width) => {
+        it.each([
+            ['right', 4320, [0.17], [0.5], [4320, 6240, 6240]],
+            ['left', 6240, [0.17, 0.5], [0.6], [4320, 4320, 6240]],
+        ])(
+            'seeks a tap on a shared barline to the %s bar when only it prints a note there',
+            async (_side, tick, leftColumns, rightColumns, seeks) => {
+                box = size;
+                const columns = new Map([
+                    [3, leftColumns],
+                    [4, rightColumns],
+                ]);
+                const score: ScoreData = {
+                    ...tinyScore,
+                    measures: tinyScore.measures.map((measure, i) => ({
+                        ...measure,
+                        sl: columns.get(i)?.map((x, slot) => ({ t: slot * 480, x })),
+                    })),
+                };
+                const onSeek = vi.fn();
+                const view = await mount(fakePdf().value, { ...at(tick, score), onSeek });
+                const height = (width * PAGE.height) / PAGE.width;
+                vi.spyOn(view.sheet(), 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 0, width, height));
+                const barline = 16 + width / 2;
+                for (const clientX of [barline - 1, barline, barline + 1]) {
+                    fireEvent.click(view.canvas(), { clientX, clientY: 0.49 * height });
+                }
+                expect(onSeek.mock.calls.flat()).toEqual(seeks);
+            },
+        );
+    });
+
     it('glides between systems but snaps on a page turn and under reduced motion', async () => {
         const { rasters, value } = fakePdf();
         const view = await mount(value, at(0));

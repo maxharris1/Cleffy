@@ -185,13 +185,21 @@ const markNames = (noteEl: Elem, container: string): Set<string> => {
     return names;
 };
 
-const slurTypesOf = (noteEl: Elem): string[] => {
-    const out: string[] = [];
+interface SlurMark {
+    type: 'start' | 'stop' | 'continue';
+    /** Null when unreadable, so it can never be matched to another mark. */
+    number: string | null;
+}
+
+const slurMarksOf = (noteEl: Elem): SlurMark[] => {
+    const out: SlurMark[] = [];
     const slurs = noteEl.getElementsByTagName('slur');
     for (let i = 0; i < slurs.length; i++) {
-        const type = (slurs.item(i) as Elem | null)?.getAttribute('type');
-        if (type) {
-            out.push(type);
+        const slur = slurs.item(i) as Elem | null;
+        const type = slur?.getAttribute('type');
+        if (type === 'start' || type === 'stop' || type === 'continue') {
+            const number = /^\s*0*([1-9]\d*)\s*$/.exec(slur?.getAttribute('number') ?? '1');
+            out.push({ type, number: number?.[1] ?? null });
         }
     }
     return out;
@@ -239,6 +247,161 @@ const resolveChordArticulations = (tones: ChordTone[]): void => {
     for (const tone of tones) {
         tone.gate = sharedGate ?? tone.gate;
         tone.boost = boost;
+    }
+};
+
+interface ScorePosition {
+    measure: number;
+    rel: number;
+}
+
+const comparePositions = (a: ScorePosition, b: ScorePosition): number => a.measure - b.measure || a.rel - b.rel;
+
+interface SlurTone {
+    marks: Set<string>;
+    /** Shared with the note's event, and filled in once its slurs are resolved. */
+    arts: ArtSet;
+}
+
+/** A note, rest or cue with its chord members, in document order. */
+interface SlurSlot extends ScorePosition {
+    order: number;
+    staff: number;
+    voice: string | null;
+    slurs: SlurMark[];
+    tones: SlurTone[];
+}
+
+interface PlacedSlur {
+    mark: SlurMark;
+    slot: SlurSlot;
+}
+
+const articulate = (tones: readonly SlurTone[], underSlur: boolean): void => {
+    const resolved = tones.map(({ marks }) => articulationOf(marks, underSlur));
+    resolveChordArticulations(resolved);
+    tones.forEach(({ arts }, i) => Object.assign(arts, resolved[i]));
+};
+
+const isSlurEnd = ({ type }: SlurMark): boolean => type !== 'continue';
+
+/**
+ * The marks of each slur that one staff and number open and close exactly once, along with any
+ * `continue` between them. Takes the marks in musical time; a stop on the tick of a start matches neither.
+ */
+const isolatedSlurs = (placed: readonly PlacedSlur[]): PlacedSlur[][] => {
+    const slurs: PlacedSlur[][] = [];
+    let open: PlacedSlur[] = [];
+    let depth = 0;
+    for (let from = 0, to = 0; from < placed.length; from = to) {
+        const first = placed[from] as PlacedSlur;
+        while (to < placed.length && comparePositions((placed[to] as PlacedSlur).slot, first.slot) === 0) {
+            to++;
+        }
+        const tick = placed.slice(from, to);
+        const starts = tick.filter(({ mark }) => mark.type === 'start').length;
+        const stops = tick.filter(({ mark }) => mark.type === 'stop').length;
+        if (depth === 0 && starts === 0) {
+            continue;
+        }
+        open.push(...tick);
+        depth = Math.max(0, depth - stops) + starts;
+        if (depth === 0) {
+            if (open.filter(({ mark }) => isSlurEnd(mark)).length === 2) {
+                slurs.push(open);
+            }
+            open = [];
+        }
+    }
+    return slurs;
+};
+
+const hasPositionWithin = (sorted: readonly ScorePosition[], from: ScorePosition, to: ScorePosition): boolean => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        if (comparePositions(sorted[middle] as ScorePosition, from) < 0) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    const next = sorted[low];
+    return next !== undefined && comparePositions(next, to) <= 0;
+};
+
+const voiceScopedSlurs = (slots: readonly SlurSlot[], unvoicedByStaff: Map<number, ScorePosition[]>): Set<SlurMark> => {
+    const byNumber = new Map<string, PlacedSlur[]>();
+    for (const slot of slots) {
+        for (const mark of slot.slurs) {
+            if (mark.number !== null) {
+                const key = `${slot.staff}:${mark.number}`;
+                const placed = byNumber.get(key) ?? [];
+                placed.push({ mark, slot });
+                byNumber.set(key, placed);
+            }
+        }
+    }
+    for (const positions of unvoicedByStaff.values()) {
+        positions.sort(comparePositions);
+    }
+
+    const scoped = new Set<SlurMark>();
+    for (const placed of byNumber.values()) {
+        placed.sort((a, b) => comparePositions(a.slot, b.slot));
+        for (const slur of isolatedSlurs(placed)) {
+            const [start, stop] = slur.filter(({ mark }) => isSlurEnd(mark)) as [PlacedSlur, PlacedSlur];
+            if (
+                start.slot.voice !== null &&
+                slur.every(({ slot }) => slot.voice === start.slot.voice) &&
+                start.slot.order < stop.slot.order &&
+                start.slot.tones.length <= 1 &&
+                stop.slot.tones.length <= 1 &&
+                start.slot.slurs.every(({ type }) => type !== 'stop') &&
+                stop.slot.slurs.filter(isSlurEnd).length === 1 &&
+                !hasPositionWithin(unvoicedByStaff.get(start.slot.staff) ?? [], start.slot, stop.slot)
+            ) {
+                scoped.add(start.mark).add(stop.mark);
+            }
+        }
+    }
+    return scoped;
+};
+
+/** Applies `marks` to the slurs open under `key`, and returns whether one covers the note carrying them. */
+const trackSlurs = (open: Map<string, number>, key: string, marks: readonly SlurMark[]): boolean => {
+    const depth = open.get(key) ?? 0;
+    const starts = marks.filter(({ type }) => type === 'start').length;
+    const stops = marks.filter(({ type }) => type === 'stop').length;
+    open.set(key, Math.max(0, depth + starts - stops));
+    return depth > 0 || starts > 0;
+};
+
+/**
+ * Sets every note's articulation from the slurs over it. A slur covers only its own voice when its
+ * marks leave no doubt which voice that is; any other covers its whole staff, in document order.
+ */
+const resolveSlurs = (slots: readonly SlurSlot[], unvoicedByStaff: Map<number, ScorePosition[]>): void => {
+    const scoped = voiceScopedSlurs(slots, unvoicedByStaff);
+    const open = new Map<string, number>();
+    for (const { staff, voice, slurs, tones } of slots) {
+        const underStaffSlur = trackSlurs(
+            open,
+            `${staff}`,
+            slurs.filter((mark) => !scoped.has(mark)),
+        );
+        const underVoiceSlur =
+            voice !== null &&
+            trackSlurs(
+                open,
+                `${staff}:${voice}`,
+                slurs.filter((mark) => scoped.has(mark)),
+            );
+        // A slur's LAST note is its release, so it is not "under"
+        // the slur for gating — that is what lets a phrase end.
+        const released = slurs.some(({ type }) => type === 'stop');
+        articulate(tones, (underStaffSlur || underVoiceSlur) && !released);
     }
 };
 
@@ -1517,8 +1680,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
     let currentSig = { num: 4, den: 4 };
     let meters: StaffMeters = { shared: null, own: new Map() };
     let runningNumber: number | null = null;
-    /** Open slurs per staff — phrasing runs across barlines. */
-    const slurDepth = new Map<number, number>();
+    /** Spans the whole part — phrasing runs across barlines. */
+    const slurSlots: SlurSlot[] = [];
+    const unvoicedByStaff = new Map<number, ScorePosition[]>();
 
     const measureElems = childElements(part, 'measure');
     for (let index = 0; index < measureElems.length; index++) {
@@ -1531,8 +1695,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
         let cursor = 0;
         let maxCursor = 0;
         let lastNoteStart = 0;
-        const chord: ChordTone[] = [];
-        let underSlur = false;
+        let slot: SlurSlot | null = null;
+        const orphanChordTones: SlurTone[] = [];
         const voiceEnds = new Map<string, number>();
         let unnamedForwardEnd = 0;
         const extendVoice = (voice: string, end: number): void => {
@@ -1759,26 +1923,32 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     const start = isChord ? lastNoteStart : cursor;
                     const restEl = firstChild(child, 'rest');
                     const isRest = restEl !== null || isCue;
-                    const voice = childText(child, 'voice') ?? '1';
+                    const namedVoice = childText(child, 'voice');
+                    const voice = namedVoice ?? '1';
                     extendVoice(voice, start + durTicks);
 
                     const noteStaff = childInt(child, 'staff') ?? 1;
                     if (!isChord) {
-                        resolveChordArticulations(chord);
-                        chord.length = 0;
-                        // A slur's LAST note is its release, so it is not "under"
-                        // the slur for gating — that is what lets a phrase end.
-                        const slurs = isCue ? [] : slurTypesOf(child);
-                        const starts = slurs.filter((t) => t === 'start').length;
-                        const stops = slurs.filter((t) => t === 'stop').length;
-                        const depth = slurDepth.get(noteStaff) ?? 0;
-                        underSlur = (depth > 0 || starts > 0) && stops === 0;
-                        slurDepth.set(noteStaff, Math.max(0, depth + starts - stops));
+                        slot = {
+                            order: slurSlots.length,
+                            measure: index,
+                            rel: start,
+                            staff: noteStaff,
+                            voice: namedVoice || null,
+                            slurs: isCue ? [] : slurMarksOf(child),
+                            tones: [],
+                        };
+                        slurSlots.push(slot);
                     }
 
                     if (!isRest) {
-                        const arts = articulationOf(markNames(child, 'articulations'), underSlur);
-                        chord.push(arts);
+                        if (!namedVoice) {
+                            const positions = unvoicedByStaff.get(noteStaff) ?? [];
+                            positions.push({ measure: index, rel: start });
+                            unvoicedByStaff.set(noteStaff, positions);
+                        }
+                        const arts: ArtSet = { gate: GATE_DEFAULT, boost: 0 };
+                        (slot?.tones ?? orphanChordTones).push({ marks: markNames(child, 'articulations'), arts });
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
                         if (midi !== null && durTicks > 0) {
@@ -1826,7 +1996,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             }
         }
 
-        resolveChordArticulations(chord);
+        articulate(orphanChordTones, false);
 
         const numberAttr = measure.getAttribute('number');
         const parsedNumber = numberAttr ? Number.parseInt(numberAttr, 10) : NaN;
@@ -1847,6 +2017,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
         });
     }
 
+    resolveSlurs(slurSlots, unvoicedByStaff);
     return raws;
 };
 
