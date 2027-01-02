@@ -1017,6 +1017,7 @@ describe('what counts as newer than a Generate request', () => {
 
     it.each<[string, Partial<CachedScoreAnalysis>]>([
         ['engine and tempo', { engineVersion: 'audiveris+svc-18', bpmDefault: 80 }],
+        ['engine', { engineVersion: 'audiveris+svc-18' }],
         ['tempo', { bpmDefault: 80 }],
         ['notes', { score: { ...tinyScore, notes: firstNote ? [firstNote] : [] } }],
     ])('keeps a score with different %s than the offline copy on screen', async (_name, old) => {
@@ -1140,6 +1141,18 @@ describe('what counts as newer than a Generate request', () => {
         },
     );
 
+    it('shows backlog_full when a failed poll only sees a changed practice tempo override', async () => {
+        await cacheScore({ bpmOverride: 60 });
+        fake.fail = true;
+        const { result, release } = await generateFrom(null);
+        await cacheScore({ bpmOverride: 72 });
+        await poll();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmOverride: 72 });
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
     it('shows backlog_full on a second click when a poll re-reads the score a failed poll had shown', async () => {
         const row = readyRow();
         await cacheScore({ bpmDefault: 80, serverUpdatedAt: yesterday });
@@ -1182,6 +1195,63 @@ describe('what counts as newer than a Generate request', () => {
 
         await release(refused('service_unreachable'));
         expect(result.current.state.kind).toBe(expected);
+    });
+
+    it.each<[string, Partial<CachedScoreAnalysis>, Partial<ScoreAnalysisState>]>([
+        ['shows backlog_full over an unchanged full read', {}, backlogFull],
+        ['keeps a changed full read', { bpmDefault: 80 }, { kind: 'ready', bpmDefault: 96 }],
+    ])('%s when the first poll misses a stale pre-click cache', async (_name, oldCache, expected) => {
+        await cacheScore(oldCache);
+        fake.row = readyRow();
+        hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await poll();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toMatchObject(expected);
+    });
+
+    it.each(['before the first read', 'after a none read'] as const)(
+        'shows backlog_full when a failed poll %s falls back to a pre-click stamped cache',
+        async (phase) => {
+            await cacheScore({ serverUpdatedAt: yesterday });
+            if (phase === 'before the first read') {
+                hold<Row>('status');
+            }
+            const { result } = renderAnalysis();
+            if (phase === 'after a none read') {
+                await settle();
+                expect(result.current.state).toEqual({ kind: 'none' });
+            }
+            const release = hold<FakeState['invoke']>('invoke');
+            act(() => void result.current.generate());
+            fake.fail = true;
+            await poll();
+            expect(result.current.state.kind).toBe('ready');
+
+            await release(refused('backlog_full'));
+            expect(result.current.state).toEqual(backlogFull);
+        },
+    );
+
+    it('keeps a later ready row even if an unchanged failed refresh runs before the refusal lands', async () => {
+        const row = readyRow();
+        const { result, release } = await generateFrom(row);
+        fake.row = { ...row, bpm_default: 112, updated_at: laterThan(row) };
+        await poll();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+
+        fake.fail = true;
+        act(() => result.current.refresh());
+        await settle();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
     });
 
     it.each<[string, string, number, Partial<ScoreAnalysisState>]>([
