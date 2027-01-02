@@ -50,6 +50,38 @@ const makeLayout = (): ReviewedLayout => ({
     }),
 });
 
+const makeStackedLayout = (): ReviewedLayout => {
+    const layout = makeLayout();
+    return {
+        ...layout,
+        systems: [
+            {
+                page: 0,
+                y0: 0.1,
+                y1: 0.3,
+                staves: [
+                    { y0: 0.1, y1: 0.2 },
+                    { y0: 0.2, y1: 0.3 },
+                ],
+            },
+            { page: 0, y0: 0.3, y1: 0.5 },
+            { page: 1, y0: 0.1, y1: 0.3 },
+        ],
+        measures: layout.measures.map((bar) => {
+            const sys = Math.floor(bar.srcIndex / 2);
+            const x0 = 0.1 + (bar.srcIndex % 2) * 0.25;
+            return { ...bar, page: sys === 2 ? 1 : 0, sys, x0, x1: x0 + 0.25, sl: [{ x: x0, t: 0 }] };
+        }),
+    };
+};
+
+const addNote = (score: ScoreData, performed: number, t: number) =>
+    score.notes.push({ t: performed * BAR + t, d: 240, p: 72, h: 0 });
+
+const silence = (score: ScoreData, performed: number) => {
+    score.notes = score.notes.filter(({ t }) => t < performed * BAR || t >= (performed + 1) * BAR);
+};
+
 const deepFreeze = <T>(value: T): T => {
     if (typeof value === 'object' && value !== null) {
         Object.values(value).forEach(deepFreeze);
@@ -177,13 +209,15 @@ describe('attachReviewedLayout contract', () => {
         expect(() => attachReviewedLayout(makeScore(), layout)).toThrow(ReviewedLayoutRefused);
     });
 
-    it('accepts a layout read from JSON, with or without staff bands and chord columns', () => {
+    it('accepts a layout read from JSON, with or without staff bands and rest-bar columns', () => {
+        const score = makeScore();
+        silence(score, 9);
         const full = makeLayout();
         const bare = makeLayout();
         bare.systems.forEach((system) => delete system.staves);
-        bare.measures.forEach((bar) => delete bar.sl);
+        delete bare.measures[9]!.sl;
         for (const layout of [full, bare]) {
-            const out = attachReviewedLayout(makeScore(), JSON.parse(JSON.stringify(layout)) as ReviewedLayout);
+            const out = attachReviewedLayout(score, JSON.parse(JSON.stringify(layout)) as ReviewedLayout);
             expect(out.systems).toStrictEqual(layout.systems);
             expect(out.measures).toStrictEqual(layout.measures);
         }
@@ -257,4 +291,143 @@ describe('route checks', () => {
         ['a repeat visit with altered chord columns', 'repeat_drift', (_, l) => (l.measures[4]!.sl![0]!.t = 480)],
         ['a repeat visit without its chord columns', 'repeat_drift', (_, l) => delete l.measures[4]!.sl],
     ])('refuses %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+});
+
+describe('geometry and onset checks', () => {
+    it('accepts a multi-system page with ordered nonoverlapping bounds and touching edges', () => {
+        const layout = makeStackedLayout();
+        const out = attachReviewedLayout(makeScore(), layout);
+        expect(out.systems).toStrictEqual(layout.systems);
+        expect(out.measures).toStrictEqual(layout.measures);
+    });
+
+    it('allows extra reviewed columns for rests and ties, and chords sharing one column', () => {
+        const score = makeScore();
+        addNote(score, 9, 960);
+        addNote(score, 9, 960);
+        score.notes.reverse();
+        const layout = makeLayout();
+        layout.measures[9]!.sl = [0, 480, 960, 1440].map((t, i) => ({ x: 0.6 + i * 0.05, t }));
+        expect(attachReviewedLayout(score, layout).measures[9]!.sl).toStrictEqual(layout.measures[9]!.sl);
+    });
+
+    it.each([
+        ['no columns', undefined],
+        ['an empty column list', []],
+        ['a rest column', [{ x: 0.7, t: 0 }]],
+    ])('accepts a full-bar rest with %s', (_name, sl) => {
+        const score = makeScore();
+        silence(score, 9);
+        const layout = makeLayout();
+        if (sl) layout.measures[9]!.sl = sl;
+        else delete layout.measures[9]!.sl;
+        expect(attachReviewedLayout(score, layout).measures[9]!.sl).toStrictEqual(sl);
+    });
+
+    it.each<Case>([
+        ['a pageCount below the reviewed pages', 'page_coverage', (_, l) => (l.pageCount = 1)],
+        ['a pageCount above the reviewed pages', 'page_coverage', (_, l) => (l.pageCount = 3)],
+        [
+            'a skipped middle page',
+            'page_coverage',
+            (_, l) => {
+                l.pageCount = 3;
+                l.systems[1]!.page = 2;
+                l.measures.filter((bar) => bar.page === 1).forEach((bar) => (bar.page = 2));
+            },
+        ],
+        [
+            'a system on a page past the page count',
+            'page_coverage',
+            (_, l) => {
+                l.systems[1]!.page = 2;
+                l.measures.filter((bar) => bar.page === 1).forEach((bar) => (bar.page = 2));
+            },
+        ],
+        ['a missing system that leaves a page empty', 'page_coverage', (_, l) => l.systems.pop()],
+        [
+            'a missing system in the middle of a page',
+            'system_order',
+            (_, l) => Object.assign(l, makeStackedLayout()).systems.splice(1, 1),
+        ],
+        ['a bar on a system that does not exist', 'system_order', (_, l) => (l.measures[9]!.sys = 2)],
+        ['a system holding no bars', 'system_order', (_, l) => l.systems.push({ page: 1, y0: 0.5, y1: 0.7 })],
+        ['a bar on another page than its system', 'system_order', (_, l) => (l.measures[9]!.page = 0)],
+        ['systems out of page order', 'system_order', (_, l) => l.systems.reverse()],
+        [
+            'systems out of vertical order',
+            'system_order',
+            (_, l) => {
+                const { systems } = Object.assign(l, makeStackedLayout());
+                [systems[0], systems[1]] = [systems[1]!, systems[0]!];
+            },
+        ],
+    ])('refuses %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it.each<Case>([
+        ['a zero-height system', 'system_bounds', (_, l) => (l.systems[1]!.y1 = 0.1)],
+        ['an inverted system', 'system_bounds', (_, l) => Object.assign(l.systems[1]!, { y0: 0.3, y1: 0.1 })],
+        [
+            'overlapping systems',
+            'system_bounds',
+            (_, l) => (Object.assign(l, makeStackedLayout()).systems[1]!.y0 = 0.29),
+        ],
+        ['a zero-width bar', 'bar_bounds', (_, l) => (l.measures[9]!.x1 = l.measures[9]!.x0)],
+        ['an inverted bar', 'bar_bounds', (_, l) => Object.assign(l.measures[9]!, { x0: 0.85, x1: 0.6 })],
+        ['overlapping bars', 'bar_bounds', (_, l) => (l.measures[9]!.x0 -= 0.01)],
+        [
+            'a bar printed on an earlier system',
+            'bar_bounds',
+            (_, l) => Object.assign(l.measures[9]!, { page: 0, sys: 0 }),
+        ],
+        ['an empty staff band list', 'staff_bounds', (_, l) => (l.systems[1]!.staves = [])],
+        ['a zero-height staff band', 'staff_bounds', (_, l) => (l.systems[1]!.staves![0]!.y1 = 0.1)],
+        [
+            'an inverted staff band',
+            'staff_bounds',
+            (_, l) => Object.assign(l.systems[1]!.staves![0]!, { y0: 0.18, y1: 0.1 }),
+        ],
+        ['a staff band above its system', 'staff_bounds', (_, l) => (l.systems[1]!.staves![0]!.y0 = 0.09)],
+        ['a staff band below its system', 'staff_bounds', (_, l) => (l.systems[1]!.staves![1]!.y1 = 0.31)],
+        ['overlapping staff bands', 'staff_bounds', (_, l) => (l.systems[1]!.staves![1]!.y0 = 0.17)],
+        ['staff bands out of order', 'staff_bounds', (_, l) => l.systems[1]!.staves!.reverse()],
+    ])('refuses %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it.each(
+        [NaN, Infinity, -Infinity].flatMap((value): Case[] => [
+            [`system y0 ${value}`, 'invalid_layout', (_, l) => (l.systems[1]!.y0 = value)],
+            [`system y1 ${value}`, 'invalid_layout', (_, l) => (l.systems[1]!.y1 = value)],
+            [`staff y0 ${value}`, 'invalid_layout', (_, l) => (l.systems[1]!.staves![0]!.y0 = value)],
+            [`staff y1 ${value}`, 'invalid_layout', (_, l) => (l.systems[1]!.staves![0]!.y1 = value)],
+            [`bar x0 ${value}`, 'invalid_layout', (_, l) => (l.measures[9]!.x0 = value)],
+            [`bar x1 ${value}`, 'invalid_layout', (_, l) => (l.measures[9]!.x1 = value)],
+            [`slot x ${value}`, 'invalid_layout', (_, l) => (l.measures[9]!.sl![0]!.x = value)],
+            [`slot t ${value}`, 'invalid_layout', (_, l) => (l.measures[9]!.sl![0]!.t = value)],
+        ]),
+    )('refuses nonfinite %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it.each<Case>([
+        ['a missing second attack column', 'missing_column', (s) => addNote(s, 9, 960)],
+        ['a missing attack column on a repeat visit only', 'missing_column', (s) => addNote(s, 4, 960)],
+        ['a sounding bar without columns', 'missing_column', (_, l) => delete l.measures[9]!.sl],
+        ['a sounding bar with an empty column list', 'missing_column', (_, l) => (l.measures[9]!.sl = [])],
+        ['a note after the last performed bar', 'unsupported_score', (s) => addNote(s, 10, 0)],
+        [
+            'a note before the first performed bar',
+            'unsupported_score',
+            (s) => s.measures.forEach((bar) => (bar.tick += BAR)),
+        ],
+    ])('refuses %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it.each([
+        ['backwards times', [0, 960, 480], [0.65, 0.7, 0.75]],
+        ['duplicate times', [0, 480, 480], [0.65, 0.7, 0.75]],
+        ['backwards positions', [0, 480, 960], [0.65, 0.75, 0.7]],
+        ['duplicate positions', [0, 480, 960], [0.65, 0.7, 0.7]],
+        ['a time at the end of the bar', [0, BAR], [0.65, 0.7]],
+        ['a position left of the bar', [0], [0.59]],
+        ['a position right of the bar', [0], [0.86]],
+    ])('refuses slots with %s with slot_order', (_name, times, xs) =>
+        expectRefusal('slot_order', (_, l) => (l.measures[9]!.sl = times.map((t, i) => ({ t, x: xs[i]! })))),
+    );
 });

@@ -7,6 +7,8 @@ import { mergeScoreDataParts } from './mergeScoreData.js';
 import { dropUnreachedGraces, emitTiedNotes, parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import type { MusicalScore, TieAtom } from './musicxml.js';
 import type { OmrGeometry } from './omrGeometry.js';
+import { scoreDataSchema } from './scoreData.js';
+import { buildVerifiedScoreData } from './verifiedScore.js';
 
 const wrap = (measures: string, extraParts = ''): string => `<?xml version="1.0"?>
 <score-partwise version="4.0">
@@ -3181,5 +3183,399 @@ describe('explicit cue notes', () => {
         ])('keeps the existing ranking for %s', (_label, parts, attacks) => {
             expect(attacksOf(parseMusicXmlString(scoreOf(...parts)))).toEqual(attacks);
         });
+    });
+});
+
+describe('played notes read from a damaged pitch or duration', () => {
+    const CODE = 'uncertain_timed_note';
+    const ATTRS_24 =
+        '<attributes><divisions>2</divisions><time><beats>2</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>';
+    const TEMPO_100 = '<direction><sound tempo="100"/></direction>';
+    const tone = (pitch: string, duration: string, { voice = 1, staff = 1, mark = '', extra = '' } = {}): string =>
+        `<note>${mark}${pitch}${duration}<voice>${voice}</voice><staff>${staff}</staff>${extra}</note>`;
+    const pitchOf = (step: string, octave: number | string = 4, alter = ''): string =>
+        `<pitch><step>${step}</step>${alter}<octave>${octave}</octave></pitch>`;
+    const lasting = (value: number | string): string => `<duration>${value}</duration>`;
+    const bar24 = (upper: string, lower = tone(pitchOf('C', 3), lasting(4), { voice: 5, staff: 2 })): string =>
+        `<measure number="1">${ATTRS_24}${TEMPO_100}${upper}<backup>${lasting(4)}</backup>${lower}</measure>`;
+    const mxl = (xml: string): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile(
+            'META-INF/container.xml',
+            Buffer.from('<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>', 'utf8'),
+        );
+        zip.addFile('score.xml', Buffer.from(xml, 'utf8'));
+        return zip.toBuffer();
+    };
+    const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
+    const unflagged = <T extends { warnings: string[]; uncertainTimedNoteMeasures?: number[] }>(score: T): T => {
+        const copy = { ...score, warnings: score.warnings.filter((code) => code !== CODE) };
+        delete copy.uncertainTimedNoteMeasures;
+        return copy;
+    };
+    const readers: [string, (xml: string) => MusicalScore][] = [
+        ['raw', parseMusicXmlString],
+        ['compressed', (xml) => parseMxlFiles([mxl(xml)])],
+    ];
+    const oneBarGeometry: OmrGeometry = {
+        openingPickupSuspect: false,
+        sheets: [
+            {
+                pageIndex: 0,
+                widthPx: 1000,
+                heightPx: 1400,
+                systems: [
+                    {
+                        y0: 0.1,
+                        y1: 0.3,
+                        staves: [
+                            { y0: 0.1, y1: 0.18 },
+                            { y0: 0.22, y1: 0.3 },
+                        ],
+                        stacks: [
+                            {
+                                x0: 0.1,
+                                x1: 0.9,
+                                slots: [
+                                    { x: 0.2, t: 0 },
+                                    { x: 0.6, t: 480 },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+
+    const secondNote = tone(pitchOf('D', 4), lasting(2));
+
+    it('flags the 2/4 duplicate-duration repro and keeps the shifted onset at tick 720', () => {
+        const damaged = wrap(bar24(tone(pitchOf('C', 4), `${lasting(3)}${lasting(2)}`) + secondNote));
+        const twin = wrap(bar24(tone(pitchOf('C', 4), lasting(3)) + secondNote));
+        for (const [, read] of readers) {
+            const score = read(damaged);
+            const expected = read(twin);
+            expect(score.notes.filter((n) => n.h === 0).map((n) => [n.p, n.t])).toEqual([
+                [60, 0],
+                [62, 720],
+            ]);
+            expect(score.warnings).toContain('measure_overfull');
+            expect(flags(score.warnings)).toEqual([CODE]);
+            expect(flags(expected.warnings)).toEqual([]);
+            expect(unflagged(score)).toStrictEqual(expected);
+        }
+    });
+
+    it('flags swapped conflicting steps (F/G with alter 1, octave 4) and keeps the 2-semitone shift', () => {
+        const fg = wrap(
+            bar24(
+                tone('<pitch><step>F</step><step>G</step><alter>1</alter><octave>4</octave></pitch>', lasting(2)) +
+                    secondNote,
+            ),
+        );
+        const gf = wrap(
+            bar24(
+                tone('<pitch><step>G</step><step>F</step><alter>1</alter><octave>4</octave></pitch>', lasting(2)) +
+                    secondNote,
+            ),
+        );
+        for (const [, read] of readers) {
+            const first = read(fg);
+            const swapped = read(gf);
+            expect(first.notes.find((n) => n.h === 0 && n.t === 0)?.p).toBe(66);
+            expect(swapped.notes.find((n) => n.h === 0 && n.t === 0)?.p).toBe(68);
+            expect(flags(first.warnings)).toEqual([CODE]);
+            expect(flags(swapped.warnings)).toEqual([CODE]);
+        }
+    });
+
+    it.each<[string, string, string]>([
+        [
+            'duplicate pitch',
+            tone(`${pitchOf('F', 4)}${pitchOf('G', 4)}`, lasting(2)),
+            tone(pitchOf('F', 4), lasting(2)),
+        ],
+        [
+            'duplicate step',
+            tone('<pitch><step>F</step><step>G</step><alter>1</alter><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'duplicate octave',
+            tone('<pitch><step>C</step><octave>4</octave><octave>5</octave></pitch>', lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'duplicate alter',
+            tone('<pitch><step>F</step><alter>1</alter><alter>-1</alter><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        ['duplicate duration', tone(pitchOf('C', 4), `${lasting(3)}${lasting(2)}`), tone(pitchOf('C', 4), lasting(3))],
+        [
+            'conflicting pitch and unpitched',
+            tone(`${pitchOf('C', 4)}<unpitched/>`, lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'conflicting unpitched before pitch',
+            tone(`<unpitched/>${pitchOf('C', 4)}`, lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'nested element inside step',
+            tone('<pitch><step><step>C</step></step><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'nested element inside octave',
+            tone('<pitch><step>C</step><octave><octave>4</octave></octave></pitch>', lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'nested element inside alter',
+            tone('<pitch><step>F</step><alter><alter>1</alter></alter><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'nested element inside duration',
+            tone(pitchOf('C', 4), '<duration><duration>2</duration></duration>'),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing junk in duration',
+            tone(pitchOf('C', 4), lasting('3x')),
+            tone(pitchOf('C', 4), lasting(3)),
+        ],
+        [
+            'numeric prefix with trailing BOM in duration',
+            tone(pitchOf('C', 4), lasting('3&#xFEFF;')),
+            tone(pitchOf('C', 4), lasting(3)),
+        ],
+        [
+            'numeric prefix with trailing non-breaking space in duration',
+            tone(pitchOf('C', 4), lasting('2&#160;')),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing junk in octave',
+            tone(pitchOf('C', '4x'), lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing non-breaking space in octave',
+            tone(pitchOf('C', '4&#160;'), lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing junk in alter',
+            tone(pitchOf('F', 4, '<alter>1x</alter>'), lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'numeric prefix with trailing BOM in alter',
+            tone(pitchOf('F', 4, '<alter>1&#xFEFF;</alter>'), lasting(2)),
+            tone(pitchOf('F', 4, '<alter>1</alter>'), lasting(2)),
+        ],
+        [
+            'non-XML space in step',
+            tone('<pitch><step>C&#160;</step><octave>4</octave></pitch>', lasting(2)),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+        [
+            'retained fractional duration truncated',
+            tone(pitchOf('C', 4), lasting('2.5')),
+            tone(pitchOf('C', 4), lasting(2)),
+        ],
+    ])(
+        'flags %s in XML and MXL without changing notes, ties, hands, timing or geometry',
+        (_, damagedNote, twinNote) => {
+            const tiedEnd = tone(pitchOf('C', 4), lasting(2), { extra: '<tie type="stop"/>' });
+            const withTie = (first: string) =>
+                wrap(
+                    bar24(first.replace('</note>', '<tie type="start"/></note>') + tiedEnd) +
+                        `<measure number="2">${secondNote}${secondNote}</measure>`,
+                );
+            const damagedXml = withTie(damagedNote);
+            const twinXml = withTie(twinNote);
+
+            for (const [, read] of readers) {
+                const score = read(damagedXml);
+                const expected = read(twinXml);
+                expect(flags(score.warnings)).toEqual([CODE]);
+                expect(flags(expected.warnings)).toEqual([]);
+                expect(unflagged(score)).toStrictEqual(expected);
+
+                const built = buildScoreData(score, oneBarGeometry);
+                const expectedBuilt = buildScoreData(expected, oneBarGeometry);
+                expect(scoreDataSchema.parse(built).warnings).toContain(CODE);
+                expect(flags(built.warnings)).toEqual([CODE]);
+                expect(flags(expectedBuilt.warnings)).toEqual([]);
+                expect(unflagged(built)).toStrictEqual(expectedBuilt);
+            }
+        },
+    );
+
+    it('flags repeated damage once and preserves a subsequent intact note across XML, MXL, movements and page merges', () => {
+        const damaged1 = tone('<pitch><step>F</step><step>G</step><octave>4</octave></pitch>', lasting(1));
+        const damaged2 = tone(pitchOf('E', 4), lasting('1.5'));
+        const intact3 = tone(pitchOf('A', 4), lasting(2));
+        const twin1 = tone(pitchOf('F', 4), lasting(1));
+        const twin2 = tone(pitchOf('E', 4), lasting(1));
+
+        const damagedXml = wrap(bar24(damaged1 + damaged2 + intact3));
+        const twinXml = wrap(bar24(twin1 + twin2 + intact3));
+
+        for (const [, read] of readers) {
+            const score = read(damagedXml);
+            const expected = read(twinXml);
+            expect(flags(score.warnings)).toEqual([CODE]);
+            expect(unflagged(score)).toStrictEqual(expected);
+            const rh = score.notes.filter((n) => n.h === 0);
+            expect(rh.at(-1)).toStrictEqual(expected.notes.filter((n) => n.h === 0).at(-1));
+            expect(rh.at(-1)).toMatchObject({ p: 69, t: 480 });
+        }
+
+        const damagedMxl = mxl(damagedXml);
+        const cleanMxl = mxl(twinXml);
+        const multiMovement = parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]);
+        expect(flags(multiMovement.warnings)).toEqual([CODE]);
+        expect(multiMovement.uncertainTimedNoteMeasures).toEqual([0, 2]);
+
+        const section = (file: Buffer, page: number) => ({
+            pages: 'pdf' as const,
+            score: buildScoreData(parseMxlFiles([file]), null),
+            sheets: { from: page, to: page },
+        });
+        expect(
+            flags(mergeScoreDataParts([section(cleanMxl, 1), section(damagedMxl, 2), section(damagedMxl, 3)]).warnings),
+        ).toEqual([CODE]);
+    });
+
+    it.each<[string, string]>([
+        ['an intact note', wrap(bar24(tone(pitchOf('C', 4), lasting(2)) + secondNote))],
+        [
+            'XML whitespace around scalar fields',
+            wrap(
+                bar24(
+                    tone(
+                        '<pitch><step>\n\t C \r\n</step><alter> +1 \t</alter><octave> 4\n</octave></pitch>',
+                        '<duration>\r\n\t 2 \n</duration>',
+                    ) + secondNote,
+                ),
+            ),
+        ],
+        [
+            'whole decimal and plus-prefixed lengths',
+            wrap(bar24(tone(pitchOf('C', 4), lasting('2.0')) + tone(pitchOf('D', 4), lasting('+2')))),
+        ],
+        [
+            'supported accidentals including quarter-tone decimal alter',
+            wrap(
+                `<measure number="1">${ATTRS_24}${['-2', '-1', '0', '1', '2', '0.5']
+                    .map((a) => tone(pitchOf('C', 4, `<alter>${a}</alter>`), lasting(1)))
+                    .join('')}</measure>`,
+            ),
+        ],
+        [
+            'an intact chord',
+            wrap(
+                bar24(
+                    tone(pitchOf('C', 4), lasting(2)) +
+                        tone(pitchOf('E', 4), lasting(2), { mark: '<chord/>' }) +
+                        secondNote,
+                ),
+            ),
+        ],
+        [
+            'tied notes across two voices',
+            wrap(
+                bar24(
+                    tone(pitchOf('C', 4), lasting(2), { extra: '<tie type="start"/>' }) +
+                        tone(pitchOf('C', 4), lasting(2), { extra: '<tie type="stop"/>' }) +
+                        `<backup>${lasting(4)}</backup>` +
+                        tone(pitchOf('G', 3), lasting(2), { voice: 2, extra: '<tie type="start"/>' }) +
+                        tone(pitchOf('G', 3), lasting(2), { voice: 2, extra: '<tie type="stop"/>' }),
+                ),
+            ),
+        ],
+        [
+            'a rest with duplicate duration',
+            wrap(bar24(`<note><rest/>${lasting(2)}${lasting(3)}<voice>1</voice><staff>1</staff></note>${secondNote}`)),
+        ],
+        [
+            'an explicit cue with damaged pitch and duration',
+            wrap(
+                bar24(
+                    tone(
+                        '<pitch><step>F</step><step>G</step><octave>4</octave></pitch>',
+                        `${lasting(2)}${lasting(3)}`,
+                        {
+                            mark: '<cue/>',
+                        },
+                    ) + secondNote,
+                ),
+            ),
+        ],
+        [
+            'a grace note with damaged pitch',
+            wrap(
+                bar24(
+                    tone('<pitch><step>F</step><step>G</step><octave>4</octave><octave>5</octave></pitch>', '', {
+                        mark: '<grace/>',
+                    }) +
+                        tone(pitchOf('C', 4), lasting(2)) +
+                        secondNote,
+                ),
+            ),
+        ],
+        [
+            'a damaged note in a discarded part',
+            wrap(
+                bar24(tone(pitchOf('C', 4), lasting(2)) + secondNote),
+                `<part id="P2"><measure number="1"><attributes><divisions>2</divisions></attributes>${tone(
+                    '<pitch><step>F</step><step>G</step><octave>4</octave></pitch>',
+                    `${lasting(2)}${lasting(3)}`,
+                )}</measure></part>`,
+            ),
+        ],
+    ])('stays silent in XML and MXL for %s', (_, xml) => {
+        for (const [, read] of readers) {
+            expect(flags(read(xml).warnings)).toEqual([]);
+        }
+    });
+
+    it.each([
+        ['unparseable duration', lasting('x')],
+        ['zero duration', lasting(0)],
+    ])('retains missing_duration without uncertain_timed_note for %s', (_, duration) => {
+        const xml = wrap(bar24(tone(pitchOf('C', 4), duration) + secondNote));
+        for (const [, read] of readers) {
+            const score = read(xml);
+            expect(score.warnings).toContain('missing_duration');
+            expect(flags(score.warnings)).toEqual([]);
+        }
+    });
+
+    it.each([
+        ['duplicate duration', tone(pitchOf('C', 4), `${lasting(3)}${lasting(2)}`)],
+        [
+            'duplicate step',
+            tone('<pitch><step>F</step><step>G</step><alter>1</alter><octave>4</octave></pitch>', lasting(2)),
+        ],
+        ['truncated fractional duration', tone(pitchOf('C', 4), lasting('2.5'))],
+    ])('retains verified score refusal for %s', (_, damagedNote) => {
+        const xml = `<?xml version="1.0"?><score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${bar24(damagedNote + secondNote)}</part></score-partwise>`;
+        for (const input of [
+            { format: 'musicxml' as const, xml },
+            { format: 'mxl' as const, bytes: mxl(xml) },
+        ]) {
+            expect(() => buildVerifiedScoreData(input)).toThrow(JobError);
+            try {
+                buildVerifiedScoreData(input);
+            } catch (err) {
+                expect((err as JobError).code).toBe(ERROR_CODES.musicXmlParseFailed);
+            }
+        }
     });
 });
