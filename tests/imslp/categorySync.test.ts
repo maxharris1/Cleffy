@@ -9,6 +9,7 @@ import {
     applyPageResult,
     BUILDING_LEASE_MS,
     categoriesToSync,
+    CATEGORY_REFRESH_INTERVAL_MS,
     GENERATOR_BATCH_SIZE,
     MW_MULTIVALUE_LIMIT,
     isSafeCategoryName,
@@ -552,6 +553,56 @@ describe('pickNextCategory / planTick', () => {
             now,
         );
         expect(next).toBe('For piano');
+    });
+
+    describe('24h refresh interval for ok rows', () => {
+        const now = Date.parse('2026-09-09T12:00:00Z');
+        const ago = (ms: number) => new Date(now - ms).toISOString();
+        const okRow = (category: string, completed_at: string | null) =>
+            row({ category, state: 'ok', active_generation: 1, completed_at });
+        const HOUR_MS = 60 * 60 * 1000;
+        const DAY_MS = 24 * HOUR_MS;
+        const freshRest = [okRow('For piano', ago(HOUR_MS)), okRow('For piano (arr)', ago(2 * HOUR_MS))];
+
+        it('picks nothing while every category is fresh', () => {
+            expect(pickNextCategory(wanted, [okRow('Baroque', ago(0)), ...freshRest], now)).toBeNull();
+            expect(pickNextCategory(wanted, [okRow('Baroque', ago(DAY_MS - 1)), ...freshRest], now)).toBeNull();
+        });
+
+        it('picks a category completed exactly 24h ago', () => {
+            expect(CATEGORY_REFRESH_INTERVAL_MS).toBe(DAY_MS);
+            expect(pickNextCategory(wanted, [okRow('Baroque', ago(DAY_MS)), ...freshRest], now)).toBe('Baroque');
+        });
+
+        it('picks the oldest stale category when fresh and stale are mixed', () => {
+            const rows = [
+                okRow('Baroque', ago(HOUR_MS)),
+                okRow('For piano', ago(25 * HOUR_MS)),
+                okRow('For piano (arr)', ago(48 * HOUR_MS)),
+            ];
+            expect(pickNextCategory(wanted, rows, now)).toBe('For piano (arr)');
+        });
+
+        it.each([
+            ['null', null],
+            ['invalid', 'not a date'],
+            ['future', ago(-HOUR_MS)],
+        ])('still picks an ok row whose completed_at is %s', (_label, completedAt) => {
+            expect(pickNextCategory(wanted, [okRow('Baroque', completedAt), ...freshRest], now)).toBe('Baroque');
+        });
+
+        it('still picks failed and expired-lease building rows with a recent completed_at', () => {
+            const failed = row({ category: 'Baroque', state: 'failed', completed_at: ago(HOUR_MS) });
+            const building = row({
+                category: 'Baroque',
+                state: 'building',
+                building_generation: 2,
+                completed_at: ago(HOUR_MS),
+                updated_at: ago(BUILDING_LEASE_MS),
+            });
+            expect(pickNextCategory(wanted, [failed, ...freshRest], now)).toBe('Baroque');
+            expect(pickNextCategory(wanted, [building, ...freshRest], now)).toBe('Baroque');
+        });
     });
 
     it('resumes a building generation at its cursor', () => {
