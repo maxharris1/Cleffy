@@ -5894,6 +5894,254 @@ describe('short notes inside a loop through a brief timer stall', () => {
     });
 });
 
+describe('edits while a loop note is queued 120 to 240 ms ahead', () => {
+    const LOOP = { startTick: 1920, endTick: 5760 };
+    const BEAT = 0.58;
+    const TARGETS = [60, 48];
+    const HELD = 72;
+    const AFTER_LOOP = 54;
+    const RESUME_AT = 0.612;
+
+    interface Setup {
+        lead: number;
+        rise: number;
+        d: number;
+    }
+    const SETUPS: Setup[] = [0.21, 0.178, 0.146].flatMap((lead) =>
+        [0, 0.016].flatMap((rise) => [12, 432].map((d) => ({ lead, rise, d }))),
+    );
+    const eachSetup = <const T extends object>(cases: readonly T[]) =>
+        cases.flatMap((edit) => SETUPS.map((setup) => ({ ...edit, ...setup })));
+
+    const pitchOf = (source: MockSource) => (source.buffer as unknown as { midi: number }).midi;
+    const beatOfTick = (tick: number) => 0.08 + (tick - LOOP.startTick) * SPT_120;
+    const retimed = (beatAt: number, editAt: number, bpm: number) => editAt + ((beatAt - editAt) * 120) / bpm;
+
+    const playToEdit = async ({ lead, rise, d, editAt = BEAT - lead }: Setup & { editAt?: number }) => {
+        const notes: ScoreNote[] = [
+            { t: 1920, d: 3840, p: HELD, h: HAND_RH },
+            { t: 2400, d, p: 60, h: HAND_RH },
+            { t: 2400, d, p: 48, h: HAND_LH },
+            { t: 5760, d: 12, p: AFTER_LOOP, h: HAND_RH },
+        ];
+        const { ctx, engine } = makeEngine({ score: { ...silentScore(4), notes }, attackLagSec: rise });
+        engine.setLoop(LOOP);
+        engine.seek(LOOP.startTick);
+        await engine.play();
+        await advance(ctx, 0.325);
+        expect(ctx.sources.map(pitchOf)).toEqual([HELD]);
+        const lastCallback = BEAT - lead;
+        ctx.currentTime = lastCallback;
+        await vi.advanceTimersByTimeAsync(25);
+        const [held, ...queued] = ctx.sources;
+        expect(queued.map(pitchOf)).toEqual(TARGETS);
+        for (const source of queued) {
+            expect(source.createdAt).toBe(lastCallback);
+            expect(source.startedAt).toBeCloseTo(BEAT - rise, 6);
+        }
+        if (!held) {
+            throw new Error('expected the held note to be ringing');
+        }
+        ctx.currentTime = editAt;
+
+        const attacks = (pitches: number[], after = editAt) =>
+            ctx.sources
+                .filter((s) => pitches.includes(pitchOf(s)) && (s.startedAt ?? 0) > after)
+                .filter((s) => (s.startedAt ?? 0) < s.stoppedAt && !s.output?.disconnected)
+                .map((s) => [pitchOf(s), (s.startedAt ?? NaN) + rise]);
+        const resumeCallbacks = async (until: number) => {
+            ctx.currentTime = RESUME_AT;
+            await vi.advanceTimersByTimeAsync(25);
+            await advance(ctx, until - RESUME_AT);
+        };
+        return { ctx, engine, editAt, held, queued, attacks, resumeCallbacks };
+    };
+
+    const chordAt = (time: number) => TARGETS.map((pitch) => [pitch, expect.closeTo(time, 6)]);
+
+    const expectNeverStarts = (sources: MockSource[], editAt: number) => {
+        for (const source of sources) {
+            expect(source.startedAt).toBeGreaterThan(editAt);
+            expect(source.stoppedAt).toBe(editAt);
+            expect(source.output?.disconnected).toBe(true);
+            expect(source.onended).toBeNull();
+        }
+    };
+
+    const expectFadedAt = (source: MockSource, time: number) => {
+        expect(source.output?.gain.events).toEqual([{ kind: 'target', target: 0, time, timeConstant: 0.02 }]);
+        expect(source.stoppedAt).toBeCloseTo(time + 0.08, 9);
+    };
+
+    const expectRelease = (source: MockSource | undefined, release: number) => {
+        const time = expect.closeTo(release, 6);
+        expect(source?.output?.gain.targets).toEqual([
+            { kind: 'set', target: source?.output?.gain.value, time },
+            { kind: 'target', target: 0, time },
+        ]);
+        expect(source?.stoppedAt).toBeCloseTo(release + 0.35, 6);
+    };
+
+    it.each(
+        eachSetup([
+            { action: 'pause', beatAfterPlay: (editAt: number) => 0.08 + BEAT - editAt },
+            { action: 'stop', beatAfterPlay: () => BEAT },
+        ]),
+    )(
+        '$action silences the chord until play strikes it once ($lead s ahead, $rise s rise, $d ticks)',
+        async ({ action, beatAfterPlay, ...setup }) => {
+            const { ctx, engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine[action]();
+            expectNeverStarts(queued, editAt);
+            expectFadedAt(held, editAt);
+            await resumeCallbacks(1);
+            expect(attacks([HELD, ...TARGETS])).toEqual([]);
+
+            const playedAt = ctx.currentTime;
+            await engine.play();
+            await advance(ctx, 1);
+            expect(attacks(TARGETS)).toEqual(chordAt(playedAt + beatAfterPlay(editAt)));
+        },
+    );
+
+    it.each(
+        eachSetup([
+            { to: 1920, wait: 0.55 },
+            { to: 2880, wait: 3.55 },
+        ]),
+    )(
+        'a seek to $to moves the chord to its new time ($lead s ahead, $rise s rise, $d ticks)',
+        async ({ to, wait, ...setup }) => {
+            const { engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.seek(to);
+            expectNeverStarts(queued, editAt);
+            expectFadedAt(held, editAt);
+            await resumeCallbacks(editAt + wait + 0.2);
+            expect(attacks(TARGETS)).toEqual(chordAt(editAt + wait));
+        },
+    );
+
+    it.each(eachSetup([{ bpm: 60 }, { bpm: 108 }, { bpm: 180 }]))(
+        'a change to $bpm BPM strikes the chord once on its new beat ($lead s ahead, $rise s rise, $d ticks)',
+        async ({ bpm, ...setup }) => {
+            const { engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.setBpm(bpm);
+            expectNeverStarts(queued, editAt);
+            expectRelease(held, retimed(beatOfTick(5760), editAt, bpm) - setup.rise);
+            await resumeCallbacks(1.5);
+            expect(attacks([HELD, ...TARGETS])).toEqual(chordAt(retimed(BEAT, editAt, bpm)));
+        },
+    );
+
+    it.each(
+        eachSetup([
+            { hand: HAND_RH, name: 'right hand over a held key', muted: BUS_RH, other: BUS_LH },
+            { hand: HAND_LH, name: 'idle left hand', muted: BUS_LH, other: BUS_RH },
+        ]),
+    )(
+        'muting the $name silences only its queued note ($lead s ahead, $rise s rise, $d ticks)',
+        async ({ hand, muted, other, ...setup }) => {
+            const { ctx, engine, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.setHandMuted(hand, true);
+            await resumeCallbacks(1);
+            expect(attacks([HELD, ...TARGETS])).toEqual(chordAt(BEAT));
+            const from = Math.ceil((BEAT - setup.rise) * ctx.sampleRate);
+            const peak = (bus: number) =>
+                renderConstantSignal(ctx, ctx.gains[bus], 1)
+                    .subarray(from)
+                    .reduce((max, sample) => Math.max(max, Math.abs(sample)), 0);
+            expect(peak(muted)).toBeLessThan(0.01);
+            expect(peak(other)).toBeGreaterThan(0.6);
+            expect(paramValueAt(ctx.gains[other]?.gain ?? new MockParam(), BEAT)).toBe(1);
+        },
+    );
+
+    it.each(SETUPS)(
+        'clearing the loop strikes the chord once and plays on past it ($lead s ahead, $rise s rise, $d ticks)',
+        async (setup) => {
+            const { engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.setLoop(null);
+            expectNeverStarts(queued, editAt);
+            expectRelease(held, beatOfTick(5760) - setup.rise);
+            await resumeCallbacks(4.7);
+            expect(attacks([HELD, ...TARGETS, AFTER_LOOP])).toEqual([
+                ...chordAt(BEAT),
+                [AFTER_LOOP, expect.closeTo(beatOfTick(5760), 6)],
+            ]);
+        },
+    );
+
+    it.each(
+        eachSetup([
+            { endTick: 2400, release: beatOfTick(2400) },
+            { endTick: 2352, release: beatOfTick(2352) },
+            { endTick: 2160, release: beatOfTick(5760) },
+        ]),
+    )(
+        'shortening the loop to $endTick removes the chord from every pass ($lead s ahead, $rise s rise, $d ticks)',
+        async ({ endTick, release, ...setup }) => {
+            const { engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.setLoop({ ...LOOP, endTick });
+            expectNeverStarts(queued, editAt);
+            expectRelease(held, release - setup.rise);
+            await resumeCallbacks(2);
+            expect(attacks(TARGETS)).toEqual([]);
+            expect(attacks([HELD]).length).toBeGreaterThan(1);
+        },
+    );
+
+    describe('a slowdown then a shorter loop during a delayed callback', () => {
+        const SETUPS_AT_178_MS = SETUPS.filter(({ lead }) => lead === 0.178);
+
+        it.each(
+            [
+                { editAt: 0.48, endTick: 2400 },
+                { editAt: 0.48, endTick: 2352 },
+                { editAt: 0.55, endTick: 2400 },
+            ].flatMap((edit) => SETUPS_AT_178_MS.map((setup) => ({ ...setup, ...edit }))),
+        )(
+            'drops the original and the retimed chord ($editAt s, end $endTick, $rise s rise, $d ticks)',
+            async ({ endTick, ...setup }) => {
+                const { ctx, engine, editAt, held, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+                engine.setBpm(60);
+                const requeued = ctx.sources.slice(3);
+                expect(requeued.map(pitchOf)).toEqual(TARGETS);
+                engine.setLoop({ ...LOOP, endTick });
+                expectNeverStarts([...queued, ...requeued], editAt);
+
+                const returnAt = retimed(beatOfTick(endTick), editAt, 60);
+                expectRelease(held, returnAt - setup.rise);
+                const pass = (endTick - LOOP.startTick) * SPT_120 * 2;
+                await resumeCallbacks(returnAt + pass + 0.2);
+                expect(attacks([HELD, ...TARGETS])).toEqual(
+                    [returnAt, returnAt + pass].map((at) => [HELD, expect.closeTo(at, 6)]),
+                );
+            },
+        );
+
+        it.each([
+            { endTick: 2880, kept: true },
+            { endTick: 2400, kept: false },
+        ])('handles a chord already in its sample rise (end $endTick, kept: $kept)', async ({ endTick, kept }) => {
+            const editAt = 0.568;
+            const setup = { lead: 0.178, rise: 0.016, d: 432, editAt };
+            const { ctx, engine, queued, attacks, resumeCallbacks } = await playToEdit(setup);
+            engine.setBpm(60);
+            engine.setLoop({ ...LOOP, endTick });
+            for (const source of queued) {
+                if (kept) {
+                    expectRelease(source, BEAT + 432 * SPT_120 * 2 - setup.rise);
+                } else {
+                    expectFadedAt(source, editAt);
+                }
+            }
+            await resumeCallbacks(1.4);
+            expect(attacks(TARGETS)).toEqual([]);
+            expect(ctx.sources.filter((s) => TARGETS.includes(pitchOf(s)))).toEqual(queued);
+        });
+    });
+});
+
 describe('dense passage with a full voice pool', () => {
     const PITCHES = [48, 51, 54, 57, 60, 63, 66, 69];
 
