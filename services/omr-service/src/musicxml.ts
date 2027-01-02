@@ -1061,6 +1061,9 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     if (leadStaves < 2 && targets.length === 1) {
         warnings.add('single_staff_all_rh');
     }
+    if ([leadResult, ...secondaries].some(reattacksTieStop) && playsStraightThrough(root)) {
+        warnings.add('check_tie_stop');
+    }
 
     notes.sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p);
     const lastMeasure = leadResult.measures[leadResult.measures.length - 1];
@@ -1111,6 +1114,22 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         openingMeterUnverified: leadResult.openingMeterUnverified,
     };
 };
+
+const reattacksTieStop = ({ raws, unmatchedStops }: PartResult): boolean => {
+    const [, ...afterOpeningBar] = raws;
+    return afterOpeningBar.some((raw) => raw.events.some((ev) => ev.k === 'note' && unmatchedStops.has(ev)));
+};
+
+const JUMP_ELEMENTS = new Set(['repeat', 'ending', 'measure-repeat', 'segno', 'coda']);
+const JUMP_ATTRIBUTES = ['segno', 'coda', 'dalsegno', 'tocoda', 'fine', 'forward-repeat', 'time-only'];
+
+const playsStraightThrough = (root: Elem): boolean =>
+    !Array.from(root.getElementsByTagName('*')).some(
+        (element) =>
+            JUMP_ELEMENTS.has(element.nodeName) ||
+            JUMP_ATTRIBUTES.some((name) => element.hasAttribute(name)) ||
+            (element.getAttribute('dacapo') ?? 'no') !== 'no',
+    );
 
 /**
  * Choose which MusicXML parts feed playback/fingering.
@@ -1973,6 +1992,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                             });
                         } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
+                        } else if (pitch !== null) {
+                            ctx.warnings.add('dropped_pitch');
                         }
                     } else if (
                         restEl !== null &&
