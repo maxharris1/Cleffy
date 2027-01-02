@@ -283,8 +283,11 @@ export const StudioBar = ({
     const running = playbackStatus === 'playing' || playbackStatus === 'counting';
     const loading = playbackStatus === 'loading';
     const lhAvailable = hasLeftHand(score);
+    const tickMeasureIndex = score.measures.length > 0 ? measureIndexAtTick(score.measures, tick) : null;
     const activeMeasureIndex =
-        currentMeasureIndex ?? (score.measures.length > 0 ? measureIndexAtTick(score.measures, tick) : null);
+        playbackStatus === 'paused'
+            ? (tickMeasureIndex ?? currentMeasureIndex)
+            : (currentMeasureIndex ?? tickMeasureIndex);
     const lastMeasure = score.measures[score.measures.length - 1];
     const clampedTick = Math.min(score.totalTicks, Math.max(0, Math.round(tick)));
     const measureLabel = useMemo(() => buildMeasureLabeler(score), [score]);
