@@ -1,6 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { POSTGREST_MAX_ROWS, readAllRows, type PageResponse, type RangeableQuery } from '@/lib/readAllRows';
+
+const configMaxRows = (): number => {
+    const config = readFileSync(resolve(process.cwd(), 'supabase/config.toml'), 'utf8');
+    const match = /^max_rows\s*=\s*(\d+)\s*$/m.exec(config);
+    if (!match?.[1]) {
+        throw new Error('Keep max_rows in supabase/config.toml [api], then set POSTGREST_MAX_ROWS to that value.');
+    }
+    return Number(match[1]);
+};
 
 interface TestRow {
     id: number;
@@ -34,8 +46,12 @@ const makePagedQuery = (rows: TestRow[], failOnPage?: { pageIndex: number; error
 };
 
 describe('readAllRows', () => {
-    it('exports PostgREST max_rows as 1000', () => {
-        expect(POSTGREST_MAX_ROWS).toBe(1000);
+    it('keeps POSTGREST_MAX_ROWS equal to supabase/config.toml max_rows', () => {
+        const maxRows = configMaxRows();
+        expect(
+            POSTGREST_MAX_ROWS,
+            `Set POSTGREST_MAX_ROWS in src/lib/readAllRows.ts to supabase/config.toml max_rows (${maxRows}).`,
+        ).toBe(maxRows);
     });
 
     it.each([
