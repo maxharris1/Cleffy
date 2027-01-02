@@ -1,3 +1,4 @@
+import AdmZip from 'adm-zip';
 import { describe, expect, it } from 'vitest';
 
 import { buildScoreData } from './buildScoreData.js';
@@ -6,6 +7,8 @@ import { ReviewedLayoutRefused, attachReviewedLayout } from './reviewedScoreLayo
 import type { ReviewedLayout, ReviewedLayoutRefusal } from './reviewedScoreLayout.js';
 import { scoreDataSchema } from './scoreData.js';
 import type { ScoreData } from './scoreData.js';
+import { buildVerifiedScoreData } from './verifiedScore.js';
+import type { VerifiedScoreInput } from './verifiedScore.js';
 
 const BAR = 1920;
 const PRINTED = [0, 1, 2, 3, 4, 5];
@@ -429,5 +432,403 @@ describe('geometry and onset checks', () => {
         ['a position right of the bar', [0], [0.86]],
     ])('refuses slots with %s with slot_order', (_name, times, xs) =>
         expectRefusal('slot_order', (_, l) => (l.measures[9]!.sl = times.map((t, i) => ({ t, x: xs[i]! })))),
+    );
+});
+
+describe('full-route verified worker attachment', () => {
+    type Passes = 1 | 2 | 3;
+    type StudyFormat = 'musicxml' | 'mxl';
+
+    const studyNote = (step: string, octave: number, duration: number, staff: 1 | 2, fermata = false): string =>
+        `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration><voice>${staff}</voice><staff>${staff}</staff>${fermata ? '<notations><fermata/></notations>' : ''}</note>`;
+
+    const studyRest = (duration: number, staff: 1 | 2): string =>
+        `<note><rest/><duration>${duration}</duration><voice>${staff}</voice><staff>${staff}</staff></note>`;
+
+    const studyMetronome = (bpm: number): string =>
+        `<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type></direction>`;
+
+    const studyBar = (number: number, right: string, left: string, open = '', close = ''): string =>
+        `<measure number="${number}">${open}${right}<backup><duration>4</duration></backup>${left}${close}</measure>`;
+
+    const makeStudyXml = (passes: Passes): string => {
+        const opening =
+            '<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>' +
+            studyMetronome(84) +
+            (passes > 1 ? '<barline location="left"><repeat direction="forward"/></barline>' : '');
+        const repeatClose =
+            passes > 1 ? `<barline location="right"><repeat direction="backward" times="${passes}"/></barline>` : '';
+
+        return [
+            '<score-partwise version="4.0">',
+            '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>',
+            '<part id="P1">',
+            studyBar(1, studyNote('C', 5, 2, 1) + studyNote('E', 5, 2, 1), studyNote('C', 3, 4, 2), opening),
+            studyBar(
+                2,
+                studyNote('D', 5, 2, 1) + studyRest(1, 1) + studyNote('G', 5, 1, 1),
+                studyNote('G', 2, 2, 2) + studyRest(2, 2),
+            ),
+            studyBar(3, studyRest(4, 1), studyRest(4, 2)),
+            studyBar(
+                4,
+                studyNote('F', 5, 2, 1) + studyNote('E', 5, 2, 1, true),
+                studyNote('F', 2, 4, 2),
+                '',
+                repeatClose,
+            ),
+            studyBar(5, studyNote('G', 5, 4, 1), studyNote('G', 2, 2, 2) + studyNote('B', 2, 2, 2), studyMetronome(96)),
+            studyBar(6, studyNote('C', 5, 2, 1, true) + studyRest(2, 1), studyNote('C', 3, 2, 2) + studyRest(2, 2)),
+            '</part>',
+            '</score-partwise>',
+        ].join('');
+    };
+
+    const makeStudyMxl = (xml: string): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile(
+            'META-INF/container.xml',
+            Buffer.from('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>', 'utf8'),
+        );
+        zip.addFile('score.musicxml', Buffer.from(xml, 'utf8'));
+        return zip.toBuffer();
+    };
+
+    const makeStudyInput = (passes: Passes, format: StudyFormat): VerifiedScoreInput => {
+        const xml = makeStudyXml(passes);
+        return format === 'musicxml' ? { format: 'musicxml', xml } : { format: 'mxl', bytes: makeStudyMxl(xml) };
+    };
+
+    const studyRoute = (passes: Passes): number[] => [
+        ...Array.from({ length: passes }, () => [0, 1, 2, 3]).flat(),
+        4,
+        5,
+    ];
+
+    const STUDY_SYSTEMS: ReviewedLayout['systems'] = [0, 1].map((page) => ({
+        page,
+        y0: 0.12,
+        y1: 0.34,
+        staves: [
+            { y0: 0.12, y1: 0.21 },
+            { y0: 0.25, y1: 0.34 },
+        ],
+    }));
+
+    const STUDY_PRINTED_POSITIONS: ReadonlyArray<
+        Pick<ReviewedLayout['measures'][number], 'page' | 'sys' | 'x0' | 'x1' | 'sl'>
+    > = [
+        {
+            page: 0,
+            sys: 0,
+            x0: 0.1,
+            x1: 0.36,
+            sl: [
+                { x: 0.12, t: 0 },
+                { x: 0.24, t: 960 },
+            ],
+        },
+        {
+            page: 0,
+            sys: 0,
+            x0: 0.36,
+            x1: 0.62,
+            sl: [
+                { x: 0.39, t: 0 },
+                { x: 0.49, t: 960 },
+                { x: 0.56, t: 1440 },
+            ],
+        },
+        { page: 0, sys: 0, x0: 0.62, x1: 0.88 },
+        {
+            page: 1,
+            sys: 1,
+            x0: 0.1,
+            x1: 0.36,
+            sl: [
+                { x: 0.12, t: 0 },
+                { x: 0.24, t: 960 },
+            ],
+        },
+        {
+            page: 1,
+            sys: 1,
+            x0: 0.36,
+            x1: 0.62,
+            sl: [
+                { x: 0.39, t: 0 },
+                { x: 0.51, t: 960 },
+            ],
+        },
+        {
+            page: 1,
+            sys: 1,
+            x0: 0.62,
+            x1: 0.88,
+            sl: [
+                { x: 0.65, t: 0 },
+                { x: 0.77, t: 960 },
+            ],
+        },
+    ];
+
+    const makeStudyLayout = (passes: Passes): ReviewedLayout => ({
+        pageCount: 2,
+        systems: structuredClone(STUDY_SYSTEMS),
+        measures: studyRoute(passes).map((src, i) => ({
+            ...routeBar(src, i),
+            ...structuredClone(STUDY_PRINTED_POSITIONS[src]!),
+        })),
+    });
+
+    const PRINTED_NOTES: ReadonlyArray<ReadonlyArray<{ offset: number; d: number; p: number; h: 0 | 1 }>> = [
+        [
+            { offset: 0, d: 864, p: 72, h: 0 },
+            { offset: 0, d: 1728, p: 48, h: 1 },
+            { offset: 960, d: 864, p: 76, h: 0 },
+        ],
+        [
+            { offset: 0, d: 864, p: 74, h: 0 },
+            { offset: 0, d: 864, p: 43, h: 1 },
+            { offset: 1440, d: 432, p: 79, h: 0 },
+        ],
+        [],
+        [
+            { offset: 0, d: 864, p: 77, h: 0 },
+            { offset: 0, d: 1728, p: 41, h: 1 },
+            { offset: 960, d: 864, p: 76, h: 0 },
+        ],
+        [
+            { offset: 0, d: 1728, p: 79, h: 0 },
+            { offset: 0, d: 864, p: 43, h: 1 },
+            { offset: 960, d: 864, p: 47, h: 1 },
+        ],
+        [
+            { offset: 0, d: 864, p: 72, h: 0 },
+            { offset: 0, d: 864, p: 48, h: 1 },
+        ],
+    ];
+
+    const expectedNotes = (passes: Passes): ScoreData['notes'] =>
+        studyRoute(passes).flatMap((src, i) =>
+            PRINTED_NOTES[src]!.map(({ offset, d, p, h }) => ({ t: i * BAR + offset, d, p, h })),
+        );
+
+    const expectedTempos = (passes: Passes): ScoreData['tempos'] => [
+        { tick: 0, bpm: 84, src: 'metronome' },
+        { tick: passes * 4 * BAR, bpm: 96, src: 'metronome' },
+    ];
+
+    const expectedHolds = (passes: Passes): ScoreData['holds'] => [
+        ...Array.from({ length: passes }, (_, pass) => ({ tick: (pass * 4 + 3) * BAR + 960, beats: 2 })),
+        { tick: (passes * 4 + 1) * BAR, beats: 2 },
+    ];
+
+    const printedLocation = ({ page, sys, x0, x1, sl }: ScoreData['measures'][number]) => ({
+        page,
+        sys,
+        x0,
+        x1,
+        sl,
+    });
+
+    const expectUnanchored = (score: ScoreData, expectedBars: number) => {
+        expect(score.systems).toStrictEqual([]);
+        expect(score.warnings).toContain('no_geometry');
+        expect(score.measures).toHaveLength(expectedBars);
+        for (const bar of score.measures) {
+            expect(bar).toMatchObject({ page: -1, sys: -1, x0: 0, x1: 0 });
+            expect(bar).not.toHaveProperty('sl');
+        }
+    };
+
+    it.each<[Passes, number]>([
+        [1, 6],
+        [2, 10],
+        [3, 14],
+    ])(
+        'attaches two-page reviewed positions across %i pass(es) (%i performed bars) for XML and MXL while keeping direct output unanchored',
+        (passes, barCount) => {
+            const directByFormat = {
+                musicxml: buildVerifiedScoreData(makeStudyInput(passes, 'musicxml')),
+                mxl: buildVerifiedScoreData(makeStudyInput(passes, 'mxl')),
+            };
+            expect(directByFormat.mxl).toStrictEqual(directByFormat.musicxml);
+
+            const attachedByFormat = {} as Record<StudyFormat, ScoreData>;
+            for (const format of ['musicxml', 'mxl'] as const) {
+                const direct = directByFormat[format];
+                expectUnanchored(direct, barCount);
+                const directBefore = structuredClone(direct);
+                deepFreeze(direct);
+
+                const layout = deepFreeze(makeStudyLayout(passes));
+                const attached = attachReviewedLayout(direct, layout);
+                attachedByFormat[format] = attached;
+
+                expect(direct).toStrictEqual(directBefore);
+                expectUnanchored(direct, barCount);
+
+                const expectedWarnings = passes > 1 ? ['repeats_unrolled'] : [];
+                expect(scoreDataSchema.parse(attached)).toStrictEqual(attached);
+                expect(attached).toStrictEqual({
+                    ...direct,
+                    systems: layout.systems,
+                    measures: layout.measures,
+                    warnings: expectedWarnings,
+                });
+                expect(attached.measures).toHaveLength(barCount);
+                expect(attached.measures.map((bar) => bar.srcIndex)).toStrictEqual(studyRoute(passes));
+                expect(attached.totalTicks).toBe(barCount * BAR);
+                expect(attached.notes).toStrictEqual(expectedNotes(passes));
+                expect(
+                    attached.notes.filter((note) =>
+                        attached.measures.some(
+                            (bar) => bar.srcIndex === 2 && note.t >= bar.tick && note.t < bar.tick + bar.dTicks,
+                        ),
+                    ),
+                ).toStrictEqual([]);
+                expect(attached.defaultBpm).toBe(84);
+                expect(attached.tempos).toStrictEqual(expectedTempos(passes));
+                expect(attached.holds).toStrictEqual(expectedHolds(passes));
+                expect(attached.systems).toStrictEqual(layout.systems);
+                expect(attached.measures).toStrictEqual(layout.measures);
+                expect(attached.warnings).toStrictEqual(expectedWarnings);
+
+                const firstPassLocations = attached.measures.slice(0, 4).map(printedLocation);
+                for (let pass = 1; pass < passes; pass++) {
+                    expect(attached.measures.slice(pass * 4, (pass + 1) * 4).map(printedLocation)).toStrictEqual(
+                        firstPassLocations,
+                    );
+                }
+            }
+
+            expect(attachedByFormat.mxl).toStrictEqual(attachedByFormat.musicxml);
+        },
+    );
+
+    const mutatePrintedBar = (
+        layout: ReviewedLayout,
+        srcIndex: number,
+        edit: (bar: ReviewedLayout['measures'][number]) => void,
+    ) => {
+        layout.measures.filter((bar) => bar.srcIndex === srcIndex).forEach(edit);
+    };
+
+    type LayoutMutate = (layout: ReviewedLayout) => void;
+    type FullRouteRefusalCase = [name: string, reason: ReviewedLayoutRefusal, mutate: LayoutMutate];
+
+    const FULL_ROUTE_REFUSALS: FullRouteRefusalCase[] = [
+        ['mismatched page count below reviewed pages', 'page_coverage', (l) => (l.pageCount = 1)],
+        ['mismatched page count above reviewed pages', 'page_coverage', (l) => (l.pageCount = 3)],
+        ['changed source index on repeat visit', 'route_mismatch', (l) => (l.measures[4]!.srcIndex = 1)],
+        ['changed tick on repeat visit', 'route_mismatch', (l) => (l.measures[4]!.tick += 1)],
+        ['changed duration on repeat visit', 'route_mismatch', (l) => (l.measures[4]!.dTicks = 960)],
+        ['missing all systems', 'invalid_layout', (l) => (l.systems = [])],
+        ['missing page-two system', 'page_coverage', (l) => l.systems.pop()],
+        ['bar pointing to missing system index', 'system_order', (l) => (l.measures[9]!.sys = 2)],
+        ['repeated bar drift in x0', 'repeat_drift', (l) => (l.measures[4]!.x0 += 0.01)],
+        ['repeated bar drift to another page', 'repeat_drift', (l) => (l.measures[4]!.page = 1)],
+        ['repeated bar drift in chord columns', 'repeat_drift', (l) => (l.measures[4]!.sl![0]!.x += 0.01)],
+        ['overlapping bars across both passes', 'bar_bounds', (l) => mutatePrintedBar(l, 1, (bar) => (bar.x0 -= 0.01))],
+        [
+            'overlapping systems on page 0',
+            'system_bounds',
+            (l) => {
+                l.systems.splice(1, 0, { page: 0, y0: 0.3, y1: 0.5 });
+                l.measures.filter((bar) => bar.page === 1).forEach((bar) => (bar.sys = 2));
+                mutatePrintedBar(l, 2, (bar) => (bar.sys = 1));
+            },
+        ],
+        ['overlapping staff bands', 'staff_bounds', (l) => (l.systems[0]!.staves![1]!.y0 = 0.2)],
+        ...[NaN, Infinity, -Infinity].flatMap((value): FullRouteRefusalCase[] => [
+            [`nonfinite system y0 (${value})`, 'invalid_layout', (l) => (l.systems[1]!.y0 = value)],
+            [`nonfinite bar x0 (${value})`, 'invalid_layout', (l) => (l.measures[9]!.x0 = value)],
+            [`nonfinite slot x (${value})`, 'invalid_layout', (l) => (l.measures[9]!.sl![0]!.x = value)],
+        ]),
+        [
+            'missing beat-3 attack column in bar 1',
+            'missing_column',
+            (l) => mutatePrintedBar(l, 0, (bar) => (bar.sl = [{ x: 0.12, t: 0 }])),
+        ],
+        [
+            'missing beat-4 attack column in bar 2',
+            'missing_column',
+            (l) =>
+                mutatePrintedBar(
+                    l,
+                    1,
+                    (bar) =>
+                        (bar.sl = [
+                            { x: 0.39, t: 0 },
+                            { x: 0.49, t: 960 },
+                        ]),
+                ),
+        ],
+        ['omitted chord columns on sounding bar 5', 'missing_column', (l) => delete l.measures[8]!.sl],
+        [
+            'backwards slot times in bar 1',
+            'slot_order',
+            (l) =>
+                mutatePrintedBar(
+                    l,
+                    0,
+                    (bar) =>
+                        (bar.sl = [
+                            { x: 0.12, t: 960 },
+                            { x: 0.24, t: 0 },
+                        ]),
+                ),
+        ],
+        [
+            'backwards slot positions in bar 1',
+            'slot_order',
+            (l) =>
+                mutatePrintedBar(
+                    l,
+                    0,
+                    (bar) =>
+                        (bar.sl = [
+                            { x: 0.24, t: 0 },
+                            { x: 0.12, t: 960 },
+                        ]),
+                ),
+        ],
+        ['partial map truncated to 9 bars', 'route_mismatch', (l) => l.measures.pop()],
+        ['partial map covering only first pass', 'route_mismatch', (l) => l.measures.splice(4, 4)],
+    ];
+
+    const expectFullRouteRefusal = (format: StudyFormat, reason: ReviewedLayoutRefusal, mutate: LayoutMutate) => {
+        const direct = buildVerifiedScoreData(makeStudyInput(2, format));
+        expectUnanchored(direct, 10);
+        const layout = makeStudyLayout(2);
+        mutate(layout);
+
+        const before = structuredClone({ direct, layout });
+        deepFreeze(direct);
+        deepFreeze(layout);
+
+        let out: ScoreData | undefined;
+        let error: unknown;
+        try {
+            out = attachReviewedLayout(direct, layout);
+        } catch (caught) {
+            error = caught;
+        }
+        expect(out).toBeUndefined();
+        expect(error).toBeInstanceOf(ReviewedLayoutRefused);
+        expect((error as ReviewedLayoutRefused).reason).toBe(reason);
+        expect({ direct, layout }).toStrictEqual(before);
+        expectUnanchored(direct, 10);
+    };
+
+    it.each(FULL_ROUTE_REFUSALS)(
+        'refuses %s with %s on direct worker XML output without partial output or mutation',
+        (_name, reason, mutate) => expectFullRouteRefusal('musicxml', reason, mutate),
+    );
+
+    it.each(FULL_ROUTE_REFUSALS)(
+        'refuses %s with %s on direct worker MXL output without partial output or mutation',
+        (_name, reason, mutate) => expectFullRouteRefusal('mxl', reason, mutate),
     );
 });
