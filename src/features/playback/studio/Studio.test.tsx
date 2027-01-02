@@ -31,10 +31,21 @@ const inViewer = (props: Partial<StudioProps> = {}) => (
     <PdfContext.Provider value={LOADING_VALUE}>{studio(props)}</PdfContext.Provider>
 );
 
-const engineAt = (tick: number) => {
-    const getPositionTicks = vi.fn(() => tick);
-    const engine = { getPositionTicks, getLoop: () => null, getAudibleFromTick: () => 0 } as unknown as PlaybackEngine;
-    return { getPositionTicks, engine };
+const engineAt = (tick: number, loop: LoopRegion | null = null, audibleFromTick = loop?.startTick ?? 0) => {
+    let current = tick;
+    const getPositionTicks = vi.fn(() => current);
+    const engine = {
+        getPositionTicks,
+        getLoop: () => loop,
+        getAudibleFromTick: () => audibleFromTick,
+    } as unknown as PlaybackEngine;
+    return {
+        getPositionTicks,
+        setTick: (next: number) => {
+            current = next;
+        },
+        engine,
+    };
 };
 
 const hand = (name: 'Left' | 'Right') => screen.getByRole('group', { name: `${name} hand guide` });
@@ -1108,5 +1119,198 @@ describe('Studio', () => {
             expectHands();
             expect(Fake).not.toHaveBeenCalled();
         });
+    });
+
+    describe('on pause between animation frames', () => {
+        const chordBoundaryScore: ScoreData = {
+            ...tinyScore,
+            notes: [
+                { t: 480, d: 480, p: 65, h: HAND_RH },
+                { t: 480, d: 480, p: 45, h: HAND_LH },
+                { t: 960, d: 240, p: 76, h: HAND_RH },
+                { t: 960, d: 240, p: 48, h: HAND_LH },
+            ],
+        };
+
+        it.each([
+            {
+                name: 'an ordinary chord transition',
+                heldTick: 990,
+                right: ['E5', '—'],
+                left: ['C3', '—'],
+            },
+            {
+                name: 'a move within the same chord',
+                heldTick: 940,
+                right: ['F4', 'E5'],
+                left: ['A2', 'C3'],
+            },
+            {
+                name: 'a stationary pause',
+                heldTick: 900,
+                right: ['F4', 'E5'],
+                left: ['A2', 'C3'],
+            },
+        ])('shows the held hands and seek position immediately after pause on $name', ({ heldTick, right, left }) => {
+            const { engine, setTick } = engineAt(900);
+            useViewerStore.getState().setPlaybackStatus('playing');
+            render(inViewer({ score: chordBoundaryScore, getEngine: () => engine }));
+            act(() => vi.advanceTimersToNextFrame());
+
+            expect(pitches('Right')).toEqual(['F4', 'E5']);
+            expect(pitches('Left')).toEqual(['A2', 'C3']);
+            expect(seekRail()).toHaveValue('900');
+
+            act(() => {
+                setTick(heldTick);
+                useViewerStore.getState().setPlaybackStatus('paused');
+            });
+
+            expect(pitches('Right')).toEqual(right);
+            expect(pitches('Left')).toEqual(left);
+            expect(seekRail()).toHaveValue(String(heldTick));
+
+            act(() => vi.advanceTimersToNextFrame());
+
+            expect(pitches('Right')).toEqual(right);
+            expect(pitches('Left')).toEqual(left);
+            expect(seekRail()).toHaveValue(String(heldTick));
+        });
+
+        it.each([
+            {
+                name: 'a fractional tick',
+                startTick: 900,
+                heldTick: 990.5,
+                loop: null as LoopRegion | null,
+                loopRange: null as { a: number; b: number } | null,
+                expectedPage: '0',
+            },
+            {
+                name: 'a backwards loop wrap',
+                startTick: 8100,
+                heldTick: 4380,
+                loop: { startTick: 4320, endTick: 8160 },
+                loopRange: { a: 3, b: 4 },
+                expectedPage: '0',
+            },
+            {
+                name: 'a page boundary',
+                startTick: 8100,
+                heldTick: 8220,
+                loop: null as LoopRegion | null,
+                loopRange: null as { a: number; b: number } | null,
+                expectedPage: '1',
+            },
+        ])(
+            'commits the held snapshot from the first paused layout effect under StrictMode across $name',
+            async ({ startTick, heldTick, loop, loopRange, expectedPage }) => {
+                vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+                const audibleFrom = loop?.startTick ?? 0;
+                const { engine, getPositionTicks, setTick } = engineAt(startTick, loop, audibleFrom);
+                const actions = { play: vi.fn(), pause: vi.fn(), seek: vi.fn(), stop: vi.fn() };
+                const liveEngine = Object.assign(engine, actions);
+                const commits: Array<{
+                    status: PlaybackStatus;
+                    snapshot: StudioGuideProps['snapshot'];
+                    stripPage: string | null | undefined;
+                }> = [];
+
+                const ProbeGuide: StudioGuideRenderer = ({ snapshot }) => {
+                    useLayoutEffect(() => {
+                        commits.push({
+                            status: useViewerStore.getState().playbackStatus,
+                            snapshot,
+                            stripPage: shownStripPage(),
+                        });
+                    });
+                    return null;
+                };
+
+                if (loopRange) {
+                    useViewerStore.getState().setLoopRange(loopRange);
+                }
+                useViewerStore.getState().setPlaybackStatus('playing');
+                const view = render(
+                    <StrictMode>
+                        <PdfContext.Provider value={TWO_PAGES}>
+                            {studio({ getEngine: () => liveEngine, guide: ProbeGuide })}
+                        </PdfContext.Provider>
+                    </StrictMode>,
+                );
+                await act(async () => undefined);
+                await act(async () => vi.advanceTimersToNextFrame());
+                expect(commits.some((entry) => entry.status === 'playing' && entry.snapshot.tick === startTick)).toBe(
+                    true,
+                );
+
+                const request = vi.spyOn(window, 'requestAnimationFrame');
+                const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+                const timeout = vi.spyOn(window, 'setTimeout');
+                const interval = vi.spyOn(window, 'setInterval');
+                getPositionTicks.mockClear();
+
+                await act(async () => {
+                    setTick(heldTick);
+                    useViewerStore.getState().setPlaybackStatus('paused');
+                });
+
+                const expected = studioSnapshotAt(
+                    tinyScore,
+                    heldTick,
+                    tinyScore.ticksPerQuarter * 4,
+                    loop,
+                    audibleFrom,
+                );
+                const pausedCommits = () => commits.filter((entry) => entry.status === 'paused');
+
+                expect(pausedCommits().length).toBeGreaterThanOrEqual(1);
+                for (const entry of pausedCommits()) {
+                    expect(entry.snapshot).toEqual(expected);
+                    expect(entry.stripPage).toBe(expectedPage);
+                }
+                expect(seekRail()).toHaveValue(String(Math.round(heldTick)));
+                expect(getPositionTicks.mock.calls.length).toBeLessThanOrEqual(2);
+                expect(request).not.toHaveBeenCalled();
+                expect(cancel).not.toHaveBeenCalled();
+                expect(timeout).not.toHaveBeenCalled();
+                expect(interval).not.toHaveBeenCalled();
+                for (const fn of Object.values(actions)) {
+                    expect(fn).not.toHaveBeenCalled();
+                }
+
+                await act(async () => vi.advanceTimersToNextFrame());
+                expect(getPositionTicks.mock.calls.length).toBeLessThanOrEqual(3);
+                expect(request).not.toHaveBeenCalled();
+                for (const entry of pausedCommits()) {
+                    expect(entry.snapshot).toEqual(expected);
+                    expect(entry.stripPage).toBe(expectedPage);
+                }
+                expect(seekRail()).toHaveValue(String(Math.round(heldTick)));
+
+                getPositionTicks.mockClear();
+                for (let frame = 0; frame < 5; frame++) {
+                    await act(async () => vi.advanceTimersToNextFrame());
+                }
+                expect(getPositionTicks).not.toHaveBeenCalled();
+                expect(request).not.toHaveBeenCalled();
+                expect(timeout).not.toHaveBeenCalled();
+                expect(interval).not.toHaveBeenCalled();
+                for (const fn of Object.values(actions)) {
+                    expect(fn).not.toHaveBeenCalled();
+                }
+
+                view.unmount();
+                getPositionTicks.mockClear();
+                request.mockClear();
+                act(() => {
+                    useViewerStore.getState().setPlaybackStatus('playing');
+                    useViewerStore.getState().setPlaybackStatus('paused');
+                    vi.advanceTimersToNextFrame();
+                });
+                expect(getPositionTicks).not.toHaveBeenCalled();
+                expect(request).not.toHaveBeenCalled();
+            },
+        );
     });
 });

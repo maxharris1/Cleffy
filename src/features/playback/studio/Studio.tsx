@@ -198,6 +198,13 @@ export const Studio = ({
     const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
     const Guide = guide ?? openPiano ?? PitchHandReadout;
     const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
+    const [sampledBusy, setSampledBusy] = useState(busy);
+    if (busy !== sampledBusy) {
+        setSampledBusy(busy);
+        if (!busy) {
+            setSnapshot(engineSnapshot(score, getEngine()));
+        }
+    }
     const pageStatic = snapshot.performedIndex >= 0 && snapshot.pageAnchor === null;
     const guideProps: StudioGuideProps = {
         snapshot,
