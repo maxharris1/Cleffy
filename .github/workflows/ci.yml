@@ -118,6 +118,31 @@ jobs:
               run: npm run lint:check
             - name: Typecheck
               run: npm run typecheck
+            # Unique versions on one tree are not enough: two open PRs can each
+            # add 20270109120000_*.sql and both pass until the first lands.
+            # This compares the candidate to the PR base, so a stale or colliding
+            # version fails with "rename each listed migration to a unique version".
+            - name: New migrations sort after the base branch
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  BASE_REF: ${{ github.base_ref }}
+                  REF_NAME: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT_NAME" = "pull_request" ]; then
+                      branch="$BASE_REF"
+                  else
+                      branch="$REF_NAME"
+                  fi
+                  base="origin/${branch}"
+                  if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+                      git fetch --no-tags origin "$branch"
+                  fi
+                  if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+                      echo "fail: fetch ${base} in full, then run npm run migrations:order -- --base ${base}"
+                      exit 1
+                  fi
+                  npm run migrations:order -- --base "$base" --candidate HEAD
             - name: Vite build and bundle check
               run: npx vite build && node scripts/ci/check-bundle.mjs
             # Only the files a PR into dev changes: the whole repo is not
