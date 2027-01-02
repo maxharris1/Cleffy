@@ -6,8 +6,8 @@ import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTim
 import { ERROR_CODES, JobError } from './errors.js';
 import { NOTE_WARNING_CODES } from './mergeScoreData.js';
 import type { MovementTempoFacts, NoteWarningCode, NoteWarningMeasures } from './mergeScoreData.js';
-import { barTicksOf, resolveTempos } from './timeline.js';
-import type { TempoBar } from './timeline.js';
+import { barTicksOf, resolveTempos, underfullBars } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 
 /** Musical content extracted from MusicXML — geometry-free (that comes from the .omr). */
 export interface MusicalScore {
@@ -25,6 +25,8 @@ export interface MusicalScore {
     movementTempos?: MovementTempoFacts[];
     /** Tempo marks per measure before they become rates, aligned with `measures`. Never enters ScoreData. */
     tempoBars?: TempoBar[];
+    /** What decides each measure's padding, aligned with `measures`. Never enters ScoreData. */
+    barFills?: BarFill[];
     /** Repeat structure per measure, aligned with `measures`. Never enters ScoreData. */
     repeats: MeasureRepeatMarks[];
     /** Notes per measure before ties are merged, aligned with `measures`. Never enters ScoreData. */
@@ -1115,6 +1117,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         restHolds: leadResult.restHolds,
         movementTempos: [leadResult.tempoFacts],
         tempoBars: leadResult.tempoBars,
+        barFills: leadResult.barFills,
         repeats: leadResult.repeats,
         measureTies: leadResult.measureTies,
         defaultBpm: leadResult.defaultBpm,
@@ -1466,6 +1469,7 @@ interface PartResult {
     restHolds: ScoreHold[];
     tempoFacts: MovementTempoFacts;
     tempoBars: TempoBar[];
+    barFills: BarFill[];
     repeats: MeasureRepeatMarks[];
     measureTies: MeasureTieData[];
     defaultBpm: number | null;
@@ -2236,9 +2240,11 @@ interface MeasurePlacement {
 const placeMeasures = (
     raws: readonly RawMeasure[],
     sigs: ReadonlyArray<{ num: number; den: number }>,
+    fills: readonly BarFill[],
     ctx: PartContext,
 ): MeasurePlacement[] => {
     const out: MeasurePlacement[] = [];
+    const underfull = underfullBars(fills);
     let measureStart = ctx.tickOffset;
 
     for (let pos = 0; pos < raws.length; pos++) {
@@ -2268,7 +2274,7 @@ const placeMeasures = (
             }
         } else if (length <= 0) {
             length = expected;
-        } else if (!raw.isPickup && length < expected) {
+        } else if (underfull.has(pos)) {
             pad = expected - length;
             ctx.warnings.add('measure_underfull');
             length = expected;
@@ -2803,7 +2809,15 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
     // signatures are worth second-guessing.
     const verdicts = ctx.timeline ? [] : reconcileMeter(raws, ctx.warnings);
     const sigs = effectiveSigs(raws, verdicts);
-    const placements = placeMeasures(raws, sigs, ctx);
+    const barFills = raws.map((raw, pos): BarFill => ({
+        opensMovement: pos === 0,
+        contentTicks: raw.contentTicks,
+        expectedTicks: barTicksOf(sigs[pos] ?? raw.sig),
+        isPickup: raw.isPickup,
+        repeatForward: raw.repeat.repeatForward,
+        repeatBackward: raw.repeat.repeatBackward,
+    }));
+    const placements = placeMeasures(raws, sigs, barFills, ctx);
 
     let staffCount = 1;
     for (const raw of raws) {
@@ -3020,6 +3034,7 @@ const placeAndEmit = (raws: readonly RawMeasure[], ctx: PartContext): PartResult
         restHolds: longestHoldPerTick(restHolds),
         tempoFacts,
         tempoBars,
+        barFills,
         repeats: raws.map((raw) => raw.repeat),
         measureTies,
         defaultBpm: tempos[0]?.bpm ?? null,
@@ -3194,6 +3209,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
     const measureTies: MeasureTieData[] = [];
     const movementTempos: MovementTempoFacts[] = [];
     const tempoBars: TempoBar[] = [];
+    const barFills: BarFill[] = [];
     const restHolds: ScoreHold[] = [];
     const combined: MusicalScore = {
         notes: [],
@@ -3206,6 +3222,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         restHolds,
         movementTempos,
         tempoBars,
+        barFills,
         repeats: [],
         measureTies,
         defaultBpm: null,
@@ -3234,6 +3251,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
             }
         }
         tempoBars.push(...(parsed.tempoBars ?? []));
+        barFills.push(...(parsed.barFills ?? []));
         combined.notes.push(...parsed.notes);
         combined.measures.push(...parsed.measures);
         combined.timeSignatures.push(...parsed.timeSignatures);

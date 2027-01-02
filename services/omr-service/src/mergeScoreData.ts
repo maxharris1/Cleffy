@@ -2,8 +2,8 @@ import { ERROR_CODES, JobError } from './errors.js';
 import { activeTimeSigAt } from './seamCompare.js';
 import { SCORE_DATA_VERSION, TICKS_PER_QUARTER, scoreDataSchema } from './scoreData.js';
 import type { ScoreData, ScoreTempo, ScoreTimeSig } from './scoreData.js';
-import { remapStateEvents, resolveTempos } from './timeline.js';
-import type { TempoBar } from './timeline.js';
+import { remapStateEvents, resolveTempos, underfullBars } from './timeline.js';
+import type { BarFill, TempoBar } from './timeline.js';
 
 /**
  * What one movement's tempo marks say about music outside its page range.
@@ -46,6 +46,8 @@ export interface ScoreDataPart {
     movementTempos?: MovementTempoFacts[];
     /** One entry per printed bar of this part. A merge has no tempos without it. */
     tempoBars?: TempoBar[];
+    /** One entry per printed bar of this part. A merge cannot check its padding without it. */
+    barFills?: BarFill[];
     noteWarningMeasures?: NoteWarningMeasures;
 }
 
@@ -428,6 +430,36 @@ const tempoSeamReasons = (earlier: ScoreDataPart, later: ScoreDataPart): string[
     return reasons;
 };
 
+/**
+ * A bar's padding can depend on a bar that only the other range reads: a closing bar
+ * on its movement's pickup, half a bar split by a repeat on the other half. Flag the join
+ * when the retained bars, read as one score, are not padded as the ranges padded them.
+ */
+const paddingSeamReasons = (sorted: readonly ScoreDataPart[]): string[] => {
+    const joined: BarFill[] = [];
+    const padded: boolean[] = [];
+    for (const [i, part] of sorted.entries()) {
+        const earlier = sorted[i - 1];
+        const sharedPage = earlier && earlier.sheets.to >= part.sheets.from ? part.sheets.from - 1 : null;
+        const dropped = new Set(
+            withPdfPages(part)
+                .measures.filter((m) => m.page === sharedPage)
+                .map((m) => m.srcIndex),
+        );
+        const fills = part.barFills ?? [];
+        const underfull = underfullBars(fills);
+        for (const [bar, fill] of fills.entries()) {
+            if (!dropped.has(bar)) {
+                // A later range that opens with music may be in the middle of a movement.
+                joined.push({ ...fill, opensMovement: fill.opensMovement && (bar > 0 || !earlier) });
+                padded.push(underfull.has(bar));
+            }
+        }
+    }
+    const underfull = underfullBars(joined);
+    return padded.some((wasPadded, bar) => wasPadded !== underfull.has(bar)) ? ['bar_padding_at_seam'] : [];
+};
+
 /** Whether parallel merge should fall back to a full serial Audiveris run. */
 export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons: string[] } => {
     const reasons: string[] = [];
@@ -454,11 +486,12 @@ export const seamIsUnsafe = (parts: ScoreDataPart[]): { unsafe: boolean; reasons
         }
         reasons.push(...tempoSeamReasons(earlier, later));
     }
+    reasons.push(...paddingSeamReasons(sorted));
     return { unsafe: reasons.length > 0, reasons };
 };
 
 const retainedPartWarnings = (score: ScoreData, working: ScoreData, part: ScoreDataPart): string[] => {
-    if (working === score || part.noteWarningMeasures === undefined) {
+    if (working === score) {
         return score.warnings;
     }
     const retainedSrc = new Set(
@@ -469,7 +502,10 @@ const retainedPartWarnings = (score: ScoreData, working: ScoreData, part: ScoreD
             .map((m) => m.srcIndex)
             .filter((index): index is number => index !== undefined && !retainedSrc.has(index)),
     );
-    const measuresByCode = new Map<string, number[]>(Object.entries(part.noteWarningMeasures));
+    const measuresByCode = new Map<string, number[]>(Object.entries(part.noteWarningMeasures ?? {}));
+    if (part.barFills) {
+        measuresByCode.set('measure_underfull', [...underfullBars(part.barFills)]);
+    }
     return score.warnings.filter((code) => {
         const measures = measuresByCode.get(code);
         return measures === undefined || measures.some((index) => !droppedSrc.has(index));
