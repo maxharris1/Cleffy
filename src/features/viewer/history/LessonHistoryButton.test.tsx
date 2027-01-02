@@ -108,6 +108,27 @@ describe('LessonHistoryButton', () => {
         expect(toast.success).not.toHaveBeenCalled();
     });
 
+    it('keeps a restore the server refuses in the dialog, usable again, without a toast', async () => {
+        const store = {
+            ...storeWith(vi.fn()),
+            docId: 'c0ffee00-0000-4000-8000-0000000000b1',
+            restoreSync: null,
+        } as unknown as AnnotationStore;
+        const onRestore = vi.fn();
+        render(<LessonHistoryButton store={store} canRestore onRestore={onRestore} />);
+
+        await restore();
+
+        expect(
+            await screen.findByText('This score is still connecting, so nothing was restored. Try again in a moment.'),
+        ).toBeInTheDocument();
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(onRestore).not.toHaveBeenCalled();
+        expect(store.restoreFromSnapshot).not.toHaveBeenCalled();
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Restore' })).toBeEnabled();
+    });
+
     it("uses the header's 15px, weight 500 type when it sits in the ink header", () => {
         render(
             <OnInkContext.Provider value>

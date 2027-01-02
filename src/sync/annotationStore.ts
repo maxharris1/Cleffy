@@ -1,5 +1,6 @@
-import { ensureDayStartingSnapshot } from '@/features/viewer/history/snapshotService';
+import { ensureDayStartingSnapshot, forgetDeletedInk } from '@/features/viewer/history/snapshotService';
 import { UndoStack, type UndoableOp, type UndoBatchHandle, type UndoSlot } from '@/features/viewer/ink/undoStack';
+import { canonicalJson } from '@/sync/canonicalJson';
 import type { LocalAnnotation, ScribblerDb } from '@/sync/db';
 import {
     baseOf,
@@ -124,6 +125,8 @@ export class AnnotationStore {
     private onHeldChange: (() => void) | null = null;
     /** The sync engine's part in a Retry (see setRetryHooks). */
     private retryHooks: RetryHooks | null = null;
+    /** The sync engine's part in restoring a day; null while nothing syncs this score. */
+    private restoreHooks: RestoreHooks | null = null;
     /**
      * Moved on when memory is reset for another account (resetMemory): a
      * hydration or ownership pass begun before it applies nothing after.
@@ -204,6 +207,8 @@ export class AnnotationStore {
         }
         this.overlayHeld(new Map(rows.map((row) => [row.id, row])), drawnMeanwhile, touched);
         this.loaded = true;
+        // Emptied marks a build that did not clean the kept days may have pulled.
+        void this.forgetInk(rows).catch((err: unknown) => console.warn('Could not clean the saved days', err));
         for (const page of touched) {
             this.notifyPage(page);
         }
@@ -271,6 +276,11 @@ export class AnnotationStore {
         return this.byId.get(id);
     }
 
+    /** The mark as this device has it, erased or not (ignores history overlay). */
+    stored(id: string): Annotation | undefined {
+        return this.byId.get(id);
+    }
+
     get isHistoryMode(): boolean {
         return this.historyOverlay !== null;
     }
@@ -330,8 +340,14 @@ export class AnnotationStore {
     /**
      * Replace live annotations with a day's starting point (editors only).
      * Soft-deletes anything not in the snapshot; creates/updates/restores the rest.
+     *
+     * A synced score passes `plan` (features/viewer/history/restoreDay), made
+     * once this device knows how the server has each mark. The server takes a
+     * mark's id, page and kind once: an insert under an id it holds, erased or
+     * not, is ignored, so only marks in `plan.recreate` are sent as new.
+     * Without a plan nothing is synced and any mark may be created.
      */
-    async restoreFromSnapshot(snapshot: Annotation[]): Promise<void> {
+    async restoreFromSnapshot(snapshot: Annotation[], plan?: RestorePlan): Promise<void> {
         if (this.lessonPageId !== null) {
             return;
         }
@@ -357,6 +373,9 @@ export class AnnotationStore {
                 if (generation !== this.generation) {
                     return;
                 }
+                if (plan?.skip.has(snap.id)) {
+                    continue;
+                }
                 const existing = this.byId.get(snap.id);
                 const next: Annotation = {
                     ...snap,
@@ -364,42 +383,34 @@ export class AnnotationStore {
                     updatedAt: now,
                     deletedAt: null,
                 };
-                if (!existing) {
+                const moved = existing && (existing.page !== next.page || existing.kind !== next.kind);
+                if (plan ? plan.recreate.has(snap.id) && existing?.deletedAt !== null : !existing) {
                     await this.create({ ...next, createdAt: snap.createdAt || now, seq: 0 });
+                } else if (!existing) {
+                    continue;
+                } else if (moved) {
+                    if (!plan) {
+                        await this.delete(existing.id);
+                        await this.create({ ...next, seq: 0 });
+                    }
                 } else if (existing.deletedAt) {
                     await this.commit(
                         {
                             type: 'restore',
-                            annotation: { ...next, seq: existing.seq },
+                            annotation: {
+                                ...existing,
+                                color: next.color,
+                                payload: next.payload,
+                                updatedAt: now,
+                                deletedAt: null,
+                            },
                             baseDeletedAt: existing.deletedAt,
                             prev: existing,
                         },
                         { recordUndo: true },
                     );
-                    // After restore, payload/color may still differ — update if needed.
-                    const restored = this.byId.get(snap.id);
-                    if (
-                        restored &&
-                        (restored.color !== next.color ||
-                            JSON.stringify(restored.payload) !== JSON.stringify(next.payload) ||
-                            restored.page !== next.page ||
-                            restored.kind !== next.kind)
-                    ) {
-                        await this.update(snap.id, { color: next.color, payload: next.payload });
-                    }
-                } else if (
-                    existing.color !== next.color ||
-                    JSON.stringify(existing.payload) !== JSON.stringify(next.payload) ||
-                    existing.page !== next.page ||
-                    existing.kind !== next.kind
-                ) {
-                    // Page/kind changes aren't in AnnotationPatch — delete+create if page/kind differ.
-                    if (existing.page !== next.page || existing.kind !== next.kind) {
-                        await this.delete(existing.id);
-                        await this.create({ ...next, seq: 0 });
-                    } else {
-                        await this.update(snap.id, { color: next.color, payload: next.payload });
-                    }
+                } else if (!sameContent(existing, next)) {
+                    await this.update(snap.id, { color: next.color, payload: next.payload });
                 }
             }
         } finally {
@@ -676,6 +687,8 @@ export class AnnotationStore {
      */
     async applyRemoteBatch(remotes: Annotation[], pendingIds: ReadonlySet<string>): Promise<Set<string>> {
         await this.ensureLoaded();
+        // First, and for marks held back too: a row is not always sent twice.
+        await this.forgetInk(remotes);
         const held = new Set<string>();
         const touchedPages = new Set<number>();
         const rows: LocalAnnotation[] = [];
@@ -727,6 +740,11 @@ export class AnnotationStore {
             this.notifyPage(page);
         }
         return held;
+    }
+
+    private forgetInk(marks: readonly Annotation[]): Promise<void> {
+        const erased = marks.filter((mark) => mark.deletedAt && mark.docId === this.docId);
+        return forgetDeletedInk(this.db, this.docId, erased);
     }
 
     /**
@@ -1000,6 +1018,14 @@ export class AnnotationStore {
      */
     setRetryHooks(hooks: RetryHooks | null): void {
         this.retryHooks = hooks;
+    }
+
+    setRestoreHooks(hooks: RestoreHooks | null): void {
+        this.restoreHooks = hooks;
+    }
+
+    get restoreSync(): RestoreHooks | null {
+        return this.restoreHooks;
     }
 
     /**
@@ -1648,6 +1674,38 @@ export interface RetryHooks {
     serverRows: NonNullable<RetryOptions['serverRows']>;
     overtaken: (ids: readonly string[]) => void;
 }
+
+/** What a restore may do with marks this device does not show live (see restoreFromSnapshot). */
+export interface RestorePlan {
+    /** Marks left exactly as they are. */
+    skip: ReadonlySet<string>;
+    /** Marks the server has no row for, sent as new under their own id. */
+    recreate: ReadonlySet<string>;
+}
+
+/** How the score stands on the server, for a restore (SyncEngine.readForRestore). */
+export type RestoreReading =
+    | {
+          kind: 'ready';
+          userId: string;
+          /** Of the marks asked for and not live here, those the server has a row for. */
+          onServer: ReadonlySet<string>;
+          /** Marks with changes still queued here that this account cannot settle. */
+          held: ReadonlySet<string>;
+      }
+    | { kind: 'refused'; reason: 'no-access' | 'archived' | 'seat-read-only' | 'signed-out' }
+    | { kind: 'unreachable' }
+    | { kind: 'stopped' };
+
+export interface RestoreHooks {
+    read: (ids: readonly string[], signal: AbortSignal) => Promise<RestoreReading>;
+    /** True once everything the restore changed is known to be on the server. */
+    confirm: (recreated: readonly string[], signal: AbortSignal) => Promise<boolean>;
+}
+
+/** Whether two versions of a mark look the same. */
+export const sameContent = (a: Annotation, b: Annotation): boolean =>
+    a.color === b.color && canonicalJson(a.payload) === canonicalJson(b.payload);
 
 const EMPTY_PAGE: ReadonlyMap<string, Annotation> = new Map();
 
