@@ -951,6 +951,134 @@ describe('articulation', () => {
         });
     });
 
+    describe('slurs across simultaneous voices', () => {
+        type Mark = readonly [type: string, number?: string];
+        const notations = (marks: readonly Mark[], dots = ''): string =>
+            `<notations>${marks
+                .map(([type, number = '1']) => `<slur type="${type}" number="${number}"/>`)
+                .join('')}${dots}</notations>`;
+        const DOT = '<articulations><staccato/></articulations>';
+        const tone = (step: string, octave: number, duration: number, voice: string | null, extra = ''): string =>
+            `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration>` +
+            `${voice === null ? '' : `<voice>${voice}</voice>`}<staff>1</staff>${extra}</note>`;
+        const inChord = (member: string): string => member.replace('<note>', '<note><chord/>');
+        const BACK = '<backup><duration>16</duration></backup>';
+        const GRAND_STAFF_44 = ATTRS_44.replace('</attributes>', '<staves>2</staves></attributes>');
+        const bars = (...contents: string[]): string =>
+            wrap(
+                contents
+                    .map(
+                        (content, i) =>
+                            `<measure number="${i + 1}">${i === 0 ? GRAND_STAFF_44 : ''}${content}</measure>`,
+                    )
+                    .join(''),
+            );
+        const lengthsOf = (xml: string, ...pitches: number[]): number[] =>
+            parseMusicXmlString(xml)
+                .notes.filter((n) => pitches.includes(n.p))
+                .map((n) => n.d);
+
+        const half = (step: string, octave: number, voice: string | null, extra = ''): string =>
+            tone(step, octave, 8, voice, extra);
+        const bass =
+            '<note><pitch><step>C</step><octave>3</octave></pitch><duration>16</duration><voice>5</voice><staff>2</staff></note>';
+        const detached = half('E', 4, '2', notations([], DOT)) + half('F', 4, '2');
+
+        /** Voice 1 on C5 (72), voice 2 on E4 and F4 (64, 65), in either written order per bar. */
+        const twoVoices = (first: string, second: string, flipped: readonly [boolean, boolean]): string =>
+            bars(
+                ...[first, second].map((phrase, i) => {
+                    const voices = flipped[i] ? [detached, phrase] : [phrase, detached];
+                    return [...voices, bass].join(BACK);
+                }),
+            );
+        const openBar = (marks: readonly Mark[], dots = ''): string =>
+            half('C', 5, '1') + half('C', 5, '1', notations(marks, dots));
+        const closeBar = (marks: readonly Mark[], voice = '1'): string =>
+            half('C', 5, '1') + half('C', 5, voice, notations(marks));
+
+        it.each([
+            ['voice 1 first', [false, false]],
+            ['voice 2 first', [true, true]],
+            ['voice 2 first in bar 1 only', [true, false]],
+            ['voice 2 first in bar 2 only', [false, true]],
+        ] as const)('keeps a slur to its own voice, %s', (_, flipped) => {
+            const xml = twoVoices(openBar([['start']]), closeBar([['stop']]), flipped);
+            expect(lengthsOf(xml, 64, 65)).toEqual([480, 864, 480, 864]);
+            expect(lengthsOf(xml, 72)).toEqual([864, 960, 960, 864]);
+            expect(lengthsOf(xml, 48)).toEqual([1728, 1728]);
+            expect(parseMusicXmlString(xml).warnings).toEqual([]);
+        });
+
+        it.each([false, true])('plays a dot under its own slur as portato, voice 2 first: %s', (flip) => {
+            const xml = twoVoices(openBar([['start']], DOT), closeBar([['stop']]), [flip, flip]);
+            expect(lengthsOf(xml, 72)).toEqual([864, 672, 960, 864]);
+            expect(lengthsOf(xml, 64, 65)).toEqual([480, 864, 480, 864]);
+        });
+
+        it('reads an absent slur number as 1', () => {
+            const unnumbered = notations([['start']]).replace(' number="1"', '');
+            const xml = twoVoices(half('C', 5, '1') + half('C', 5, '1', unnumbered), closeBar([['stop']]), [
+                false,
+                false,
+            ]);
+            expect(lengthsOf(xml, 64, 65)).toEqual([480, 864, 480, 864]);
+        });
+
+        it.each([
+            ['a middle note', '2', null, '2'],
+            ['the opening note', null, '2', '2'],
+            ['the closing note', '2', '2', null],
+        ])('carries a slur through a missing voice on %s', (_, ...voices) => {
+            const marks = [notations([['start']]), '', notations([['stop']])];
+            const xml = wrap(
+                `<measure number="1">${ATTRS_44.replace('<beats>4', '<beats>3')}${voices
+                    .map((voice, i) => tone('C', 5, 4, voice, marks[i]))
+                    .join('')}</measure>`,
+            );
+            expect(durs(xml)).toEqual([480, 480, 432]);
+        });
+
+        it('releases only the main note of a slurred grace inside a phrase', () => {
+            const grace = tone('D', 5, 4, '1', notations([['start', '2']]))
+                .replace('<note>', '<note><grace/>')
+                .replace('<duration>4</duration>', '');
+            const xml = bars(
+                tone('C', 5, 4, '1', notations([['start']])) +
+                    grace +
+                    tone('E', 5, 4, '1', notations([['stop', '2']])) +
+                    tone('F', 5, 4, '1') +
+                    tone('G', 5, 4, '1', notations([['stop']])),
+            );
+            expect(lengthsOf(xml, 72, 76, 77, 79)).toEqual([480, 432, 480, 432]);
+            expect(lengthsOf(xml, 74)).toEqual([110]);
+        });
+
+        it.each<[string, string, string]>([
+            ['a stop with another number', openBar([['start', '1']]), closeBar([['stop', '2']])],
+            ['a number that is not one', openBar([['start', 'x']]), closeBar([['stop', 'x']])],
+            ['a second start on the same number', openBar([['start'], ['start']]), closeBar([['stop'], ['stop']])],
+            ['two slurs released together', openBar([['start'], ['start', '2']]), closeBar([['stop'], ['stop', '2']])],
+            ['a slur chained at the release', openBar([['start']]), closeBar([['stop'], ['start', '2']])],
+            ['a stop in another voice', openBar([['start']]), closeBar([['stop']], '3')],
+            ['a chord at the start', openBar([['start']]) + inChord(half('A', 5, '1')), closeBar([['stop']])],
+            ['a chord at the release', openBar([['start']]), closeBar([['stop']]) + inChord(half('A', 5, '1'))],
+            [
+                'a note without a voice inside the span',
+                openBar([['start']]),
+                half('C', 5, null) + half('C', 5, '1', notations([['stop']])),
+            ],
+            [
+                'another voice continuing the same number',
+                openBar([['start']]),
+                half('C', 5, '3', notations([['continue']])) + half('C', 5, '1', notations([['stop']])),
+            ],
+        ])('tracks the slur by staff given %s', (_, first, second) => {
+            const [dotted, unmarked] = lengthsOf(twoVoices(first, second, [false, false]), 64, 65);
+            expect([dotted, unmarked]).toEqual([672, 960]);
+        });
+    });
+
     it('gates a tie chain once, from the marking that closes it', () => {
         const xml = wrap(
             `<measure number="1">${ATTRS_44}${note('C', 4, 8, '<tie type="start"/>')}${note('D', 4, 8)}</measure>` +
