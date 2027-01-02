@@ -1184,6 +1184,30 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state.kind).toBe(expected);
     });
 
+    it.each<[string, string, number, Partial<ScoreAnalysisState>]>([
+        ['keeps a later cached score over', 'backlog_full', 1000, { kind: 'ready', bpmDefault: 112 }],
+        ['keeps a later cached score over', 'service_unreachable', 1000, { kind: 'ready', bpmDefault: 112 }],
+        ['replaces the same version from the cache with', 'backlog_full', 0, backlogFull],
+    ])('%s a late %s when the click came during the status read', async (_name, code, laterMs, expected) => {
+        const row = readyRow();
+        const releaseStatus = hold<Row>('status');
+        const releaseCache = hold<void>('cache');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseStatus(row);
+        expect(cacheLookups).toBe(1);
+
+        const serverUpdatedAt = laterThan(row, laterMs);
+        await cacheScore({ bpmDefault: 112, fetchedAt: serverUpdatedAt, serverUpdatedAt });
+        await releaseCache();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 112 });
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+
+        await release(refused(code));
+        expect(result.current.state).toMatchObject(expected);
+    });
+
     describe('when the score row is later than the status read before it', () => {
         const statusRow = readyRow();
         const scoreRow: Row = { ...statusRow, updated_at: laterThan(statusRow) };
