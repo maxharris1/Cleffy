@@ -116,6 +116,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: 'Playback skips notes with unreadable lengths. Later notes may start too early.',
     },
     {
+        code: 'uncertain_timed_note',
+        text: 'Some pitches or note lengths were unclear. Check the notes and rhythm against the score.',
+    },
+    {
         code: 'multiple_movements_concatenated',
         text: 'The pieces in this file play back to back as one, so bar numbers restart partway through.',
     },
@@ -141,6 +145,7 @@ const REVIEW_BEFORE_PLAY = new Set([
     'check_pickup',
     'repeats_ignored',
     'missing_duration',
+    'uncertain_timed_note',
     'measure_geometry_mismatch',
 ]);
 const LONG_BAR_REVIEW_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';

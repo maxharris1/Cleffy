@@ -1161,6 +1161,33 @@ const isUndamagedPitch = (pitch: Elem): boolean => {
     );
 };
 
+const hasSoleText = (el: Elem | null, pattern: RegExp): el is Elem =>
+    el !== null && childElements(el).length === 0 && pattern.test(el.textContent ?? '');
+
+const isUncertainTimedNote = (note: Elem): boolean => {
+    const [kind, ...rivals] = ['pitch', 'unpitched'].flatMap((name) => childElements(note, name));
+    if (!kind || kind.nodeName !== 'pitch' || rivals.length > 0) {
+        return true;
+    }
+    const step = soleChild(kind, 'step');
+    const octaveEl = soleChild(kind, 'octave');
+    const alter = soleChild(kind, 'alter');
+    const durationEl = soleChild(note, 'duration');
+    if (
+        !hasSoleText(step, STEP_RE) ||
+        !hasSoleText(octaveEl, SIGNED_INTEGER_RE) ||
+        (alter ? !hasSoleText(alter, SIGNED_DECIMAL_RE) : firstChild(kind, 'alter') !== null) ||
+        !hasSoleText(durationEl, WHOLE_DECIMAL_RE)
+    ) {
+        return true;
+    }
+    const octave = Number(octaveEl.textContent);
+    const duration = Number(durationEl.textContent);
+    return (
+        !Number.isSafeInteger(octave) || octave < 0 || octave > 9 || !Number.isSafeInteger(duration) || duration <= 0
+    );
+};
+
 interface PartContext {
     /** Keeps this part's ties apart from the other parts'. */
     partId: string;
@@ -1692,6 +1719,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
                         if (midi !== null && durTicks > 0) {
+                            if (isUncertainTimedNote(child)) {
+                                ctx.warnings.add('uncertain_timed_note');
+                            }
                             events.push({
                                 k: 'note',
                                 rel: start,

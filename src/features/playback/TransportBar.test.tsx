@@ -749,6 +749,10 @@ describe('review before playing an uncertain score', () => {
         ['repeats_ignored', /first and second endings/i],
         ['measure_geometry_mismatch', /stopped lining up with the page/i],
         ['missing_duration', /skips notes with unreadable lengths/i],
+        [
+            'uncertain_timed_note',
+            /some pitches or note lengths were unclear\. check the notes and rhythm against the score\./i,
+        ],
     ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
         const { engine } = renderBar({ state: readyState([code]) });
 
@@ -843,6 +847,21 @@ describe('review before playing an uncertain score', () => {
             await userEvent.keyboard(key);
             expect(play()).toBeEnabled();
             rerender(<TransportBar {...props} state={readyState(['missing_duration'])} />);
+            expect(preview()).toBeInTheDocument();
+        }
+        expect(play()).toBeDisabled();
+    });
+
+    it('previews an uncertain-note score from the keyboard and resets approval for another score', async () => {
+        const { props, rerender } = renderBar({ state: readyState(['uncertain_timed_note']) });
+        const preview = () => screen.getByRole('button', { name: /preview anyway/i });
+        const play = () => screen.getByRole('button', { name: 'Play' });
+        for (const key of ['{Enter}', ' ']) {
+            expect(play()).toBeDisabled();
+            preview().focus();
+            await userEvent.keyboard(key);
+            expect(play()).toBeEnabled();
+            rerender(<TransportBar {...props} state={readyState(['uncertain_timed_note'])} />);
             expect(preview()).toBeInTheDocument();
         }
         expect(play()).toBeDisabled();
@@ -978,9 +997,27 @@ describe('shared playback helpers', () => {
             ['measure_geometry_mismatch', 'missing_duration'],
             /^Playback skips notes with unreadable lengths\. Later notes may start too early\.$/,
         ],
+        [['uncertain_timed_note', 'repeats_ignored'], /first and second endings/i],
+        [['uncertain_timed_note', 'meter_suspect'], /don't match their time signature/i],
+        [['uncertain_timed_note', 'check_pickup'], PICKUP_REASON],
+        [['uncertain_timed_note', 'missing_duration'], /skips notes with unreadable lengths/i],
+        [
+            ['measure_geometry_mismatch', 'uncertain_timed_note'],
+            /^Some pitches or note lengths were unclear\. Check the notes and rhythm against the score\.$/,
+        ],
     ])('ranks the review reasons among %j', (warnings, reason) => {
         expect(reviewBeforePlayReason(withWarnings(warnings))).toMatch(reason);
         expect(reviewBeforePlayReason(withWarnings([...warnings].reverse()))).toMatch(reason);
+    });
+
+    it('requests review for uncertain_timed_note even on a single overfull bar', () => {
+        const singleOverfull = makeMeasuresScore([{ dTicks: 1200 }], {
+            timeSignatures: [{ tick: 0, num: 2, den: 4 }],
+            warnings: ['measure_overfull', 'uncertain_timed_note'],
+        });
+        expect(reviewBeforePlayReason(singleOverfull)).toBe(
+            'Some pitches or note lengths were unclear. Check the notes and rhythm against the score.',
+        );
     });
 
     it('leaves warning-free and meter-only scores without the pickup advice', () => {

@@ -237,6 +237,7 @@ const STATES = new Map([
     ['meter_suspect', readyWith({ warnings: ['meter_suspect'] })],
     ['check_pickup', readyWith({ warnings: ['check_pickup'] })],
     ['missing_duration', readyWith({ warnings: ['missing_duration'] })],
+    ['uncertain_timed_note', readyWith({ warnings: ['uncertain_timed_note'] })],
     ['long_bar', readyWith(LONG_BAR_SCORE)],
     ['cumulative_bars', readyWith(CUMULATIVE_BARS_SCORE)],
     ['missing_anchor', readyWith({ measures: SCORE.measures.map((m) => ({ ...m, page: -1, sys: -1 })) })],
