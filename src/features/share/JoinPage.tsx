@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
+import { loadViewerPage } from '@/app/routePreload';
 import { forgetLocalSession, requestAccountDeletion } from '@/features/account/accountDeletion';
 import { attest16Gate } from '@/features/auth/ageCheck';
 import { isRegisteredSession, signInAnonymouslyWithName, useSession } from '@/features/auth/session';
@@ -9,6 +10,7 @@ import { useTurnstileToken } from '@/features/auth/useTurnstileToken';
 import { AgreementNote } from '@/features/legal/AgreementNote';
 import { SignInArt } from '@/features/marketing/SignInArt';
 import { peekShareLink, redeemShareLink } from '@/features/share/shareService';
+import { prefetchNow } from '@/lib/idlePrefetch';
 import { SplitBrandShell } from '@/ui/BrandShell';
 import { Button } from '@/ui/Button';
 import { ErrorText } from '@/ui/ErrorText';
@@ -81,6 +83,11 @@ export const JoinPage = () => {
         void peekShareLink(token).then((peek) => {
             if (current) {
                 setLinkCheck(peek === null ? 'unknown' : peek.valid ? 'live' : 'dead');
+                // The guest still has a name to type: fetch the viewer's code
+                // meanwhile. Code only: it asks for no score and signs nobody in.
+                if (peek?.valid) {
+                    prefetchNow('viewer', loadViewerPage);
+                }
             }
         });
         return () => {
@@ -93,6 +100,12 @@ export const JoinPage = () => {
             return;
         }
         redeemedRef.current = true;
+        // The score opens next. The worker starts only now: started any earlier,
+        // it could expire unused while the guest is still typing a name.
+        prefetchNow('viewer', loadViewerPage);
+        prefetchNow('pdf-worker', () => import('@/features/viewer/pdf/pdfWorker').then((m) => m.warmPdfWorker()), {
+            repeat: true,
+        });
         redeemShareLink(token)
             .then(({ documentId }) => navigate(`/doc/${documentId}`, { replace: true }))
             .catch(async (err: unknown) => {

@@ -5,12 +5,16 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { JoinPage } from '@/features/share/JoinPage';
+import type * as IdlePrefetchModule from '@/lib/idlePrefetch';
 
 const peekShareLink = vi.hoisted(() => vi.fn());
 const redeemShareLink = vi.hoisted(() => vi.fn());
 const signInAnonymouslyWithName = vi.hoisted(() => vi.fn());
 const requestAccountDeletion = vi.hoisted(() => vi.fn());
 const forgetLocalSession = vi.hoisted(() => vi.fn());
+const prefetchNow = vi.hoisted(() => vi.fn());
+const loadViewerPage = vi.hoisted(() => vi.fn());
+const warmPdfWorker = vi.hoisted(() => vi.fn());
 
 /** A session store the page can watch change, as useSession's subscribers do. */
 const auth = vi.hoisted(() => {
@@ -46,9 +50,15 @@ vi.mock('@/features/account/accountDeletion', () => ({
     forgetLocalSession: () => forgetLocalSession(),
 }));
 
+vi.mock('@/lib/idlePrefetch', () => ({ prefetchNow, prefetchWhenIdle: vi.fn() }));
+vi.mock('@/app/routePreload', () => ({ loadViewerPage }));
+vi.mock('@/features/viewer/pdf/pdfWorker', () => ({ warmPdfWorker }));
+
 const guestSession = { user: { id: 'guest-1', is_anonymous: true } };
 const DEAD = /invalid, expired, or was revoked/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+const prefetchedKeys = () => prefetchNow.mock.calls.map(([key]) => key as string);
 
 const renderJoin = () =>
     render(
@@ -68,6 +78,9 @@ beforeEach(() => {
     });
     redeemShareLink.mockResolvedValue({ documentId: 'doc-1', role: 'editor' });
     requestAccountDeletion.mockResolvedValue(undefined);
+    prefetchNow.mockReset();
+    loadViewerPage.mockReset().mockResolvedValue({});
+    warmPdfWorker.mockReset();
 });
 
 afterEach(() => {
@@ -189,5 +202,108 @@ describe('JoinPage', () => {
             Node.DOCUMENT_POSITION_FOLLOWING,
         );
         expect(screen.queryByText(/By joining you agree/)).not.toBeInTheDocument();
+    });
+});
+
+describe('JoinPage viewer prefetch', () => {
+    it('fetches the viewer once the link proves live, before Join and without signing anyone in', async () => {
+        peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
+        renderJoin();
+        expect(await screen.findByLabelText('Your name')).toBeInTheDocument();
+        expect(prefetchNow.mock.calls).toEqual([['viewer', loadViewerPage]]);
+        expect(peekShareLink).toHaveBeenCalledTimes(1);
+        expect(signInAnonymouslyWithName).not.toHaveBeenCalled();
+        expect(redeemShareLink).not.toHaveBeenCalled();
+    });
+
+    it('fetches nothing for a dead link', async () => {
+        peekShareLink.mockResolvedValue({ valid: false });
+        renderJoin();
+        expect(await screen.findByText(DEAD)).toBeInTheDocument();
+        expect(prefetchNow).not.toHaveBeenCalled();
+    });
+
+    it('fetches nothing for a link that could not be checked', async () => {
+        peekShareLink.mockResolvedValue(null);
+        renderJoin();
+        expect(await screen.findByLabelText('Your name')).toBeInTheDocument();
+        expect(prefetchNow).not.toHaveBeenCalled();
+    });
+
+    it('fetches nothing until the check has answered', async () => {
+        let answer: (value: unknown) => void = () => undefined;
+        peekShareLink.mockReturnValue(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        renderJoin();
+        expect(screen.getByText('Checking the link…')).toBeInTheDocument();
+        expect(prefetchNow).not.toHaveBeenCalled();
+        await act(async () => {
+            answer({ valid: true, role: 'viewer' });
+            await Promise.resolve();
+        });
+        expect(prefetchedKeys()).toEqual(['viewer']);
+    });
+
+    it('starts the PDF worker only once the guest has a session, before redeeming', async () => {
+        peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
+        let signedIn: () => void = () => undefined;
+        signInAnonymouslyWithName.mockReturnValue(
+            new Promise<void>((resolve) => {
+                signedIn = resolve;
+            }),
+        );
+        renderJoin();
+        const user = userEvent.setup();
+        await user.type(await screen.findByLabelText('Your name'), 'Sharon');
+        await user.click(screen.getByRole('button', { name: 'Join' }));
+        expect(signInAnonymouslyWithName).toHaveBeenCalledTimes(1);
+        expect(prefetchedKeys()).toEqual(['viewer']);
+
+        await act(async () => {
+            auth.set({ session: guestSession, loading: false });
+            signedIn();
+            await Promise.resolve();
+        });
+        expect(await screen.findByText('viewer')).toBeInTheDocument();
+        expect(prefetchNow).toHaveBeenCalledWith('pdf-worker', expect.any(Function), { repeat: true });
+        const workerCall = prefetchedKeys().indexOf('pdf-worker');
+        expect(prefetchNow.mock.invocationCallOrder[workerCall]).toBeLessThan(
+            redeemShareLink.mock.invocationCallOrder[0] ?? 0,
+        );
+        expect(warmPdfWorker).not.toHaveBeenCalled();
+        const startWorker = prefetchNow.mock.calls[workerCall]?.[1] as () => Promise<unknown>;
+        await startWorker();
+        expect(warmPdfWorker).toHaveBeenCalledTimes(1);
+    });
+
+    it('fetches both for an existing session and still redeems once', async () => {
+        auth.set({ session: guestSession, loading: false });
+        renderJoin();
+        expect(await screen.findByText('viewer')).toBeInTheDocument();
+        expect(prefetchedKeys()).toEqual(['viewer', 'pdf-worker']);
+        expect(redeemShareLink).toHaveBeenCalledTimes(1);
+        expect(peekShareLink).not.toHaveBeenCalled();
+        expect(signInAnonymouslyWithName).not.toHaveBeenCalled();
+    });
+
+    it('still joins when every prefetch fails', async () => {
+        const real = await vi.importActual<typeof IdlePrefetchModule>('@/lib/idlePrefetch');
+        prefetchNow.mockImplementation(real.prefetchNow);
+        loadViewerPage.mockRejectedValue(new Error('Failed to fetch dynamically imported module'));
+        warmPdfWorker.mockImplementation(() => {
+            throw new Error('no worker');
+        });
+        peekShareLink.mockResolvedValue({ valid: true, role: 'editor' });
+        renderJoin();
+        const user = userEvent.setup();
+        await user.type(await screen.findByLabelText('Your name'), 'Sharon');
+        await user.click(screen.getByRole('button', { name: 'Join' }));
+        expect(await screen.findByText('viewer')).toBeInTheDocument();
+        expect(loadViewerPage).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(warmPdfWorker).toHaveBeenCalledTimes(1));
+        expect(redeemShareLink).toHaveBeenCalledTimes(1);
     });
 });

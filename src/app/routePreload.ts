@@ -1,5 +1,6 @@
 import type { SearchPage } from '@/features/library/SearchPage';
 import type { ViewerPage } from '@/features/viewer/ViewerPage';
+import { features } from '@/lib/features';
 
 /**
  * Route chunk loaders shared by React.lazy in routes.tsx and cold-boot
@@ -25,6 +26,7 @@ export const loadSearchPage = async () => {
     readySearch = module.SearchPage;
     return module;
 };
+export const loadJoinPage = () => import('@/features/share/JoinPage');
 export const loadShareLinkPage = () => import('@/features/share/ShareLinkPage');
 export const loadDemoPage = () => import('@/features/demo/DemoPage');
 export const loadAccountPage = () => import('@/features/account/AccountPage');
@@ -48,8 +50,11 @@ export const preloadRouteChunk = (pathname: string): void => {
         start(loadAccountPage);
     } else if (pathname === '/assignments') {
         start(loadAssignmentsPage);
-    } else if (pathname === '/s' || pathname.startsWith('/join/')) {
+    } else if (pathname === '/s') {
+        // With Share v2 off, /s shows LinkUnavailable, which lives in the same chunk.
         start(loadShareLinkPage);
+    } else if (pathname.startsWith('/join/')) {
+        start(features.shareV2 ? loadShareLinkPage : loadJoinPage);
     } else if (pathname === '/try') {
         start(loadDemoPage);
     } else if (pathname === '/login') {
