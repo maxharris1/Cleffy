@@ -291,6 +291,36 @@ const passAtTick = (measures: readonly ScoreMeasure[], tick: number) => {
     return { first, last };
 };
 
+const printsColumnAt = (measure: ScoreMeasure, nx: number): boolean =>
+    measure.sl?.some((slot) => slot.x === nx) ?? false;
+
+/**
+ * Resolves a tap exactly on the barline between two bars of a pass: the
+ * neighbour of `picked` wins when it alone prints a note column there.
+ */
+const ownerOfSharedBarline = (
+    score: ScoreData,
+    pass: { first: number; last: number },
+    picked: number,
+    pageIndex: number,
+    nx: number,
+    ny: number,
+): number => {
+    const bar = score.measures[picked];
+    const onRightEdge = bar?.x1 === nx;
+    const other = onRightEdge ? picked + 1 : picked - 1;
+    const neighbour = score.measures[other];
+    if (!bar || !neighbour || other < pass.first || other > pass.last || neighbour.sys !== bar.sys) {
+        return picked;
+    }
+    const meet = onRightEdge ? neighbour.x0 === nx : bar.x0 === nx && neighbour.x1 === nx;
+    if (!meet || printsColumnAt(bar, nx) || !printsColumnAt(neighbour, nx)) {
+        return picked;
+    }
+    const tapped = score.systems.filter(({ page, y0, y1 }) => page === pageIndex && ny >= y0 && ny <= y1);
+    return tapped.length === 1 ? other : picked;
+};
+
 /**
  * Measure under a normalized point on a page (tap-to-seek). Matches the
  * system whose y-band contains the point, then the measure whose x-range
@@ -334,7 +364,7 @@ export const measureIndexAtPagePoint = (
             }
         }
     }
-    return best;
+    return bestInPass ? ownerOfSharedBarline(score, pass, best, pageIndex, nx, ny) : best;
 };
 
 /**
