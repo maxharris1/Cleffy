@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { resolve } from 'node:path';
 
 import tailwindcss from '@tailwindcss/vite';
@@ -6,7 +7,7 @@ import { chromium, type Browser, type Page } from 'playwright';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 
 const TOOLS = ['Pen', 'Highlighter', 'Eraser', 'Text note'] as const;
@@ -53,9 +54,9 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
         await page.goto(`${server!.resolvedUrls!.local[0]}tests/ui/fixtures/toolbarFirstTouch.html`);
         await page.getByRole('button', { name: 'Undo', exact: true }).waitFor();
         expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(coarse);
-        expect(
-            await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)),
-        ).toBe(fontSize);
+        expect(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBe(
+            fontSize,
+        );
         if (coarse) {
             await page.getByRole('button', { name: 'Finger draws', exact: true }).click();
         }
@@ -95,23 +96,27 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     };
 
-    it.each(TOOLS)('gives the %s in hand #4338ca text on #e9e8fb', async (tool) => {
-        const page = await open({ width: 1440, height: 900 }, false);
-        try {
-            const button = page.getByRole('button', { name: tool, exact: true });
-            if ((await button.getAttribute('aria-pressed')) !== 'true') {
-                await button.click();
+    it.each(TOOLS)(
+        'gives the %s in hand #4338ca text on #e9e8fb',
+        async (tool) => {
+            const page = await open({ width: 1440, height: 900 }, false);
+            try {
+                const button = page.getByRole('button', { name: tool, exact: true });
+                if ((await button.getAttribute('aria-pressed')) !== 'true') {
+                    await button.click();
+                }
+                await expect.poll(() => button.getAttribute('aria-pressed')).toBe('true');
+                const style = await button.evaluate((el) => {
+                    const s = getComputedStyle(el);
+                    return { color: s.color, background: s.backgroundColor };
+                });
+                expect(style).toEqual({ color: 'rgb(67, 56, 202)', background: 'rgb(233, 232, 251)' });
+            } finally {
+                await page.context().close();
             }
-            await expect.poll(() => button.getAttribute('aria-pressed')).toBe('true');
-            const style = await button.evaluate((el) => {
-                const s = getComputedStyle(el);
-                return { color: s.color, background: s.backgroundColor };
-            });
-            expect(style).toEqual({ color: 'rgb(67, 56, 202)', background: 'rgb(233, 232, 251)' });
-        } finally {
-            await page.context().close();
-        }
-    }, 20_000);
+        },
+        20_000,
+    );
 
     describe.each(VIEWPORTS)('on %s', (_, viewport, coarse) => {
         it.each(TOOLS)(
@@ -276,86 +281,100 @@ describe.skipIf(!CHROMIUM)('the Toolbar layout in Chromium', () => {
         it.each([
             ['right of', 21, 0],
             ['below', 0, 21],
-        ])('on a 1024 px coarse-pointer tablet, selects black on a tap 21 px %s its centre', async (_, dx, dy) => {
-            const page = await open({ width: 1024, height: 800 }, true, fontSize);
-            try {
-                await holdPen(page);
-                await page.getByRole('button', { name: 'Color #9333ea', exact: true }).click();
-                const black = await centre(page, 'Color #1f2937');
-                await page.touchscreen.tap(black.x + dx, black.y + dy);
-                await expect
-                    .poll(() =>
-                        page.getByRole('button', { name: 'Color #1f2937', exact: true }).getAttribute('aria-pressed'),
-                    )
-                    .toBe('true');
-            } finally {
-                await page.context().close();
-            }
-        }, 20_000);
+        ])(
+            'on a 1024 px coarse-pointer tablet, selects black on a tap 21 px %s its centre',
+            async (_, dx, dy) => {
+                const page = await open({ width: 1024, height: 800 }, true, fontSize);
+                try {
+                    await holdPen(page);
+                    await page.getByRole('button', { name: 'Color #9333ea', exact: true }).click();
+                    const black = await centre(page, 'Color #1f2937');
+                    await page.touchscreen.tap(black.x + dx, black.y + dy);
+                    await expect
+                        .poll(() =>
+                            page
+                                .getByRole('button', { name: 'Color #1f2937', exact: true })
+                                .getAttribute('aria-pressed'),
+                        )
+                        .toBe('true');
+                } finally {
+                    await page.context().close();
+                }
+            },
+            20_000,
+        );
 
         it.each([
             ['right of', 21, 0],
             ['below', 0, 21],
             ['left of', -21, 0],
             ['above', 0, -21],
-        ])('on a 320 px phone, selects black in the style popover on a tap 21 px %s its centre', async (_, dx, dy) => {
-            const page = await open({ width: 320, height: 844 }, true, fontSize);
-            try {
-                await holdPen(page);
-                await page.locator('button[aria-expanded]').click();
-                const popover = page.locator('[data-toolbar-popup]');
-                await popover.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-                await popover.getByRole('button', { name: 'Color #dc2626', exact: true }).click();
-                const black = popover.getByRole('button', { name: 'Color #1f2937', exact: true });
-                await expect.poll(() => black.getAttribute('aria-pressed')).toBe('false');
-                const box = (await black.boundingBox())!;
-                await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
-                await expect.poll(() => black.getAttribute('aria-pressed')).toBe('true');
-            } finally {
-                await page.context().close();
-            }
-        }, 20_000);
+        ])(
+            'on a 320 px phone, selects black in the style popover on a tap 21 px %s its centre',
+            async (_, dx, dy) => {
+                const page = await open({ width: 320, height: 844 }, true, fontSize);
+                try {
+                    await holdPen(page);
+                    await page.locator('button[aria-expanded]').click();
+                    const popover = page.locator('[data-toolbar-popup]');
+                    await popover.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+                    await popover.getByRole('button', { name: 'Color #dc2626', exact: true }).click();
+                    const black = popover.getByRole('button', { name: 'Color #1f2937', exact: true });
+                    await expect.poll(() => black.getAttribute('aria-pressed')).toBe('false');
+                    const box = (await black.boundingBox())!;
+                    await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+                    await expect.poll(() => black.getAttribute('aria-pressed')).toBe('true');
+                } finally {
+                    await page.context().close();
+                }
+            },
+            20_000,
+        );
 
         it.each([
             ['a 320 px phone', { width: 320, height: 844 }],
             ['a 390 px phone', { width: 390, height: 800 }],
-        ])('on %s, fades each clipped edge of the row by 24 px as it scrolls', async (_, viewport) => {
-            const page = await open(viewport, true, fontSize);
-            try {
-                await holdPen(page);
-                const fadesAt = (position: 'start' | 'middle' | 'end') =>
-                    page.evaluate(async (position) => {
-                        const row = document.querySelector('button[aria-label="Undo"]')!.parentElement!;
-                        const max = row.scrollWidth - row.clientWidth;
-                        row.scrollLeft = position === 'start' ? 0 : position === 'end' ? max : max / 2;
-                        row.dispatchEvent(new Event('scroll'));
-                        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-                        return {
-                            overflows: max > 0,
-                            fades: Array.from(document.querySelectorAll<HTMLElement>('[data-scroll-fade]')).map(
-                                (fade) => ({
-                                    edge: fade.dataset.scrollFade,
-                                    width: fade.getBoundingClientRect().width,
-                                    pointerEvents: getComputedStyle(fade).pointerEvents,
-                                }),
-                            ),
-                        };
-                    }, position);
-                const expected = {
-                    start: ['end'],
-                    middle: ['start', 'end'],
-                    end: ['start'],
-                } as const;
-                for (const position of ['start', 'middle', 'end'] as const) {
-                    const { overflows, fades } = await fadesAt(position);
-                    expect(overflows).toBe(true);
-                    expect(fades).toEqual(
-                        expected[position].map((edge) => ({ edge, width: 24, pointerEvents: 'none' })),
-                    );
+        ])(
+            'on %s, fades each clipped edge of the row by 24 px as it scrolls',
+            async (_, viewport) => {
+                const page = await open(viewport, true, fontSize);
+                try {
+                    await holdPen(page);
+                    const fadesAt = (position: 'start' | 'middle' | 'end') =>
+                        page.evaluate(async (position) => {
+                            const row = document.querySelector('button[aria-label="Undo"]')!.parentElement!;
+                            const max = row.scrollWidth - row.clientWidth;
+                            row.scrollLeft = position === 'start' ? 0 : position === 'end' ? max : max / 2;
+                            row.dispatchEvent(new Event('scroll'));
+                            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+                            return {
+                                overflows: max > 0,
+                                fades: Array.from(document.querySelectorAll<HTMLElement>('[data-scroll-fade]')).map(
+                                    (fade) => ({
+                                        edge: fade.dataset.scrollFade,
+                                        width: fade.getBoundingClientRect().width,
+                                        pointerEvents: getComputedStyle(fade).pointerEvents,
+                                    }),
+                                ),
+                            };
+                        }, position);
+                    const expected = {
+                        start: ['end'],
+                        middle: ['start', 'end'],
+                        end: ['start'],
+                    } as const;
+                    for (const position of ['start', 'middle', 'end'] as const) {
+                        const { overflows, fades } = await fadesAt(position);
+                        expect(overflows).toBe(true);
+                        expect(fades).toEqual(
+                            expected[position].map((edge) => ({ edge, width: 24, pointerEvents: 'none' })),
+                        );
+                    }
+                } finally {
+                    await page.context().close();
                 }
-            } finally {
-                await page.context().close();
-            }
-        }, 20_000);
+            },
+            20_000,
+        );
     });
 });

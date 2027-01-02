@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { readFileSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -50,9 +51,7 @@ describe.skipIf(!BASE || !URL || !ANON || !SERVICE)('Share v2 flows in the brows
 
     beforeAll(async () => {
         admin = createClient(URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
-        browser = await chromium.launch(
-            process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {},
-        );
+        browser = await chromium.launch({ executablePath: chromiumPath() });
         mkdirSync(SHOTS, { recursive: true });
     }, 60_000);
 

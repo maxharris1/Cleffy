@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -21,7 +22,7 @@ import { Button } from '@/ui/Button';
  *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/copySwitcherPillPhone.test.ts
  */
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 
 const leo: ScoreCopy = {

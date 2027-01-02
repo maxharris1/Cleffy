@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { execFile } from 'node:child_process';
 import { createServer, type ServerResponse } from 'node:http';
 import { buffer } from 'node:stream/consumers';
@@ -270,7 +271,7 @@ it.skipIf(!configured && process.env.CLEFFY_REQUIRE_LOCAL_DB !== '1')(
 
         const session = createTrialSession<Page, BrowserContext>({
             stack,
-            launch: () => chromium.launch({ executablePath: process.env.CLEFFY_UI_CHROMIUM }),
+            launch: () => chromium.launch({ executablePath: chromiumPath() }),
         });
         onTestFinished(() => session.close());
         await session.run({ file: task.file.name, name: 'unprepared' }, async ({ page }) => {

@@ -1,3 +1,5 @@
+// First, before anything below can read import.meta.env.
+import './isolateEnv';
 import '@testing-library/jest-dom/vitest';
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';

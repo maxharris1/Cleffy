@@ -87,6 +87,11 @@ browser stage** (Stage 2), not the standalone image-tool installer (Stage 1):
 - When Chromium is installed as root for a later non-root lane, the browser
   cache (or `PLAYWRIGHT_BROWSERS_PATH`) must be readable by the lane user, or
   the lane must set `CLEFFY_UI_CHROMIUM` to a readable Chromium binary.
+- Claude's hosted containers preinstall Chromium at
+  `$PLAYWRIGHT_BROWSERS_PATH/chromium` (`/opt/pw-browsers/chromium`). The
+  browser tests and `drive-example.mjs` use it when this checkout's own
+  Playwright build is absent (`scripts/qa/chromium.mjs`). `CLEFFY_UI_CHROMIUM`
+  still overrides everything.
 
 ### No-secrets preflight for a subsequent independent lane
 
@@ -502,13 +507,14 @@ host or a `cs_live_` session.
 The `qa-cleffy` environments on `claude-cloud` and `cursor-cloud` allow only
 listed hosts. This repo does not record their existing 15 hosts, so the base
 rows below are the hosts the lane provably calls, not a copy of the live list.
-`stripe-cli.stripe.com` and `storage.googleapis.com` are additions to the
-existing 15.
+`stripe-cli.stripe.com`, `stripecli-ws-nw.stripe.com` and
+`storage.googleapis.com` are additions to the existing 15.
 
 | Host                                     | Why                                                                                                        |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `api.stripe.com`                         | Stripe API: checkout, `stripe listen`, `stripe trigger`.                                                   |
 | `stripe-cli.stripe.com`                  | New. The websocket `stripe listen` receives events on.                                                     |
+| `stripecli-ws-nw.stripe.com`             | New. The regional websocket Stripe sends `stripe listen` to; blocked, the listener never connects.         |
 | `api.resend.com`                         | Outgoing mail and `resend-inbound`.                                                                        |
 | `challenges.cloudflare.com`              | Turnstile widget and token check.                                                                          |
 | `api.anthropic.com`                      | `analyze-notes` and `analyze-annotations`.                                                                 |

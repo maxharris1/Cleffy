@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { resolve } from 'node:path';
 
 import tailwindcss from '@tailwindcss/vite';
@@ -6,7 +7,7 @@ import { chromium, type Browser } from 'playwright';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 
 const TITLE = 'Johann Sebastian Bach — Brandenburg Concerto No. 5 in D major, BWV 1050: Allegro';

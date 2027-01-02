@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { resolve } from 'node:path';
 
 import tailwindcss from '@tailwindcss/vite';
@@ -12,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
  *     CLEFFY_UI_CHROMIUM=/usr/bin/google-chrome npx vitest run tests/ui/accountMenuLayout.test.ts
  */
 
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const ROOT = process.cwd();
 
 const LEGAL = [

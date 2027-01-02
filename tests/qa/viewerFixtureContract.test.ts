@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -252,7 +253,7 @@ function liveSession(stack: TrialStack, video?: string) {
     return createTrialSession<Page, BrowserContext>({
         stack,
         launch: async () => {
-            const browser = await chromium.launch({ executablePath: process.env.CLEFFY_UI_CHROMIUM });
+            const browser = await chromium.launch({ executablePath: chromiumPath() });
             if (!video) return browser;
             return {
                 newContext: (options) => browser.newContext({ ...options, recordVideo: { dir: video } }),

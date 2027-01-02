@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ import { audit, VIEWPORTS } from '../../scripts/ui/uifuzz.mjs';
 const URL = process.env.CLEFFY_LOCAL_SUPABASE_URL ?? '';
 const ANON_KEY = process.env.CLEFFY_LOCAL_ANON_KEY ?? '';
 const SERVICE_KEY = process.env.CLEFFY_LOCAL_SERVICE_ROLE_KEY ?? '';
-const CHROMIUM = process.env.CLEFFY_UI_CHROMIUM ?? '';
+const CHROMIUM = chromiumPath() ?? '';
 const REQUIRED = process.env.CLEFFY_REQUIRE_LOCAL_DB === '1';
 const EVIDENCE = process.env.CLEFFY_E2E_EVIDENCE_DIR ?? '/tmp/cleffy-e2e-evidence/student-copy';
 

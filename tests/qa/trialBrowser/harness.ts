@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
@@ -430,7 +431,7 @@ export async function expectAccountPlan(page: Page, email: string, plan: string)
 }
 
 function launchChromium() {
-    return chromium.launch(process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {});
+    return chromium.launch({ executablePath: chromiumPath() });
 }
 
 export function describeTrialBrowser(title: string, define: (trial: TrialSuite<Page, BrowserContext>) => void) {

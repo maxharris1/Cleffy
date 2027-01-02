@@ -1,3 +1,4 @@
+import { chromiumPath } from '#qa/chromium';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -36,9 +37,7 @@ let browser;
 let page;
 
 try {
-    browser = await chromium.launch(
-        process.env.CLEFFY_UI_CHROMIUM ? { executablePath: process.env.CLEFFY_UI_CHROMIUM } : {},
-    );
+    browser = await chromium.launch({ executablePath: chromiumPath() });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     page = await context.newPage();
 

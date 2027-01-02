@@ -3,6 +3,12 @@
     "private": true,
     "version": "0.1.0",
     "type": "module",
+    "imports": {
+        "#qa/chromium": {
+            "types": "./scripts/qa/chromium.d.mts",
+            "default": "./scripts/qa/chromium.mjs"
+        }
+    },
     "scripts": {
         "dev": "vite",
         "dev:local": "vite --host --port 5173 --strictPort",
