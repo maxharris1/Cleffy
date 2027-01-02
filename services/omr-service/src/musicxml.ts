@@ -1008,7 +1008,11 @@ const countDeclaredStaves = (part: Elem): number => {
     return staves;
 };
 
-/** Pitched (non-rest) note elements — used only for part ranking, not playback. */
+/**
+ * Pitched (non-rest) note elements — used only for part ranking, not playback.
+ * Counts timed cues too (#1732): a cue-only part can still outrank a playable
+ * part and stays selected and silent rather than guessing a replacement.
+ */
 const countPitchedNotes = (part: Elem): number => {
     let count = 0;
     for (const measure of childElements(part, 'measure')) {
@@ -1499,24 +1503,27 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                     break;
                 }
                 case 'note': {
+                    const isCue = firstChild(child, 'cue') !== null;
                     if (firstChild(child, 'grace')) {
-                        const gracePitch = firstChild(child, 'pitch');
-                        const graceMidi = gracePitch ? midiFromPitch(gracePitch) : null;
-                        if (graceMidi !== null) {
-                            events.push({
-                                k: 'grace',
-                                rel: cursor,
-                                midi: graceMidi,
-                                staff: childInt(child, 'staff') ?? 1,
-                                voice: childText(child, 'voice') ?? '1',
-                            });
+                        if (!isCue) {
+                            const gracePitch = firstChild(child, 'pitch');
+                            const graceMidi = gracePitch ? midiFromPitch(gracePitch) : null;
+                            if (graceMidi !== null) {
+                                events.push({
+                                    k: 'grace',
+                                    rel: cursor,
+                                    midi: graceMidi,
+                                    staff: childInt(child, 'staff') ?? 1,
+                                    voice: childText(child, 'voice') ?? '1',
+                                });
+                            }
                         }
                         break;
                     }
                     const isChord = firstChild(child, 'chord') !== null;
                     const durTicks = ticksOf(childInt(child, 'duration') ?? 0, divisions);
                     const start = isChord ? lastNoteStart : cursor;
-                    const isRest = firstChild(child, 'rest') !== null;
+                    const isRest = firstChild(child, 'rest') !== null || isCue;
                     const voice = childText(child, 'voice') ?? '1';
                     extendVoice(voice, start + durTicks);
 
@@ -1526,7 +1533,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         chord.length = 0;
                         // A slur's LAST note is its release, so it is not "under"
                         // the slur for gating — that is what lets a phrase end.
-                        const slurs = slurTypesOf(child);
+                        const slurs = isCue ? [] : slurTypesOf(child);
                         const starts = slurs.filter((t) => t === 'start').length;
                         const stops = slurs.filter((t) => t === 'stop').length;
                         const depth = slurDepth.get(noteStaff) ?? 0;
@@ -1554,7 +1561,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
                             });
-                        } else if (midi !== null && firstChild(child, 'cue') === null) {
+                        } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
                         }
                     }
