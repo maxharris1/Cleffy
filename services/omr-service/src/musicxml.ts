@@ -1992,6 +1992,8 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                             });
                         } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
+                        } else if (pitch !== null) {
+                            ctx.warnings.add('dropped_pitch');
                         }
                     } else if (
                         restEl !== null &&
