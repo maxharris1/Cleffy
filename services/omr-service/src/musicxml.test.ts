@@ -2,9 +2,11 @@ import AdmZip from 'adm-zip';
 import { describe, expect, it } from 'vitest';
 
 import { buildScoreData } from './buildScoreData.js';
+import { ERROR_CODES, JobError } from './errors.js';
 import { mergeScoreDataParts } from './mergeScoreData.js';
 import { dropUnreachedGraces, emitTiedNotes, parseMusicXmlString, parseMxlFiles } from './musicxml.js';
 import type { MusicalScore, TieAtom } from './musicxml.js';
+import type { OmrGeometry } from './omrGeometry.js';
 
 const wrap = (measures: string, extraParts = ''): string => `<?xml version="1.0"?>
 <score-partwise version="4.0">
@@ -2326,5 +2328,331 @@ describe('pitched notes with no usable duration', () => {
         const ignored = `<part id="P2"><measure number="1">${tone('G', '')}</measure></part>`;
         const score = parseMusicXmlString(wrap(bar(tone('C', lasting(1))), ignored));
         expect(score.warnings).toEqual(['multi_part_collapsed']);
+    });
+});
+
+describe('explicit cue notes', () => {
+    const ATTRS_34 =
+        '<attributes><divisions>2</divisions><time><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>';
+    const C5 =
+        '<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>';
+    const CUE_B4 =
+        '<note><cue/><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>';
+    const REST_Q = '<note><rest/><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>';
+    const D5 =
+        '<note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>';
+    const BASS_C3 =
+        '<note><pitch><step>C</step><octave>3</octave></pitch><duration>6</duration><voice>2</voice><type>half</type><dot/><staff>2</staff></note>';
+
+    const singlePiano = (measures: string): string => `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">${measures}</part>
+</score-partwise>`;
+
+    const bar34 = (upper: string, lower = BASS_C3, { open = '', close = '' } = {}): string =>
+        `<measure number="1">${ATTRS_34}${open}${upper}<backup><duration>6</duration></backup>${lower}${close}</measure>`;
+
+    const mxlOf = (xml: string): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile(
+            'META-INF/container.xml',
+            Buffer.from('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>', 'utf8'),
+        );
+        zip.addFile('score.musicxml', Buffer.from(xml, 'utf8'));
+        return zip.toBuffer();
+    };
+
+    const syntheticGeometry: OmrGeometry = {
+        openingPickupSuspect: false,
+        sheets: [
+            {
+                pageIndex: 0,
+                widthPx: 1000,
+                heightPx: 1400,
+                systems: [
+                    {
+                        y0: 0.1,
+                        y1: 0.3,
+                        staves: [
+                            { y0: 0.1, y1: 0.18 },
+                            { y0: 0.22, y1: 0.3 },
+                        ],
+                        stacks: [
+                            {
+                                x0: 0.1,
+                                x1: 0.9,
+                                slots: [
+                                    { x: 0.2, t: 0 },
+                                    { x: 0.5, t: 480 },
+                                    { x: 0.8, t: 960 },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+
+    const cueXml = singlePiano(bar34(C5 + CUE_B4 + D5));
+    const restXml = singlePiano(bar34(C5 + REST_Q + D5));
+
+    it('keeps a timed explicit cue silent while preserving bar length, next attack and bass hold', () => {
+        const score = buildScoreData(parseMusicXmlString(cueXml), syntheticGeometry);
+        expect(score.notes.some((n) => n.p === 71)).toBe(false);
+        expect(score.notes).toEqual([
+            { t: 0, d: plain(480), p: 72, h: 0 },
+            { t: 0, d: plain(1440), p: 48, h: 1 },
+            { t: 960, d: plain(480), p: 74, h: 0 },
+        ]);
+        expect(score.measures).toEqual([
+            {
+                n: 1,
+                tick: 0,
+                dTicks: 1440,
+                srcIndex: 0,
+                page: 0,
+                sys: 0,
+                x0: 0.1,
+                x1: 0.9,
+                sl: [
+                    { x: 0.2, t: 0 },
+                    { x: 0.5, t: 480 },
+                    { x: 0.8, t: 960 },
+                ],
+            },
+        ]);
+        expect(score.timeSignatures).toEqual([{ tick: 0, num: 3, den: 4 }]);
+        expect(score.warnings).toEqual([]);
+    });
+
+    it.each<[string, (xml: string) => unknown]>([
+        ['parseMusicXmlString', (xml) => parseMusicXmlString(xml)],
+        ['parseMxlFiles', (xml) => parseMxlFiles([mxlOf(xml)])],
+        ['buildScoreData with geometry', (xml) => buildScoreData(parseMusicXmlString(xml), syntheticGeometry)],
+    ])('matches the rest equivalent through %s', (_label, run) => {
+        expect(run(cueXml)).toStrictEqual(run(restXml));
+    });
+
+    it.each<[string, string, string]>([
+        [
+            'tie start, staccato, slur start and fermata into a same-pitch real note',
+            singlePiano(
+                bar34(
+                    C5 +
+                        '<note><cue/><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><tie type="start"/><voice>1</voice><staff>1</staff><notations><articulations><staccato/></articulations><slur type="start"/><fermata/></notations></note>' +
+                        '<note><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><tie type="stop"/><voice>1</voice><staff>1</staff></note>',
+                ),
+            ),
+            singlePiano(
+                bar34(
+                    C5 +
+                        REST_Q +
+                        '<note><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><tie type="stop"/><voice>1</voice><staff>1</staff></note>',
+                ),
+            ),
+        ],
+        [
+            'slur stop inside a real slur',
+            singlePiano(
+                bar34(
+                    C5.replace('</note>', '<notations><slur type="start"/></notations></note>') +
+                        CUE_B4.replace('</note>', '<notations><slur type="stop"/></notations></note>') +
+                        D5.replace('</note>', '<notations><slur type="stop"/></notations></note>'),
+                ),
+            ),
+            singlePiano(
+                bar34(
+                    C5.replace('</note>', '<notations><slur type="start"/></notations></note>') +
+                        REST_Q +
+                        D5.replace('</note>', '<notations><slur type="stop"/></notations></note>'),
+                ),
+            ),
+        ],
+        [
+            'cue chord members, extra voice backup and bass cue',
+            singlePiano(
+                bar34(
+                    C5 +
+                        CUE_B4 +
+                        '<note><cue/><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><staff>1</staff></note>' +
+                        D5 +
+                        '<backup><duration>6</duration></backup>' +
+                        '<note><cue/><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>3</voice><staff>1</staff></note>' +
+                        '<note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><voice>3</voice><staff>1</staff></note>',
+                    '<note><cue/><pitch><step>G</step><octave>2</octave></pitch><duration>2</duration><voice>2</voice><staff>2</staff></note>' +
+                        '<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>',
+                ),
+            ),
+            singlePiano(
+                bar34(
+                    C5 +
+                        REST_Q +
+                        D5 +
+                        '<backup><duration>6</duration></backup>' +
+                        '<note><rest/><duration>4</duration><voice>3</voice><staff>1</staff></note>' +
+                        '<note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><voice>3</voice><staff>1</staff></note>',
+                    '<note><rest/><duration>2</duration><voice>2</voice><staff>2</staff></note>' +
+                        '<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>',
+                ),
+            ),
+        ],
+        [
+            'grace cues before a real note and at the end of a bar',
+            singlePiano(
+                bar34(
+                    C5 +
+                        '<note><grace/><cue/><pitch><step>A</step><octave>4</octave></pitch><voice>1</voice><staff>1</staff></note>' +
+                        REST_Q +
+                        D5 +
+                        '<note><grace/><cue/><pitch><step>E</step><octave>5</octave></pitch><voice>1</voice><staff>1</staff></note>',
+                ),
+            ),
+            restXml,
+        ],
+    ])('matches rest/silent equivalent for %s', (_label, withCue, expected) => {
+        const parsed = parseMusicXmlString(withCue);
+        const baseline = parseMusicXmlString(expected);
+        expect(parsed).toStrictEqual(baseline);
+        expect(parsed.holds).toEqual([]);
+        expect(parsed.warnings).not.toContain('grace_notes_skipped');
+    });
+
+    it('preserves onsets in both hands across repeat passes', () => {
+        const open = '<barline location="left"><repeat direction="forward"/></barline>';
+        const close = '<barline location="right"><repeat direction="backward"/></barline>';
+        const cueRepeat = buildScoreData(
+            parseMusicXmlString(singlePiano(bar34(C5 + CUE_B4 + D5, BASS_C3, { open, close }))),
+            null,
+        );
+        const restRepeat = buildScoreData(
+            parseMusicXmlString(singlePiano(bar34(C5 + REST_Q + D5, BASS_C3, { open, close }))),
+            null,
+        );
+
+        expect(cueRepeat).toStrictEqual(restRepeat);
+        expect(cueRepeat.warnings).toContain('repeats_unrolled');
+        expect(cueRepeat.notes).toEqual([
+            { t: 0, d: plain(480), p: 72, h: 0 },
+            { t: 0, d: plain(1440), p: 48, h: 1 },
+            { t: 960, d: plain(480), p: 74, h: 0 },
+            { t: 1440, d: plain(480), p: 72, h: 0 },
+            { t: 1440, d: plain(1440), p: 48, h: 1 },
+            { t: 2400, d: plain(480), p: 74, h: 0 },
+        ]);
+    });
+
+    it.each<[string, string, Array<{ t: number; p: number; h: 0 | 1 }>]>([
+        [
+            'ordinary small note with type size="cue" still sounds',
+            singlePiano(
+                bar34(
+                    C5 +
+                        '<note><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type size="cue">quarter</type><notehead size="cue">normal</notehead><staff>1</staff></note>' +
+                        D5,
+                ),
+            ),
+            [
+                { t: 0, p: 72, h: 0 },
+                { t: 0, p: 48, h: 1 },
+                { t: 480, p: 71, h: 0 },
+                { t: 960, p: 74, h: 0 },
+            ],
+        ],
+        [
+            'full-size explicit cue stays silent',
+            singlePiano(
+                bar34(
+                    C5 +
+                        '<note><cue/><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type size="full">quarter</type><staff>1</staff></note>' +
+                        D5,
+                ),
+            ),
+            [
+                { t: 0, p: 72, h: 0 },
+                { t: 0, p: 48, h: 1 },
+                { t: 960, p: 74, h: 0 },
+            ],
+        ],
+        [
+            'ordinary grace note still crushes before its main note',
+            singlePiano(
+                bar34(
+                    C5 +
+                        REST_Q +
+                        '<note><grace/><pitch><step>C</step><octave>5</octave></pitch><voice>1</voice><staff>1</staff></note>' +
+                        D5,
+                ),
+            ),
+            [
+                { t: 0, p: 72, h: 0 },
+                { t: 0, p: 48, h: 1 },
+                { t: 850, p: 72, h: 0 },
+                { t: 960, p: 74, h: 0 },
+            ],
+        ],
+        [
+            'real chord attack still sounds alongside a cue',
+            singlePiano(
+                bar34(
+                    C5 +
+                        '<note><chord/><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><staff>1</staff></note>' +
+                        CUE_B4 +
+                        D5,
+                ),
+            ),
+            [
+                { t: 0, p: 72, h: 0 },
+                { t: 0, p: 76, h: 0 },
+                { t: 0, p: 48, h: 1 },
+                { t: 960, p: 74, h: 0 },
+            ],
+        ],
+    ])('preserves non-cue semantics: %s', (_label, xml, expectedAttacks) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map(({ t, p, h }) => ({ t, p, h }))).toEqual(expectedAttacks);
+    });
+
+    it('fails safely through noStavesFound when no playable notes remain', () => {
+        const allCueXml = singlePiano(
+            bar34(
+                CUE_B4.repeat(3),
+                '<note><cue/><pitch><step>C</step><octave>3</octave></pitch><duration>6</duration><voice>2</voice><staff>2</staff></note>',
+            ),
+        );
+        const parsed = parseMusicXmlString(allCueXml);
+        expect(parsed.notes).toEqual([]);
+        expect(() => buildScoreData(parsed, null)).toThrow(
+            new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
+        );
+    });
+
+    it('keeps a higher-ranked cue-only piano part selected and silent without falling back to another part', () => {
+        const xml = `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Piano</part-name></score-part>
+    <score-part id="P2"><part-name>Voice</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    ${bar34(
+        CUE_B4.repeat(3),
+        '<note><cue/><pitch><step>C</step><octave>3</octave></pitch><duration>6</duration><voice>2</voice><staff>2</staff></note>',
+    )}
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>2</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>6</duration><voice>1</voice></note>
+    </measure>
+  </part>
+</score-partwise>`;
+        const parsed = parseMusicXmlString(xml);
+        expect(parsed.warnings).toContain('multi_part_collapsed');
+        expect(parsed.notes).toEqual([]);
+        expect(() => buildScoreData(parsed, null)).toThrow(
+            new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
+        );
     });
 });
