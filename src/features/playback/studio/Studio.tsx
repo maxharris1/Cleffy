@@ -28,8 +28,16 @@ import { useViewerStore, type PlaybackStatus } from '@/state/store';
 import { HAND_LH, HAND_RH, type ScoreData } from '@/types/scoreData';
 import { ArrowLeftIcon } from '@/ui/icons';
 
-export interface StudioGuideProps {
+interface StudioFrame {
     readonly snapshot: StudioSnapshot;
+    /** Elapsed score time at `bpm`. Keeps counting through a fermata, where `snapshot.tick` stands still. */
+    readonly elapsedSeconds: number;
+    /** Practice BPM that `elapsedSeconds` is measured at. */
+    readonly bpm: number;
+}
+
+/** The frame's three values describe the same instant. */
+export interface StudioGuideProps extends StudioFrame {
     readonly pitchRange: StudioPitchRange | null;
     readonly muteRH: boolean;
     readonly muteLH: boolean;
@@ -170,14 +178,24 @@ const OnMount = ({ onMount }: { onMount: () => void }) => {
     return null;
 };
 
-const engineSnapshot = (score: ScoreData, engine: PlaybackEngine | null) =>
-    studioSnapshotAt(
-        score,
-        engine?.getPositionTicks() ?? 0,
-        score.ticksPerQuarter * LOOKAHEAD_QUARTERS,
-        engine?.getLoop(),
-        engine?.getAudibleFromTick(),
-    );
+const engineFrame = (score: ScoreData, engine: PlaybackEngine | null): StudioFrame => {
+    const { tick, seconds, bpm } = engine?.getPosition() ?? {
+        tick: 0,
+        seconds: 0,
+        bpm: useViewerStore.getState().bpm,
+    };
+    return {
+        snapshot: studioSnapshotAt(
+            score,
+            tick,
+            score.ticksPerQuarter * LOOKAHEAD_QUARTERS,
+            engine?.getLoop(),
+            engine?.getAudibleFromTick(),
+        ),
+        elapsedSeconds: seconds,
+        bpm,
+    };
+};
 
 export const Studio = ({
     score,
@@ -209,17 +227,18 @@ export const Studio = ({
     const waitingForPause = pianoMode === 'queued' && busy;
     const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
     const Guide = guide ?? openPiano ?? PitchHandReadout;
-    const [snapshot, setSnapshot] = useState(() => engineSnapshot(score, getEngine()));
+    const [sample, setSample] = useState(() => engineFrame(score, getEngine()));
     const [sampledBusy, setSampledBusy] = useState(busy);
     if (busy !== sampledBusy) {
         setSampledBusy(busy);
         if (!busy) {
-            setSnapshot(engineSnapshot(score, getEngine()));
+            setSample(engineFrame(score, getEngine()));
         }
     }
+    const { snapshot } = sample;
     const pageStatic = snapshot.performedIndex >= 0 && snapshot.pageAnchor === null;
     const guideProps: StudioGuideProps = {
-        snapshot,
+        ...sample,
         pitchRange: studioPitchRange(score),
         muteRH,
         muteLH,
@@ -257,10 +276,11 @@ export const Studio = ({
         let disposed = false;
         const draw = () => {
             frame = null;
-            const next = engineSnapshot(score, getEngine());
-            setSnapshot(next);
+            const next = engineFrame(score, getEngine());
+            setSample(next);
             const { currentMeasureIndex, playbackStatus, setCurrentMeasureIndex } = useViewerStore.getState();
-            const measureIndex = next.performedIndex >= 0 ? next.performedIndex : null;
+            const { performedIndex } = next.snapshot;
+            const measureIndex = performedIndex >= 0 ? performedIndex : null;
             if (measureIndex !== currentMeasureIndex) {
                 setCurrentMeasureIndex(measureIndex);
             }
@@ -278,7 +298,8 @@ export const Studio = ({
             if (
                 state.playbackStatus !== prev.playbackStatus ||
                 state.playheadEpoch !== prev.playheadEpoch ||
-                state.loopRange !== prev.loopRange
+                state.loopRange !== prev.loopRange ||
+                state.bpm !== prev.bpm
             ) {
                 wake();
             }
