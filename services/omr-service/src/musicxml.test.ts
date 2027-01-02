@@ -423,6 +423,96 @@ describe('voices sharing a key', () => {
     });
 });
 
+describe('ties written out of time order', () => {
+    const START = '<tie type="start"/>';
+    const STOP = '<tie type="stop"/>';
+    const attributes = `<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>`;
+    const d4 = (voice: number, tie = '', dur = 1): string =>
+        `<note><pitch><step>D</step><octave>4</octave></pitch><duration>${dur}</duration>${tie}<voice>${voice}</voice><staff>1</staff></note>`;
+    const rest = (voice: number, dur: number): string =>
+        `<note><rest/><duration>${dur}</duration><voice>${voice}</voice><staff>1</staff></note>`;
+    const repeated = (music: string): string =>
+        `<barline location="left"><repeat direction="forward"/></barline>${music}
+         <barline location="right"><repeat direction="backward"/></barline>`;
+    const bar = (voices: readonly string[]): string => voices.join('<backup><duration>4</duration></backup>');
+    const attack = (t: number, notated: number) => ({ t, d: plain(notated), p: 62, h: 0 });
+
+    const source = d4(1, START) + rest(1, 2) + d4(1);
+    const continuation = rest(2, 1) + d4(2, STOP) + rest(2, 2);
+
+    it.each([
+        ['continues a tie into another voice', source, continuation, [attack(0, 960), attack(1440, 480)]],
+        [
+            'closes a tie that its own voice strikes over as another voice stops it',
+            d4(1, START) + d4(1) + rest(1, 2),
+            continuation,
+            [attack(0, 480), attack(480, 480), attack(480, 480)],
+        ],
+        [
+            'keeps a tie for its own voice to stop after a gap',
+            d4(1, START) + rest(1, 1) + d4(1, STOP) + rest(1, 1),
+            continuation,
+            [attack(0, 960), attack(480, 480)],
+        ],
+    ] as const)('%s in either voice order, on every pass', (_, first, second, expected) => {
+        for (const voices of [
+            [first, second],
+            [second, first],
+        ]) {
+            const once = parseMusicXmlString(wrap(`<measure number="1">${attributes}${bar(voices)}</measure>`));
+            expect(once.notes).toStrictEqual(expected);
+            expect(once.openTiesAtEnd).toBe(0);
+            expect(buildScoreData(once, null).notes).toStrictEqual(expected);
+
+            const twice = parseMusicXmlString(
+                wrap(`<measure number="1">${attributes}${repeated(bar(voices))}</measure>`),
+            );
+            expect(buildScoreData(twice, null).notes).toStrictEqual([
+                ...expected,
+                ...expected.map((n) => ({ ...n, t: n.t + 1920 })),
+            ]);
+        }
+    });
+
+    it('keeps the printed order of the bar', () => {
+        const score = parseMusicXmlString(
+            wrap(`<measure number="1">${attributes}${bar([continuation, source])}</measure>`),
+        );
+        expect(score.measureTies?.[0]?.atoms.map((a) => [a.voice, a.rel])).toEqual([
+            ['2', 480],
+            ['1', 0],
+            ['1', 1440],
+        ]);
+    });
+
+    it.each([
+        ['starts', d4(3, START) + rest(3, 3), 2],
+        ['stops', rest(3, 1) + d4(3, STOP) + rest(3, 2), 1],
+    ] as const)('leaves competing %s in document order', (_, rival, open) => {
+        const score = parseMusicXmlString(
+            wrap(`<measure number="1">${attributes}${bar([continuation, rival, source])}</measure>`),
+        );
+        expect(score.notes.filter((n) => n.t < 1440)).toHaveLength(3);
+        expect(score.openTiesAtEnd).toBe(open);
+    });
+
+    it('fits grace notes after the latest note of its voice, however the bar is written', () => {
+        const voice1 = (step: string, duration: number): string => note(step, 4, duration);
+        const early = voice1('E', 1) + '<forward><duration>15</duration></forward>';
+        const late = '<forward><duration>15</duration></forward>' + voice1('F', 1);
+        const grace = '<note><grace/><pitch><step>B</step><octave>4</octave></pitch><voice>1</voice></note>';
+        const graceOf = (halves: readonly string[]) =>
+            parseMusicXmlString(
+                wrap(
+                    `<measure number="1">${ATTRS_44}${halves.join('<backup><duration>16</duration></backup>')}</measure>
+                     <measure number="2">${grace}${grace}${voice1('C', 16)}</measure>`,
+                ),
+            ).notes.find((n) => n.p === 71);
+        expect(graceOf([late, early])).toStrictEqual(graceOf([early, late]));
+        expect(graceOf([late, early])).toMatchObject({ t: 1840, d: 40 });
+    });
+});
+
 /**
  * Dynamics. `divisions=4`, so a duration unit is a 16th (120 ticks) and a bar
  * of 4/4 is 1920. Staff 1 is the right hand (h=0), staff 2 the left (h=1).
