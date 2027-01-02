@@ -1289,6 +1289,13 @@ Leave `VITE_FEATURE_PLAYALONG`, `VITE_FEATURE_FINGERING`,
 `0`) until those features ship. Security headers are set in `vercel.json`.
 See §6 for the CSP smoke test.
 
+**Preview builds are skipped when nothing the site uses changed**
+(`scripts/ci/vercel-ignore.mjs`). The commit's Vercel status then reads
+"Canceled by Ignored Build Step" and `dev.cleffy.io` keeps the last commit that
+was built. Production always builds. After changing a Preview variable, redeploy
+the branch's latest deployment with **Use project's Ignore Build Step**
+unticked; a docs-only push does not pick the new value up.
+
 ## 5. A separate dev Supabase backend — done
 
 `dev.cleffy.io` runs on its own Supabase project: the persistent branch **`dev`**
