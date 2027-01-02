@@ -3017,6 +3017,122 @@ describe('tempo edit while a chord attack is under way', () => {
             expect(clicksAfter(ctx, 2)).toEqual(near(...[0, 1, 2, 3, 4].map((beats) => beat + beats)));
         });
 
+        describe('when voices that started late are heard around the return', () => {
+            const note = (p: number, t: number, d = 240) => ({ p, t, d, h: p < 60 ? (1 as const) : (0 as const) });
+            const spokenAfter = (ctx: MockContext, time: number) =>
+                started(ctx.sources, ctx.currentTime)
+                    .map((source) => ({
+                        pitch: pitchOf(source),
+                        time: (source.startedAt ?? NaN) + (LAG[pitchOf(source)] ?? 0),
+                        releasedAt: source.output?.gain.targets.find(({ target }) => target === 0)?.time ?? Infinity,
+                    }))
+                    .filter((voice) => voice.time > time && voice.releasedAt > voice.time)
+                    .map((voice) => [voice.pitch, voice.time] as const)
+                    .sort(([a, at], [b, bt]) => (Math.abs(at - bt) < 1e-6 ? a - b : at - bt));
+            const dragTempo = async (notes: typeof tinyScore.notes, edit: number) => {
+                const made = await playTo(5.955, { bpm: 40, loop: LOOP, notes });
+                made.engine.setBpm(240);
+                made.ctx.currentTime = edit;
+                made.engine.setBpm(60);
+                return made;
+            };
+            const stallBeforeReturn = async (notes: typeof tinyScore.notes) => {
+                const made = await playTo(1.95, { bpm: 120, loop: LOOP, notes });
+                made.ctx.currentTime = 2.065;
+                await vi.advanceTimersByTimeAsync(25);
+                return made;
+            };
+            const LATE_LAST_CHORD = [note(57, 0), note(60, 0), note(63, 1915, 5), note(66, 1915, 5)];
+
+            it('strikes the notes still waiting before the return no later than its downbeat', async () => {
+                const notes = [note(51, 0), note(48, 1915), note(63, 1915), note(72, 1918)];
+                const { ctx, engine } = await dragTempo(notes, 5.967);
+                expect(cursorAt(ctx, engine, [5.9758, 5.97584])).toEqual([1915, expect.closeTo(0, 1)]);
+                await runTo(ctx, 6.05);
+
+                expect(spokenAfter(ctx, 5.9)).toEqual([...at(5.97583, [48, 51, 72]), ...at(5.98, [63])]);
+                expect(clicksAfter(ctx, 5.9)).toEqual(near(5.97583));
+            });
+
+            it.each([
+                { when: 'before the return', edit: 2.075 },
+                { when: 'on the return', edit: 2.083 - 5e-10 },
+                { when: 'between the return and the late voice', edit: 2.084 },
+            ])('keeps the last chord through a second tempo change $when', async ({ edit }) => {
+                const { ctx, engine } = await stallBeforeReturn(LATE_LAST_CHORD);
+                ctx.currentTime = 2.067;
+                engine.setBpm(60);
+                ctx.currentTime = edit;
+                engine.setBpm(120);
+                await runTo(ctx, 2.15);
+
+                expect(spokenAfter(ctx, 2)).toEqual([...at(2.083, [57, 60, 66]), ...at(2.09, [63])]);
+                expect(clicksAfter(ctx, 2)).toEqual(near(2.083));
+            });
+
+            it.each([
+                { name: 'cleared', loop: null },
+                { name: 'extended', loop: { startTick: 0, endTick: 3840 } },
+            ])('plays the last chord, then the next beat, when the loop is $name', async ({ loop }) => {
+                const { ctx, engine } = await stallBeforeReturn([...LATE_LAST_CHORD, note(72, 1920), note(75, 1921)]);
+                ctx.currentTime = 2.067;
+                engine.setBpm(60);
+                ctx.currentTime = 2.068;
+                engine.setLoop(loop);
+                await runTo(ctx, 2.15);
+
+                expect(spokenAfter(ctx, 2.0831)).toEqual([...at(2.09, [63, 66, 72]), ...at(2.09208, [75])]);
+                expect(clicksAfter(ctx, 2)).toEqual(near(2.09));
+            });
+
+            it.each([
+                { when: 'once', edits: [] },
+                { when: 'again before the downbeat', edits: [5.979] },
+                { when: 'again on both sides of the downbeat', edits: [5.979, 5.981] },
+            ])('strikes the opening once and in order when the tempo changes $when', async ({ edits }) => {
+                const { ctx, engine } = await dragTempo([note(63, 0), note(51, 5), note(72, 5)], 5.97);
+                for (const edit of edits) {
+                    ctx.currentTime = edit;
+                    engine.setBpm(120);
+                }
+                await runTo(ctx, 6.03);
+
+                expect(spokenAfter(ctx, 5.95)).toEqual([...at(5.97844, [51]), ...at(5.98, [63]), ...at(5.9826, [72])]);
+                expect(clicksAfter(ctx, 5.95)).toEqual(near(5.98));
+            });
+
+            it('returns the cursor to the loop start when a later note is heard before the downbeat', async () => {
+                const { ctx, engine } = await dragTempo([note(63, 0), note(51, 5), note(72, 5)], 5.97);
+                expect(cursorAt(ctx, engine, [5.9799, 5.98, 5.981])).toEqual(ticksNear(1920, 0, 1.92));
+            });
+
+            it('returns the cursor to the loop start and keeps the notes after it in order', async () => {
+                const notes = [note(63, 0), note(72, 6), note(75, 18), note(69, 20), note(66, 30)];
+                const { ctx, engine } = await dragTempo(notes, 5.965);
+                expect(cursorAt(ctx, engine, [5.98, 5.982])).toEqual(ticksNear(0, 3.84));
+                await runTo(ctx, 6.03);
+
+                expect(spokenAfter(ctx, 5.95)).toEqual([
+                    ...at(5.98, [63]),
+                    ...at(5.98313, [72]),
+                    ...at(5.98625, [69, 75]),
+                    ...at(5.98625 + 10 / 480, [66]),
+                ]);
+            });
+
+            it('pauses on the late downbeat and resumes with every opening note', async () => {
+                const notes = [note(63, 0), note(72, 6), note(69, 20)];
+                const { ctx, engine } = await dragTempo(notes, 5.965);
+                ctx.currentTime = 5.98;
+                engine.pause();
+                expect(engine.getPositionTicks()).toBeCloseTo(0, 4);
+                await runTo(ctx, 6.5);
+                await engine.play();
+                await runTo(ctx, 6.7);
+                expect(spokenAfter(ctx, 6.5).map(([pitch]) => pitch)).toEqual([63, 72, 69]);
+            });
+        });
+
         it('releases a held note at the return and leaves out the note on the loop end', async () => {
             const notes = [
                 ...pair(0),

@@ -146,6 +146,8 @@ const earlyKey = (loopPass: number, noteIndex: number): string => `${loopPass}:$
 
 const latestOf = (attacks: StartedAttack[]): number => Math.max(...attacks.map(({ at }) => at));
 
+const earliestOf = (attacks: StartedAttack[]): number => Math.min(...attacks.map(({ at }) => at));
+
 interface ActiveNote {
     source: AudioBufferSourceLike;
     gain: GainNodeLike;
@@ -558,6 +560,9 @@ export class PlaybackEngine {
                 this.cancelClicks('metronome', now);
             }
             this.withdrawUpcomingNotes(now, positionNow);
+            if (previous && previous.endTick !== next?.endTick) {
+                this.bridgePastReturn(previous.endTick, now);
+            }
             if (previous && this.loop && this.loop.endTick > positionNow) {
                 this.releaseAtEarlierReturn(previous.endTick, this.loop.endTick, now);
             }
@@ -754,7 +759,11 @@ export class PlaybackEngine {
             const reached = attacks.filter((attack) => attack.tick <= tick);
             const own = reached.at(-1);
             // A started tick keeps its own time, so its other voices and click join what is already sounding.
-            return own?.tick === tick ? own.at : Math.max(this.timeOfTick(tick, from), latestOf(reached));
+            if (own?.tick === tick) {
+                return own.at;
+            }
+            const later = attacks.filter((attack) => attack.tick > tick);
+            return Math.max(Math.min(this.timeOfTick(tick, from), earliestOf(later)), latestOf(reached));
         }
         return anchor.ctxTime + (secondsAtTick(anchor.map, tick) - anchor.baseSeconds);
     }
@@ -868,16 +877,38 @@ export class PlaybackEngine {
         }
         const { endTick } = this.loop;
         const returnAt = returning.find(({ tick }) => tick === startTick)?.at ?? this.timeOfTick(startTick, pending);
+        // The return separates the passes: nothing still waiting on either side may cross it.
+        const closing = attacks.map(({ tick, at }) => ({ tick, at: Math.min(at, returnAt) }));
+        const entry = pending.bridge ? pending : { ...pending, ctxTime: returnAt };
+        const opening = returning.reduceRight<StartedAttack[]>((later, { tick, at }) => {
+            const due = Math.min(this.timeOfTick(tick, entry), earliestOf(later));
+            return [{ tick, at: at > returnAt ? at : due }, ...later];
+        }, []);
         const startedReturn =
             last.tick > startTick
                 ? {
-                      ...this.returnAnchorAt(last.tick, latestOf(returning)),
-                      bridge: { from: pending, attacks: returning },
+                      ...this.returnAnchorAt(last.tick, latestOf(opening)),
+                      bridge: { from: entry, attacks: opening },
                   }
                 : undefined;
         return {
             ...this.anchorAt(endTick, returnAt),
-            bridge: { from: this.anchor, attacks: [...attacks, { tick: endTick, at: returnAt }], startedReturn },
+            bridge: { from: this.anchor, attacks: [...closing, { tick: endTick, at: returnAt }], startedReturn },
+        };
+    }
+
+    /** Without a return at `endTick`, the music there follows the attacks still to be heard before it. */
+    private bridgePastReturn(endTick: number, now: number): void {
+        const { bridge, tick, ctxTime } = this.anchor;
+        if (!bridge || tick !== endTick) {
+            return;
+        }
+        const attacks = this.startedAttacks(this.loopPass, this.anchorInForce(now).tick);
+        const at = Math.max(ctxTime, latestOf(attacks));
+        this.anchor = {
+            ...this.anchor,
+            ctxTime: at,
+            bridge: { from: bridge.from, attacks: [...attacks, { tick, at }] },
         };
     }
 
@@ -961,7 +992,8 @@ export class PlaybackEngine {
         for (const entry of this.active) {
             // While the cursor waits for a late attack, a later tick may already have been heard.
             const queuedAgain = entry.loopPass === this.loopPass && entry.noteIndex >= next;
-            if (entry.beatAt <= now && !queuedAgain) {
+            const passEnded = entry.loopPass < this.loopPass;
+            if (passEnded || (entry.beatAt <= now && !queuedAgain)) {
                 continue;
             }
             if (entry.soundAt <= now) {
