@@ -23,7 +23,7 @@ export interface ScoreAnalysisStatusRow {
  * still plays, but is missing whatever that bump added, and nothing else in
  * the system ever re-runs it — so the reader has to be offered the choice.
  */
-export const CURRENT_ENGINE_GENERATION = 33;
+export const CURRENT_ENGINE_GENERATION = 35;
 
 const engineGeneration = (engineVersion: string | null): number | null => {
     const match = /\+svc-(\d+)$/.exec(engineVersion ?? '');

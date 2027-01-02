@@ -2446,6 +2446,186 @@ describe('explicit ties across overfull bars', () => {
     });
 });
 
+describe('tie stops that play again', () => {
+    const CODE = 'check_tie_stop';
+    const START = '<tie type="start"/>';
+    const STOP = '<tie type="stop"/>';
+    const attrs = (beats: number, beatType: number): string =>
+        `<attributes><divisions>480</divisions><time><beats>${beats}</beats><beat-type>${beatType}</beat-type></time><staves>1</staves></attributes>`;
+    const TWO_FOUR = attrs(2, 4);
+    const GRAND = TWO_FOUR.replace('<staves>1<', '<staves>2<');
+    const rest = (duration: number): string => `<note><rest/><duration>${duration}</duration><voice>1</voice></note>`;
+    const tone = (
+        step: string,
+        duration: number,
+        { tie = '', octave = 4, voice = 1, staff = 1, chord = '', mark = '' } = {},
+    ): string =>
+        `<note>${chord}<pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>${duration}</duration>${tie}<voice>${voice}</voice><staff>${staff}</staff>${mark}</note>`;
+    const bars = (...inner: string[]): string =>
+        inner.map((music, i) => `<measure number="${i + 1}">${music}</measure>`).join('');
+    const flags = (warnings: readonly string[]): string[] => warnings.filter((code) => code === CODE);
+
+    const stopBar = tone('C', 480, { tie: STOP }) + rest(480);
+    const reproduction = bars(TWO_FOUR + rest(960), stopBar);
+    const severalBars = bars(
+        TWO_FOUR + rest(960),
+        stopBar,
+        tone('E', 480, { tie: STOP }) + tone('E', 480),
+        tone('G', 960, { tie: STOP }),
+    );
+    const held = TWO_FOUR + rest(480) + tone('C', 480, { tie: START });
+
+    it.each([
+        ['with no start', wrap(reproduction), [[960, 60]]],
+        [
+            'in several bars',
+            wrap(severalBars),
+            [
+                [960, 60],
+                [1920, 64],
+                [2400, 64],
+                [2880, 67],
+            ],
+        ],
+        [
+            'after a start on another pitch',
+            wrap(bars(TWO_FOUR + rest(480) + tone('D', 480, { tie: START }), stopBar)),
+            [
+                [480, 62],
+                [960, 60],
+            ],
+        ],
+        [
+            'on one note of a chord',
+            wrap(bars(held, tone('C', 960, { tie: STOP }) + tone('E', 960, { tie: STOP, chord: '<chord/>' }))),
+            [
+                [480, 60],
+                [960, 64],
+            ],
+        ],
+        [
+            'in the second part',
+            wrap(
+                bars(TWO_FOUR + tone('C', 960, { octave: 5 }), tone('D', 960, { octave: 5 })),
+                `<part id="P2">${bars(TWO_FOUR + rest(960), tone('C', 960, { tie: STOP, octave: 3 }))}</part>`,
+            ),
+            [
+                [0, 72],
+                [960, 74],
+                [960, 48],
+            ],
+        ],
+        [
+            'in 5/8',
+            wrap(bars(attrs(5, 8) + rest(1200), tone('C', 720, { tie: STOP }) + tone('D', 480))),
+            [
+                [1200, 60],
+                [1920, 62],
+            ],
+        ],
+        [
+            'beside a sound that rules a da capo out',
+            wrap(bars(TWO_FOUR + rest(960), `<sound dacapo="no"/>${stopBar}`)),
+            [[960, 60]],
+        ],
+    ])('flags a stop %s once', (_, xml, attacks) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map((n) => [n.t, n.p])).toEqual(attacks);
+        expect(flags(score.warnings)).toEqual([CODE]);
+        expect(flags(buildScoreData(score, null).warnings)).toEqual([CODE]);
+    });
+
+    it.each([
+        ['one reattack', reproduction, [{ t: 960, d: plain(480), p: 60, h: 0 }], 1920],
+        [
+            'reattacks in several bars',
+            severalBars.replace(
+                '<measure number="2">',
+                '<measure number="2"><direction><direction-type><dynamics><f/></dynamics></direction-type></direction>',
+            ),
+            [
+                { t: 960, d: plain(480), p: 60, h: 0, v: 0.82 },
+                { t: 1920, d: plain(480), p: 64, h: 0, v: 0.82 },
+                { t: 2400, d: plain(480), p: 64, h: 0, v: 0.82 },
+                { t: 2880, d: plain(960), p: 67, h: 0, v: 0.82 },
+            ],
+            3840,
+        ],
+    ])('only adds the warning to %s', (_, music, notes, totalTicks) => {
+        const score = parseMusicXmlString(wrap(music));
+        for (const read of [score, buildScoreData(score, null)]) {
+            expect(read.notes).toEqual(notes);
+            expect(read.totalTicks).toBe(totalTicks);
+        }
+        expect(score.warnings).toEqual(['single_staff_all_rh', CODE]);
+        expect(buildScoreData(score, null).warnings).toEqual(['single_staff_all_rh', CODE, 'no_geometry']);
+    });
+
+    it.each([
+        ['a matched tie', bars(held, stopBar)],
+        ['a tie that changes voice', bars(held, tone('C', 960, { tie: STOP, voice: 2 }))],
+        [
+            'a tie that changes staff',
+            bars(GRAND + rest(480) + tone('C', 480, { tie: START }), tone('C', 960, { tie: STOP, voice: 5, staff: 2 })),
+        ],
+        ['a start left open', bars(held, rest(960))],
+        [
+            'a tie that is only notated',
+            bars(TWO_FOUR + rest(960), tone('C', 960, { mark: '<notations><tied type="stop"/></notations>' })),
+        ],
+        [
+            'a grace note',
+            bars(
+                TWO_FOUR + rest(960),
+                `<note><grace/><pitch><step>C</step><octave>4</octave></pitch>${STOP}<voice>1</voice></note>${tone('D', 960)}`,
+            ),
+        ],
+        ['a stop in the opening bar, which may continue the page before', bars(TWO_FOUR + stopBar, rest(960))],
+        ['an ordinary repeated pitch', bars(TWO_FOUR + rest(480) + tone('C', 480), tone('C', 960))],
+    ])('stays quiet for %s', (_, music) => {
+        const score = parseMusicXmlString(wrap(music));
+        expect(score.notes.length).toBeGreaterThan(0);
+        expect(flags(score.warnings)).toEqual([]);
+    });
+
+    const direction = (inner: string): string => `<direction><direction-type>${inner}</direction-type></direction>`;
+    const withMark = (mark: string): string => wrap(bars(TWO_FOUR + rest(960), stopBar + mark));
+    it.each([
+        ['a repeat', withMark('<barline location="right"><repeat direction="backward"/></barline>')],
+        ['an ending', withMark('<barline location="right"><ending number="1" type="stop"/></barline>')],
+        [
+            'a measure repeat',
+            withMark(
+                '<attributes><measure-style><measure-repeat type="start">1</measure-repeat></measure-style></attributes>',
+            ),
+        ],
+        ['a segno', withMark(direction('<segno/>'))],
+        ['a coda', withMark(direction('<coda/>'))],
+        ...[
+            'dacapo="yes"',
+            'dalsegno="a"',
+            'segno="a"',
+            'tocoda="a"',
+            'coda="a"',
+            'fine="yes"',
+            'forward-repeat="yes"',
+            'time-only="1"',
+        ].map((jump) => [`a sound with ${jump}`, withMark(`<sound ${jump}/>`)]),
+        ['a tie with time-only', wrap(reproduction.replace(STOP, '<tie type="stop" time-only="1"/>'))],
+        [
+            'a repeat in a part that is not played',
+            wrap(
+                reproduction.replace('<staves>1<', '<staves>2<'),
+                `<part id="P2">${bars(TWO_FOUR + rest(960), `${rest(960)}<barline><repeat direction="backward"/></barline>`)}</part>`,
+            ),
+        ],
+    ])('skips a movement with %s', (_, xml) => {
+        const score = parseMusicXmlString(xml);
+        expect(score.notes.map((n) => [n.t, n.p])).toEqual([[960, 60]]);
+        expect(flags(score.warnings)).toEqual([]);
+    });
+});
+
 describe('pitched notes with no usable duration', () => {
     const CODE = 'missing_duration';
     const PITCH = /<pitch>.*?<\/pitch>/;
@@ -3820,6 +4000,465 @@ describe('played notes read from a damaged pitch or duration', () => {
             } catch (err) {
                 expect((err as JobError).code).toBe(ERROR_CODES.musicXmlParseFailed);
             }
+        }
+    });
+});
+
+describe('pitched notes whose written pitch fails MIDI conversion', () => {
+    const CODE = 'dropped_pitch';
+    const ATTRS_58 =
+        '<attributes><divisions>4</divisions><time><beats>5</beats><beat-type>8</beat-type></time><staves>2</staves></attributes>';
+
+    const singlePiano = (measures: string, extraParts = ''): string => `<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part>${extraParts ? '<score-part id="P2"><part-name>Violin</part-name></score-part>' : ''}</part-list>
+  <part id="P1">${measures}</part>${extraParts}
+</score-partwise>`;
+
+    const pitchOf = (step: string, octave: number, extra = ''): string =>
+        `<pitch><step>${step}</step>${extra}<octave>${octave}</octave></pitch>`;
+
+    const tone = (
+        body: string,
+        duration: number | string,
+        { voice = 1, staff = 1, mark = '', extra = '' } = {},
+    ): string =>
+        `<note>${mark}${body}${duration === '' ? '' : `<duration>${duration}</duration>`}<voice>${voice}</voice><staff>${staff}</staff>${extra}</note>`;
+
+    const bar58 = (upper: string, lower?: string, { number = 1, withAttrs = true } = {}): string => {
+        const bass =
+            lower ??
+            tone(pitchOf('C', 3), 6, { voice: 2, staff: 2 }) + tone(pitchOf('G', 3), 4, { voice: 2, staff: 2 });
+        return `<measure number="${number}">${withAttrs ? ATTRS_58 : ''}${upper}<backup><duration>10</duration></backup>${bass}</measure>`;
+    };
+
+    const mxl = (xml: string): Buffer => {
+        const zip = new AdmZip();
+        zip.addFile(
+            'META-INF/container.xml',
+            Buffer.from('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>', 'utf8'),
+        );
+        zip.addFile('score.musicxml', Buffer.from(xml, 'utf8'));
+        return zip.toBuffer();
+    };
+
+    const makeGeometry = (stacks: OmrGeometry['sheets'][number]['systems'][number]['stacks']): OmrGeometry => ({
+        openingPickupSuspect: false,
+        sheets: [
+            {
+                pageIndex: 0,
+                widthPx: 1000,
+                heightPx: 1400,
+                systems: [
+                    {
+                        y0: 0.1,
+                        y1: 0.3,
+                        staves: [
+                            { y0: 0.1, y1: 0.18 },
+                            { y0: 0.22, y1: 0.3 },
+                        ],
+                        stacks,
+                    },
+                ],
+            },
+        ],
+    });
+
+    const oneBarGeometry = makeGeometry([
+        {
+            x0: 0.1,
+            x1: 0.9,
+            slots: [
+                { x: 0.15, t: 0 },
+                { x: 0.4, t: 240 },
+                { x: 0.7, t: 720 },
+            ],
+        },
+    ]);
+
+    const twoBarGeometry = makeGeometry([
+        {
+            x0: 0.1,
+            x1: 0.5,
+            slots: [
+                { x: 0.15, t: 0 },
+                { x: 0.35, t: 720 },
+            ],
+        },
+        {
+            x0: 0.5,
+            x1: 0.9,
+            slots: [
+                { x: 0.55, t: 0 },
+                { x: 0.75, t: 720 },
+            ],
+        },
+    ]);
+
+    const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
+    const unflagged = <T extends { warnings: string[] }>(score: T): T => ({
+        ...score,
+        warnings: score.warnings.filter((code) => code !== CODE),
+    });
+
+    const readers: [string, (xml: string) => MusicalScore][] = [
+        ['XML', parseMusicXmlString],
+        ['MXL', (xml) => parseMxlFiles([mxl(xml)])],
+    ];
+
+    const expectMatchesRestTwin = (damagedXml: string, twinXml: string, geometry: OmrGeometry | null): void => {
+        for (const [, read] of readers) {
+            const score = read(damagedXml);
+            const expected = read(twinXml);
+            expect(flags(score.warnings)).toEqual([CODE]);
+            expect(flags(expected.warnings)).toEqual([]);
+            expect(unflagged(score)).toStrictEqual(expected);
+
+            const built = buildScoreData(score, geometry);
+            const expectedBuilt = buildScoreData(expected, geometry);
+            expect(scoreDataSchema.parse(built).warnings).toContain(CODE);
+            expect(flags(built.warnings)).toEqual([CODE]);
+            expect(flags(expectedBuilt.warnings)).toEqual([]);
+            expect(unflagged(built)).toStrictEqual(expectedBuilt);
+        }
+    };
+
+    const reproXml = singlePiano(
+        bar58(tone(pitchOf('C', 5), 2) + tone('<pitch><octave>4</octave></pitch>', 4) + tone(pitchOf('E', 5), 4)),
+    );
+    const reproRestTwin = singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone('<rest/>', 4) + tone(pitchOf('E', 5), 4)));
+
+    it('warns dropped_pitch on the 5/8 two-staff repro and matches its rest twin with geometry in XML and MXL', () => {
+        for (const [, read] of readers) {
+            const score = read(reproXml);
+            expect(score.notes).toHaveLength(4);
+            expect(score.notes.filter((n) => n.h === 0).at(-1)).toMatchObject({ t: 720, p: 76, h: 0 });
+            expect(score.warnings).toEqual([CODE]);
+        }
+        expectMatchesRestTwin(reproXml, reproRestTwin, oneBarGeometry);
+    });
+
+    it.each<[string, string]>([
+        ['empty self-closing pitch', '<pitch/>'],
+        ['empty pitch element', '<pitch></pitch>'],
+        ['missing step', '<pitch><octave>4</octave></pitch>'],
+        ['empty step', '<pitch><step/><octave>4</octave></pitch>'],
+        ['whitespace-only step', '<pitch><step>   </step><octave>4</octave></pitch>'],
+        ['unknown step', '<pitch><step>H</step><octave>4</octave></pitch>'],
+        ['missing octave', '<pitch><step>C</step></pitch>'],
+        ['empty octave', '<pitch><step>C</step><octave/></pitch>'],
+        ['non-integer octave', '<pitch><step>C</step><octave>four</octave></pitch>'],
+        ['non-numeric alter', '<pitch><step>C</step><alter>sharp</alter><octave>4</octave></pitch>'],
+        ['out-of-range high B9', '<pitch><step>B</step><octave>9</octave></pitch>'],
+        ['out-of-range high G#9', '<pitch><step>G</step><alter>1</alter><octave>9</octave></pitch>'],
+        ['out-of-range low C-2', '<pitch><step>C</step><octave>-2</octave></pitch>'],
+        ['out-of-range low Cb-1', '<pitch><step>C</step><alter>-1</alter><octave>-1</octave></pitch>'],
+    ])('adds dropped_pitch and matches the rest twin for %s', (_, badPitch) => {
+        const damagedXml = singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone(badPitch, 4) + tone(pitchOf('E', 5), 4)));
+        expectMatchesRestTwin(damagedXml, reproRestTwin, oneBarGeometry);
+    });
+
+    it('matches a chord-rest twin when a chord member pitch fails conversion', () => {
+        const chordMember = (body: string) => tone(body, 4, { mark: '<chord/>' });
+        const upper = (member: string) =>
+            tone(pitchOf('C', 5), 2) +
+            tone(pitchOf('D', 5), 4) +
+            member +
+            tone(pitchOf('G', 5), 4, { mark: '<chord/>' }) +
+            tone(pitchOf('E', 5), 4);
+        const damagedXml = singlePiano(bar58(upper(chordMember('<pitch><octave>5</octave></pitch>'))));
+        const twinXml = singlePiano(bar58(upper(chordMember('<rest/>'))));
+
+        expectMatchesRestTwin(damagedXml, twinXml, oneBarGeometry);
+        const score = parseMusicXmlString(damagedXml);
+        expect(score.notes.filter((n) => n.h === 0 && n.t === 240).map((n) => n.p)).toEqual([74, 79]);
+    });
+
+    it.each<[string, string, string]>([
+        [
+            'damaged tie-stop alongside an intact tie chain',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 6, { extra: '<tie type="start"/>' }) +
+                        tone(pitchOf('E', 5), 4, { extra: '<tie type="start"/>' }),
+                    tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="start"/>' }),
+                ) +
+                    bar58(
+                        tone('<pitch><octave>5</octave></pitch>', 6, { extra: '<tie type="stop"/>' }) +
+                            tone(pitchOf('E', 5), 4, { extra: '<tie type="stop"/>' }),
+                        tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="stop"/>' }),
+                        { number: 2, withAttrs: false },
+                    ),
+            ),
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 6, { extra: '<tie type="start"/>' }) +
+                        tone(pitchOf('E', 5), 4, { extra: '<tie type="start"/>' }),
+                    tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="start"/>' }),
+                ) +
+                    bar58(
+                        tone('<rest/>', 6) + tone(pitchOf('E', 5), 4, { extra: '<tie type="stop"/>' }),
+                        tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="stop"/>' }),
+                        { number: 2, withAttrs: false },
+                    ),
+            ),
+        ],
+        [
+            'damaged tie-start preserving check_tie_stop and intact ties',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 6) +
+                        tone('<pitch><octave>5</octave></pitch>', 4, { extra: '<tie type="start"/>' }),
+                    tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="start"/>' }),
+                ) +
+                    bar58(
+                        tone(pitchOf('E', 5), 6, { extra: '<tie type="stop"/>' }) + tone(pitchOf('F', 5), 4),
+                        tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="stop"/>' }),
+                        { number: 2, withAttrs: false },
+                    ),
+            ),
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 6) + tone('<rest/>', 4),
+                    tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="start"/>' }),
+                ) +
+                    bar58(
+                        tone(pitchOf('E', 5), 6, { extra: '<tie type="stop"/>' }) + tone(pitchOf('F', 5), 4),
+                        tone(pitchOf('C', 3), 10, { voice: 2, staff: 2, extra: '<tie type="stop"/>' }),
+                        { number: 2, withAttrs: false },
+                    ),
+            ),
+        ],
+    ])('preserves tie merging and tie warnings for %s', (label, damagedXml, twinXml) => {
+        expectMatchesRestTwin(damagedXml, twinXml, twoBarGeometry);
+        const parsed = parseMusicXmlString(damagedXml);
+        expect(parsed.notes.find((n) => n.h === 1 && n.p === 48)).toMatchObject({ t: 0, d: plain(2400) });
+        if (label.includes('damaged tie-start')) {
+            expect(parsed.warnings).toContain('check_tie_stop');
+        }
+    });
+
+    it('deduplicates repeated damage across voices, staves, bars, movements and page merges', () => {
+        const multiDamageXml = singlePiano(
+            bar58(
+                tone('<pitch/>', 2) +
+                    tone('<pitch><step>H</step><octave>4</octave></pitch>', 4) +
+                    tone(pitchOf('E', 5), 4) +
+                    '<backup><duration>10</duration></backup>' +
+                    tone('<pitch><step>B</step><octave>9</octave></pitch>', 10, { voice: 3, staff: 1 }),
+                tone('<pitch><octave>3</octave></pitch>', 6, { voice: 2, staff: 2 }) +
+                    tone(pitchOf('G', 3), 4, { voice: 2, staff: 2 }),
+            ) +
+                bar58(
+                    tone('<pitch><step>C</step><octave>-2</octave></pitch>', 6) + tone(pitchOf('F', 5), 4),
+                    undefined,
+                    { number: 2, withAttrs: false },
+                ),
+        );
+        for (const [, read] of readers) {
+            expect(flags(read(multiDamageXml).warnings)).toEqual([CODE]);
+        }
+
+        const damagedMxl = mxl(reproXml);
+        const cleanMxl = mxl(reproRestTwin);
+        const movements = parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]);
+        expect(flags(movements.warnings)).toEqual([CODE]);
+        expect(movements.warnings).toContain('multiple_movements_concatenated');
+
+        const section = (file: Buffer, page: number) => ({
+            pages: 'pdf' as const,
+            score: buildScoreData(parseMxlFiles([file]), null),
+            sheets: { from: page, to: page },
+        });
+        expect(
+            flags(mergeScoreDataParts([section(cleanMxl, 1), section(damagedMxl, 2), section(damagedMxl, 3)]).warnings),
+        ).toEqual([CODE]);
+        expect(flags(mergeScoreDataParts([section(cleanMxl, 1), section(cleanMxl, 2)]).warnings)).toEqual([]);
+    });
+
+    it('preserves other warnings when a damaged pitch also has zero duration', () => {
+        const damagedXml = singlePiano(
+            `<measure number="1">${ATTRS_58}${tone(pitchOf('C', 5), 2)}${tone('<pitch><step>B</step><octave>9</octave></pitch>', 0)}</measure>`,
+        );
+        for (const [, read] of readers) {
+            const score = read(damagedXml);
+            expect(score.warnings).toContain(CODE);
+            expect(score.warnings).toContain('measure_underfull');
+            expect(score.warnings).not.toContain('missing_duration');
+
+            const built = buildScoreData(score, null);
+            expect(scoreDataSchema.parse(built).warnings).toEqual(
+                expect.arrayContaining([CODE, 'measure_underfull', 'no_geometry']),
+            );
+        }
+    });
+
+    it.each<[string, string, string[]]>([
+        [
+            'valid notes including C0 and upper MIDI bound G9',
+            singlePiano(bar58(tone(pitchOf('C', 0), 2) + tone(pitchOf('G', 9), 4) + tone(pitchOf('E', 5), 4))),
+            [],
+        ],
+        [
+            'lower MIDI bound C-1 (MIDI 0)',
+            singlePiano(bar58(tone(pitchOf('C', -1), 2) + tone(pitchOf('D', 5), 4) + tone(pitchOf('E', 5), 4))),
+            ['uncertain_timed_note'],
+        ],
+        ['an ordinary rest', reproRestTwin, []],
+        [
+            'a rest paired with a damaged pitch',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 2) +
+                        tone('<rest/><pitch><octave>4</octave></pitch>', 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            [],
+        ],
+        [
+            'a cue note with a damaged pitch',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 2) +
+                        tone('<pitch><octave>4</octave></pitch>', 4, { mark: '<cue/>' }) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            [],
+        ],
+        [
+            'a grace note with a damaged pitch',
+            singlePiano(
+                bar58(
+                    tone('<pitch><octave>4</octave></pitch>', '', { mark: '<grace/>' }) +
+                        tone(pitchOf('C', 5), 2) +
+                        tone(pitchOf('D', 5), 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            [],
+        ],
+        [
+            'an explicit unpitched note',
+            singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone('<unpitched/>', 4) + tone(pitchOf('E', 5), 4))),
+            [],
+        ],
+        [
+            'a note with no pitch, rest or unpitched element',
+            singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone('', 4) + tone(pitchOf('E', 5), 4))),
+            [],
+        ],
+        [
+            'a damaged pitch in a part discarded by selectPartTargets',
+            singlePiano(
+                bar58(tone(pitchOf('C', 5), 2) + tone(pitchOf('D', 5), 4) + tone(pitchOf('E', 5), 4)),
+                `<part id="P2"><measure number="1">${ATTRS_58}${tone('<pitch><octave>4</octave></pitch>', 10)}</measure></part>`,
+            ),
+            ['multi_part_collapsed'],
+        ],
+    ])('leaves dropped_pitch off %s in XML and MXL', (_, xml, expectedWarnings) => {
+        for (const [, read] of readers) {
+            const score = read(xml);
+            expect(flags(score.warnings)).toEqual([]);
+            expect(score.warnings).toEqual(expectedWarnings);
+        }
+    });
+
+    it.each<[string, string]>([
+        ['the 5/8 ticket repro', reproXml],
+        [
+            'missing step',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 2) + tone('<pitch><octave>5</octave></pitch>', 4) + tone(pitchOf('E', 5), 4),
+                ),
+            ),
+        ],
+        ['empty pitch', singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone('<pitch/>', 4) + tone(pitchOf('E', 5), 4)))],
+        [
+            'out-of-range B9',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 2) +
+                        tone('<pitch><step>B</step><octave>9</octave></pitch>', 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+        ],
+    ])('still refuses %s in buildVerifiedScoreData across XML and MXL', (_, xml) => {
+        for (const input of [
+            { format: 'musicxml' as const, xml },
+            { format: 'mxl' as const, bytes: mxl(xml) },
+        ]) {
+            expect(() => buildVerifiedScoreData(input)).toThrow(JobError);
+            try {
+                buildVerifiedScoreData(input);
+            } catch (err) {
+                expect((err as JobError).code).toBe(ERROR_CODES.musicXmlParseFailed);
+            }
+        }
+    });
+
+    it.each<[string, string, string[]]>([
+        [
+            'missing_duration without dropped_pitch',
+            singlePiano(bar58(tone(pitchOf('C', 5), 2) + tone(pitchOf('D', 5), '') + tone(pitchOf('E', 5), 8))),
+            ['missing_duration'],
+        ],
+        [
+            'uncertain_timed_note without dropped_pitch',
+            singlePiano(
+                bar58(
+                    tone('<pitch><step>C</step><step>D</step><octave>5</octave></pitch>', 2) +
+                        tone(pitchOf('D', 5), 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            ['uncertain_timed_note'],
+        ],
+        [
+            'missing_duration with dropped_pitch',
+            singlePiano(
+                bar58(
+                    tone(pitchOf('C', 5), 2) +
+                        tone(pitchOf('F', 5), '') +
+                        tone('<pitch><octave>4</octave></pitch>', 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            ['missing_duration', CODE],
+        ],
+        [
+            'uncertain_timed_note with dropped_pitch',
+            singlePiano(
+                bar58(
+                    tone('<pitch><step>C</step><step>D</step><octave>5</octave></pitch>', 2) +
+                        tone('<pitch><octave>4</octave></pitch>', 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            ['uncertain_timed_note', CODE],
+        ],
+        [
+            'missing_duration, uncertain_timed_note and dropped_pitch together',
+            singlePiano(
+                bar58(
+                    tone('<pitch><step>C</step><step>D</step><octave>5</octave></pitch>', 2) +
+                        tone(pitchOf('F', 5), '') +
+                        tone('<pitch><octave>4</octave></pitch>', 4) +
+                        tone(pitchOf('E', 5), 4),
+                ),
+            ),
+            ['uncertain_timed_note', 'missing_duration', CODE],
+        ],
+    ])('preserves %s in XML and MXL', (_, xml, expectedWarnings) => {
+        for (const [, read] of readers) {
+            const score = read(xml);
+            expect(score.warnings).toEqual(expectedWarnings);
+
+            const built = buildScoreData(score, oneBarGeometry);
+            expect(scoreDataSchema.parse(built).warnings).toEqual(expectedWarnings);
         }
     });
 });
