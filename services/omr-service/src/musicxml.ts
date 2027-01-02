@@ -4,7 +4,8 @@ import { DOMParser } from '@xmldom/xmldom';
 import { DEFAULT_VELOCITY, TICKS_PER_QUARTER } from './scoreData.js';
 import type { ScoreClef, ScoreHold, ScoreKeySig, ScoreNote, ScoreTempo, ScoreTimeSig } from './scoreData.js';
 import { ERROR_CODES, JobError } from './errors.js';
-import type { MovementTempoFacts } from './mergeScoreData.js';
+import { NOTE_WARNING_CODES } from './mergeScoreData.js';
+import type { MovementTempoFacts, NoteWarningCode, NoteWarningMeasures } from './mergeScoreData.js';
 import { barTicksOf, resolveTempos } from './timeline.js';
 import type { TempoBar } from './timeline.js';
 
@@ -31,13 +32,25 @@ export interface MusicalScore {
     defaultBpm: number | null;
     totalTicks: number;
     warnings: string[];
-    /** Printed measure indices (or -1 if past the lead timeline) with an uncertain timed note. Never enters ScoreData. */
-    uncertainTimedNoteMeasures?: number[];
+    noteWarningMeasures?: NoteWarningMeasures;
     /** Unresolved tie-starts still open at end of the lead part (shard seam risk). */
     openTiesAtEnd: number;
     /** The lead part does not open with a fully readable time signature, so its first meter is a guess. */
     openingMeterUnverified: boolean;
 }
+
+const groupNoteWarnings = (
+    found: readonly { code: NoteWarningCode; measure: number }[],
+): Pick<MusicalScore, 'noteWarningMeasures'> => {
+    const grouped: NoteWarningMeasures = {};
+    for (const code of NOTE_WARNING_CODES) {
+        const measures = new Set(found.filter((warning) => warning.code === code).map(({ measure }) => measure));
+        if (measures.size > 0) {
+            grouped[code] = [...measures].sort((a, b) => a - b);
+        }
+    }
+    return found.length > 0 ? { noteWarningMeasures: grouped } : {};
+};
 
 const STEP_SEMITONES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
@@ -1074,7 +1087,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
     for (const note of notes) {
         totalTicks = Math.max(totalTicks, note.t + note.d);
     }
-    const uncertainMeasures = new Set<number>();
+    const noteWarnings: { code: NoteWarningCode; measure: number }[] = [];
     for (const partResult of [leadResult, ...secondaries]) {
         for (let pos = 0; pos < partResult.raws.length; pos++) {
             const raw = partResult.raws[pos];
@@ -1082,17 +1095,15 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
             if (!raw || measureTick === undefined) {
                 continue;
             }
-            for (const ev of raw.events) {
-                if (ev.k === 'note' && ev.uncertain) {
-                    const start = measureTick + ev.rel;
-                    uncertainMeasures.add(
-                        leadResult.measures.findIndex((m) => start >= m.tick && start < m.tick + m.dTicks),
-                    );
-                }
+            for (const { code, rel } of raw.noteWarnings) {
+                const start = measureTick + rel;
+                noteWarnings.push({
+                    code,
+                    measure: leadResult.measures.findIndex((m) => start >= m.tick && start < m.tick + m.dTicks),
+                });
             }
         }
     }
-    const uncertainTimedNoteMeasures = [...uncertainMeasures].sort((a, b) => a - b);
     return {
         notes,
         measures: leadResult.measures,
@@ -1109,7 +1120,7 @@ export const parseMusicXmlString = (xml: string, tickOffset = 0): MusicalScore =
         defaultBpm: leadResult.defaultBpm,
         totalTicks,
         warnings: [...warnings],
-        ...(uncertainTimedNoteMeasures.length > 0 ? { uncertainTimedNoteMeasures } : {}),
+        ...groupNoteWarnings(noteWarnings),
         openTiesAtEnd: leadResult.openTiesAtEnd,
         openingMeterUnverified: leadResult.openingMeterUnverified,
     };
@@ -1491,7 +1502,6 @@ type RawEvent =
           tieLimited: boolean;
           arts: ArtSet;
           fermata: boolean;
-          uncertain?: boolean;
       }
     | { k: 'restFermata'; rel: number; dur: number }
     | { k: 'grace'; rel: number; midi: number; staff: number; voice: string }
@@ -1568,6 +1578,7 @@ interface RawMeasure {
     unnamedForwardEnd: number;
     /** Document order, preserved: resolution may reorder, scanning must not. */
     events: RawEvent[];
+    noteWarnings: { code: NoteWarningCode; rel: number }[];
     repeat: MeasureRepeatMarks;
 }
 
@@ -1710,6 +1721,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             continue;
         }
         const events: RawEvent[] = [];
+        const noteWarnings: RawMeasure['noteWarnings'] = [];
         const repeat: MeasureRepeatMarks = { ...NO_REPEAT_MARKS };
         let cursor = 0;
         let maxCursor = 0;
@@ -1971,9 +1983,9 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         const pitch = firstChild(child, 'pitch');
                         const midi = pitch ? midiFromPitch(pitch) : null;
                         if (midi !== null && durTicks > 0) {
-                            const uncertain = isUncertainTimedNote(child);
-                            if (uncertain) {
+                            if (isUncertainTimedNote(child)) {
                                 ctx.warnings.add('uncertain_timed_note');
+                                noteWarnings.push({ code: 'uncertain_timed_note', rel: start });
                             }
                             events.push({
                                 k: 'note',
@@ -1988,12 +2000,12 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                                 tieLimited: childElements(child, 'tie').some((tie) => tie.hasAttribute('time-only')),
                                 arts,
                                 fermata: child.getElementsByTagName('fermata').length > 0,
-                                ...(uncertain ? { uncertain: true } : {}),
                             });
                         } else if (midi !== null) {
                             ctx.warnings.add('missing_duration');
                         } else if (pitch !== null) {
                             ctx.warnings.add('dropped_pitch');
+                            noteWarnings.push({ code: 'dropped_pitch', rel: start });
                         }
                     } else if (
                         restEl !== null &&
@@ -2034,6 +2046,7 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
             voiceEnds,
             unnamedForwardEnd,
             events,
+            noteWarnings,
             repeat,
         });
     }
@@ -3202,7 +3215,7 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         openingMeterUnverified: false,
     };
     const warnings = new Set<string>();
-    const uncertainMeasures = new Set<number>();
+    const noteWarnings: { code: NoteWarningCode; measure: number }[] = [];
     for (const [index, file] of files.entries()) {
         const parsed = parseMusicXmlString(extractMxl(file), combined.totalTicks);
         const firstMeasure = combined.measures.length;
@@ -3215,8 +3228,10 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
                 markedDownbeats: facts.markedDownbeats.map((bar) => bar + firstMeasure),
             });
         }
-        for (const measureIndex of parsed.uncertainTimedNoteMeasures ?? []) {
-            uncertainMeasures.add(measureIndex < 0 ? measureIndex : measureIndex + firstMeasure);
+        for (const code of NOTE_WARNING_CODES) {
+            for (const measure of parsed.noteWarningMeasures?.[code] ?? []) {
+                noteWarnings.push({ code, measure: measure < 0 ? measure : measure + firstMeasure });
+            }
         }
         tempoBars.push(...(parsed.tempoBars ?? []));
         combined.notes.push(...parsed.notes);
@@ -3247,9 +3262,6 @@ export const parseMxlFiles = (files: Buffer[]): MusicalScore => {
         warnings.add('multiple_movements_concatenated');
     }
     combined.warnings = [...warnings];
-    if (uncertainMeasures.size > 0) {
-        combined.uncertainTimedNoteMeasures = [...uncertainMeasures].sort((a, b) => a - b);
-    }
     combined.notes.sort((a, b) => a.t - b.t || a.h - b.h || a.p - b.p);
-    return combined;
+    return { ...combined, ...groupNoteWarnings(noteWarnings) };
 };

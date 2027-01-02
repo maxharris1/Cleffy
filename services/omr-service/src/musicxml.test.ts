@@ -3632,9 +3632,11 @@ describe('played notes read from a damaged pitch or duration', () => {
         return zip.toBuffer();
     };
     const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
-    const unflagged = <T extends { warnings: string[]; uncertainTimedNoteMeasures?: number[] }>(score: T): T => {
+    const unflagged = <T extends { warnings: string[]; noteWarningMeasures?: MusicalScore['noteWarningMeasures'] }>(
+        score: T,
+    ): T => {
         const copy = { ...score, warnings: score.warnings.filter((code) => code !== CODE) };
-        delete copy.uncertainTimedNoteMeasures;
+        delete copy.noteWarningMeasures;
         return copy;
     };
     const readers: [string, (xml: string) => MusicalScore][] = [
@@ -3864,7 +3866,7 @@ describe('played notes read from a damaged pitch or duration', () => {
         const cleanMxl = mxl(twinXml);
         const multiMovement = parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]);
         expect(flags(multiMovement.warnings)).toEqual([CODE]);
-        expect(multiMovement.uncertainTimedNoteMeasures).toEqual([0, 2]);
+        expect(multiMovement.noteWarningMeasures).toEqual({ uncertain_timed_note: [0, 2] });
 
         const section = (file: Buffer, page: number) => ({
             pages: 'pdf' as const,
@@ -4096,10 +4098,13 @@ describe('pitched notes whose written pitch fails MIDI conversion', () => {
     ]);
 
     const flags = (warnings: string[]): string[] => warnings.filter((code) => code === CODE);
-    const unflagged = <T extends { warnings: string[] }>(score: T): T => ({
-        ...score,
-        warnings: score.warnings.filter((code) => code !== CODE),
-    });
+    const unflagged = <T extends { warnings: string[]; noteWarningMeasures?: MusicalScore['noteWarningMeasures'] }>(
+        score: T,
+    ): T => {
+        const copy = { ...score, warnings: score.warnings.filter((code) => code !== CODE) };
+        delete copy.noteWarningMeasures;
+        return copy;
+    };
 
     const readers: [string, (xml: string) => MusicalScore][] = [
         ['XML', parseMusicXmlString],
@@ -4264,6 +4269,7 @@ describe('pitched notes whose written pitch fails MIDI conversion', () => {
         const movements = parseMxlFiles([damagedMxl, cleanMxl, damagedMxl]);
         expect(flags(movements.warnings)).toEqual([CODE]);
         expect(movements.warnings).toContain('multiple_movements_concatenated');
+        expect(movements.noteWarningMeasures).toEqual({ dropped_pitch: [0, 2] });
 
         const section = (file: Buffer, page: number) => ({
             pages: 'pdf' as const,
