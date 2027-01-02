@@ -2752,6 +2752,8 @@ describe('explicit cue notes', () => {
             ['a fractional alter', withDamage('<octave>', '<alter>0.5</alter><octave>'), 68],
             ['the lowest octave', withDamage('<octave>4</octave>', '<octave>0</octave>'), 19],
             ['the highest octave', withDamage('<octave>4</octave>', '<octave>9</octave>'), 127],
+            ['an explicit first staff', withDamage('</note>', '<staff>1</staff></note>'), 67],
+            ['a whole decimal divisions', withDamage('<divisions>4<', '<divisions>4.0<'), 67],
         ])('still recovers an alternative with %s', (_label, alternative, pitch) => {
             const parsed = parseMusicXmlString(scoreOf(cueOnly, alternative));
             expect(attacksOf(parsed)).toEqual([{ t: 0, p: pitch, h: 0 }]);
@@ -2761,6 +2763,16 @@ describe('explicit cue notes', () => {
             const damaged = DOTTED_HALF.replace('<duration>12<', '<duration>12abc<');
             const alternative = { name: 'Piano II', measures: [attrs(2) + damaged, DOTTED_HALF] };
             expect(parseMusicXmlString(scoreOf(cueOnly, alternative)).notes).not.toEqual([]);
+        });
+
+        it('recovers on a whole duration beside a fractional one when the divisions are whole', () => {
+            const alternative = { name: 'Piano II', measures: [attrs(2) + pitched('C', 4, 12.5), DOTTED_HALF] };
+            expect(parseMusicXmlString(scoreOf(cueOnly, alternative)).notes).not.toEqual([]);
+        });
+
+        it('recovers on a second-staff note', () => {
+            const alternative = withDamage('</note>', '<staff>2</staff></note>');
+            expect(attacksOf(parseMusicXmlString(scoreOf(cueOnly, alternative)))).toEqual([{ t: 0, p: 67, h: 1 }]);
         });
 
         const fidelityCases: Array<[string, TestPart, TestPart, Array<{ t: number; p: number; h: number }>]> = [
@@ -2803,6 +2815,30 @@ describe('explicit cue notes', () => {
                     measures: [attrs(2) + pitched('G', 4, 12, { extra: '<type size="cue">half</type><dot/>' })],
                 },
                 SOUNDING_ALTERNATIVE,
+            ],
+            [
+                'decimal timing',
+                cueOnly,
+                { name: 'Piano II', measures: [attrs(2, 4.25) + pitched('G', 4, 12.75)] },
+                SOUNDING_ALTERNATIVE,
+            ],
+            [
+                'decimal timing that keeps every length in the part',
+                cueOnly,
+                {
+                    name: 'Piano II',
+                    measures: [
+                        attrs(2, 4.2) +
+                            rest(4.2) +
+                            pitched('G', 4, 8.4) +
+                            '<backup><duration>12.6</duration></backup>' +
+                            pitched('C', 3, 12.6, { extra: '<staff>2</staff>' }),
+                    ],
+                },
+                [
+                    { t: 0, p: 48, h: 1 },
+                    { t: 480, p: 67, h: 0 },
+                ],
             ],
         ];
 
@@ -2877,10 +2913,12 @@ describe('explicit cue notes', () => {
                 'an invalid staff count after a valid one',
                 { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF, attrs(0) + DOTTED_HALF] },
             ],
-            ...['12abc', '12.5', '-12', '', '12</duration><duration>12'].map((duration): [string, TestPart] => [
-                `duration "${duration}"`,
-                withDamage('<duration>12</duration>', `<duration>${duration}</duration>`),
-            ]),
+            ...['12abc', '12.5', '-12', '', '90071992547409930', '12</duration><duration>12'].map(
+                (duration): [string, TestPart] => [
+                    `duration "${duration}"`,
+                    withDamage('<duration>12</duration>', `<duration>${duration}</duration>`),
+                ],
+            ),
             ...['4abc', '4.5', '-1', '', '4</octave><octave>4'].map((octave): [string, TestPart] => [
                 `octave "${octave}"`,
                 withDamage('<octave>4</octave>', `<octave>${octave}</octave>`),
@@ -2889,6 +2927,52 @@ describe('explicit cue notes', () => {
                 `alter "${alter}"`,
                 withDamage('<octave>', `<alter>${alter}</alter><octave>`),
             ]),
+            ['a pitch that is also unpitched', withDamage('<pitch>', '<unpitched/><pitch>')],
+            ['two pitches', withDamage('</pitch>', '</pitch><pitch><step>A</step><octave>4</octave></pitch>')],
+            ['a nested step', withDamage('<step>G</step>', '<step><step>G</step></step>')],
+            ['a nested octave', withDamage('<octave>4</octave>', '<octave><octave>4</octave></octave>')],
+            ['a nested alter', withDamage('<octave>', '<alter>1<alter>2</alter></alter><octave>')],
+            ['a nested duration', withDamage('<duration>12<', '<duration>1<duration>2</duration><')],
+            ['a nested divisions', withDamage('<divisions>4<', '<divisions><divisions>4</divisions><')],
+            ['a step padded with a no-break space', withDamage('<step>G', '<step>\u00a0G')],
+            ['an alter padded with a no-break space', withDamage('<octave>', '<alter>\u00a01</alter><octave>')],
+            ['a lowercase step', withDamage('<step>G<', '<step>g<')],
+            ...['3', '0', '-1', '1abc', '1.5', '', '1</staff><staff>1', '<staff>1</staff>'].map(
+                (staff): [string, TestPart] => [
+                    `note staff "${staff}"`,
+                    withDamage('</note>', `<staff>${staff}</staff></note>`),
+                ],
+            ),
+            [
+                'a second-staff note in a single-staff part',
+                { name: 'Piano II', measures: [attrs(1) + pitched('G', 4, 12, { extra: '<staff>2</staff>' })] },
+            ],
+            [
+                'a second-staff note after the part drops to one staff',
+                {
+                    name: 'Piano II',
+                    measures: [attrs(2) + rest(12), attrs(1) + pitched('G', 4, 12, { extra: '<staff>2</staff>' })],
+                },
+            ],
+            ['a chord tone with no note to join', withDamage('<pitch>', '<chord/><pitch>')],
+            ...(
+                [
+                    [4.25, 12],
+                    [4, 12.75],
+                    [4.5, 12.75],
+                    [0.5, 1],
+                    [0.5, 1.5],
+                    [4.25, 0.75],
+                ] as const
+            ).map(([divisions, duration]): [string, TestPart] => [
+                `a length that changes when truncated (${duration}/${divisions})`,
+                { name: 'Piano II', measures: [attrs(2, divisions) + pitched('G', 4, duration)] },
+            ]),
+            [
+                'decimal divisions that keep one length but change another',
+                { name: 'Piano II', measures: [attrs(2, 4.25) + pitched('G', 4, 8.5) + pitched('A', 4, 3.5)] },
+            ],
+            ['decimal divisions with trailing text', withDamage('<divisions>4<', '<divisions>4.25abc<')],
             ['two steps', withDamage('<step>G</step>', '<step>G</step><step>A</step>')],
             ...['4abc', '0', '-4', '', '4</divisions><divisions>4'].map((divisions): [string, TestPart] => [
                 `divisions "${divisions}"`,

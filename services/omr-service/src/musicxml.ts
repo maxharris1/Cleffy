@@ -1056,41 +1056,78 @@ const hasOneOrTwoStaves = (part: Elem): boolean =>
         .filter((attributes) => firstChild(attributes, 'staves') !== null)
         .every((attributes) => isIntegerWithin(soleChild(attributes, 'staves'), 1, 2));
 
+/** A number as the score writes it, and as `childInt` reads it for playback: `12.75` plays as 12. */
+interface PlayedNumber {
+    written: number;
+    played: number;
+}
+
+/** Null when the number is missing, repeated, damaged, too large or plays as less than 1. */
+const playedNumber = (parent: Elem, name: string): PlayedNumber | null => {
+    const element = soleChild(parent, name);
+    const played = childInt(parent, name);
+    return element &&
+        isWrittenAs(element, SIGNED_DECIMAL_RE) &&
+        played !== null &&
+        played > 0 &&
+        Number.isSafeInteger(played)
+        ? { written: Number(element.textContent), played }
+        : null;
+};
+
+const playsAtWrittenLength = (duration: PlayedNumber | null, divisions: PlayedNumber): boolean => {
+    if (!duration) {
+        return false;
+    }
+    const ticks = ticksOf(duration.played, divisions.played);
+    return ticks > 0 && ticks === ticksOf(duration.written, divisions.written);
+};
+
 /**
- * Whether scanPart would emit at least one main note whose pitch and length are read whole. scanPart
- * also plays `12abc` as 12, which is too weak a reason to switch parts.
+ * Whether scanPart would emit at least one main note whose pitch, staff and length are read whole.
+ * scanPart also plays `12abc` as 12, which is too weak a reason to switch parts. Decimal divisions are
+ * the unit of every length after them, so there each one must survive being read as whole numbers.
  */
 const hasUndamagedSoundingNote = (part: Elem): boolean => {
-    let divisions: number | null = 1;
-    for (const measure of childElements(part, 'measure')) {
-        for (const child of childElements(measure)) {
-            if (child.nodeName === 'attributes') {
-                const declarations = childElements(child, 'divisions');
-                if (declarations.length > 0) {
-                    divisions = exactDivisions(declarations);
-                }
-            } else if (child.nodeName === 'note' && divisions !== null) {
-                if (firstChild(child, 'rest') || firstChild(child, 'grace') || firstChild(child, 'cue')) {
-                    continue;
-                }
-                const pitch = soleChild(child, 'pitch');
-                const durationEl = soleChild(child, 'duration');
-                const duration = durationEl && exactInteger(durationEl, WHOLE_DECIMAL_RE);
-                if (pitch && isUndamagedPitch(pitch) && duration !== null && ticksOf(duration, divisions) > 0) {
-                    return true;
-                }
+    let found = false;
+    let staves = 1;
+    let divisions: PlayedNumber | null = { written: 1, played: 1 };
+    for (const child of childElements(part, 'measure').flatMap((measure) => childElements(measure))) {
+        if (child.nodeName === 'attributes') {
+            staves = childInt(child, 'staves') ?? staves;
+            if (firstChild(child, 'divisions')) {
+                divisions = playedNumber(child, 'divisions');
+            }
+        } else if (divisions && firstChild(child, 'duration')) {
+            if (playsAtWrittenLength(playedNumber(child, 'duration'), divisions)) {
+                found ||= child.nodeName === 'note' && isUndamagedMainNote(child, staves);
+            } else if (divisions.written !== divisions.played) {
+                return false;
             }
         }
     }
-    return false;
+    return found;
+};
+
+/** A chord tone does not count: its onset is that of the note it joins. */
+const isUndamagedMainNote = (note: Elem, staves: number): boolean => {
+    const pitch = soleChild(note, 'pitch');
+    return (
+        ['rest', 'unpitched', 'grace', 'cue', 'chord'].every((name) => firstChild(note, name) === null) &&
+        (firstChild(note, 'staff') === null || isIntegerWithin(soleChild(note, 'staff'), 1, staves)) &&
+        pitch !== null &&
+        isUndamagedPitch(pitch)
+    );
 };
 
 const isUndamagedPitch = (pitch: Elem): boolean => {
+    const step = soleChild(pitch, 'step');
     const alter = soleChild(pitch, 'alter');
     return (
-        soleChild(pitch, 'step') !== null &&
+        step !== null &&
+        isWrittenAs(step, STEP_RE) &&
         isIntegerWithin(soleChild(pitch, 'octave'), 0, 9) &&
-        (alter ? SIGNED_DECIMAL_RE.test(alter.textContent ?? '') : firstChild(pitch, 'alter') === null) &&
+        (alter ? isWrittenAs(alter, SIGNED_DECIMAL_RE) : firstChild(pitch, 'alter') === null) &&
         midiFromPitch(pitch) !== null
     );
 };
@@ -1256,17 +1293,23 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
 
 const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
 const SIGNED_DECIMAL_RE = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/;
+const STEP_RE = /^\s*[A-G]\s*$/;
 const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
 /** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
 const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
 
+/** Whether the element holds only text that `pattern` allows. */
+const isWrittenAs = (element: Elem, pattern: RegExp): boolean => {
+    const text = element.textContent ?? '';
+    return childElements(element).length === 0 && pattern.test(text) && !NON_XML_SPACE_RE.test(text);
+};
+
 /** Null unless the element holds only a safe integer written as `pattern` allows. */
 const exactInteger = (element: Elem, pattern: RegExp): number | null => {
-    const text = element.textContent ?? '';
-    if (childElements(element).length > 0 || !pattern.test(text) || NON_XML_SPACE_RE.test(text)) {
+    if (!isWrittenAs(element, pattern)) {
         return null;
     }
-    const value = Number(text);
+    const value = Number(element.textContent);
     return Number.isSafeInteger(value) ? value : null;
 };
 
