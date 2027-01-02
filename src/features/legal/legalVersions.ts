@@ -29,38 +29,38 @@ export const LEGAL_DOCUMENT_IDS = ['privacy', 'children', 'terms', 'refunds', 'c
 export type LegalDocumentId = (typeof LEGAL_DOCUMENT_IDS)[number];
 
 const BASE_LEGAL_VERSIONS: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
-    terms: '2026-12-15',
+    terms: '2026-12-26',
     refunds: '2026-12-15',
     copyright: '2026-10-20',
 };
 
 const BASE_LEGAL_LAST_UPDATED: Readonly<Record<LegalDocumentId, string>> = {
-    privacy: '3 December 2026',
+    privacy: '26 December 2026',
     children: '3 December 2026',
-    terms: '15 December 2026',
+    terms: '26 December 2026',
     refunds: '15 December 2026',
     copyright: '20 October 2026',
 };
 
 export const SHARE_V2_LEGAL_VERSIONS = {
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
 } as const satisfies Partial<Record<LegalDocumentId, string>>;
 
 const SHARE_V2_LEGAL_LAST_UPDATED = {
-    privacy: '3 December 2026',
+    privacy: '26 December 2026',
     children: '3 December 2026',
 } as const satisfies Record<keyof typeof SHARE_V2_LEGAL_VERSIONS, string>;
 
 export const LESSON_CALL_LEGAL_VERSIONS = {
-    privacy: '2026-12-21',
+    privacy: '2026-12-26',
     children: '2026-12-21',
 } as const satisfies Partial<Record<LegalDocumentId, string>>;
 
 const LESSON_CALL_LEGAL_LAST_UPDATED = {
-    privacy: '21 December 2026',
+    privacy: '26 December 2026',
     children: '21 December 2026',
 } as const satisfies Record<keyof typeof LESSON_CALL_LEGAL_VERSIONS, string>;
 

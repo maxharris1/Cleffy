@@ -64,6 +64,6 @@ export const archivePromptFor = (student: ManagedStudentRow): ConfirmPrompt => (
 
 export const deletePromptFor = (student: ManagedStudentRow): ConfirmPrompt => ({
     title: 'Delete this student?',
-    body: `${student.display_name}’s account is deleted for good, along with every mark they made on your scores (lesson history included), their assignments and your practice notes about them. This can’t be undone — to keep their work, archive them instead.`,
+    body: `${student.display_name}’s account is deleted for good, along with every mark they made on any score (lesson history included), their assignments and your practice notes about them. This can’t be undone — to keep their work, archive them instead.`,
     confirmLabel: 'Delete student',
 });

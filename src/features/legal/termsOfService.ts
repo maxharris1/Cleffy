@@ -63,7 +63,7 @@ export const TERMS_OF_SERVICE: LegalDocument = {
             blocks: [
                 list(
                     'If you create student accounts, you confirm that each student meets the minimum age for their country and that you have the authority to create the account, including any consent required from parents, guardians or a school, and you are responsible for how those accounts are used.',
-                    'Student accounts belong to your roster. Archiving a student removes their access; deleting a student removes the account and their markings on your scores; deleting your own account deletes the student accounts you created and their work on your scores.',
+                    'Student accounts belong to your roster. Archiving a student removes their access; deleting a student removes the account and the markings they made on any score; deleting your own account deletes the student accounts you created and the markings those students made on any score, including other people’s.',
                     `Students under the minimum age may not have accounts or join as guests. You may show them scores on your own screen${features.shareV2 ? ' or share a view link, when available' : ''}. Don’t use Cleffy to collect information from them.`,
                 ),
                 placeholder('DRAFT — teacher clause awaiting legal review.'),
@@ -77,7 +77,7 @@ export const TERMS_OF_SERVICE: LegalDocument = {
                     `You keep ownership of the scores you upload and the markings you make. You give us permission to store, copy, display, process and transmit them only as needed to run ${brand} for you and the people you share with${anyAiFeature ? ' — including sending content to the AI features you choose to use, as our Privacy Policy describes' : ''}.`,
                 ),
                 p(
-                    'When you share a score, its collaborators see and, if they can edit, change its one shared set of markings. Markings that collaborators make on your score stay on it if they later leave or delete their accounts, and markings you make on someone else’s score stay on theirs.',
+                    'When you share a score, its collaborators see and, if they can edit, change its one shared set of markings. Markings that collaborators make on your score stay on it if they later leave or delete their accounts, and markings you make on someone else’s score stay on theirs. Markings made by a student account are removed when that account is deleted.',
                 ),
                 p(
                     'Cleffy keeps your work in sync and available offline, but no service is infallible. Keep your own copies of anything you cannot afford to lose.',

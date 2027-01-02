@@ -10,9 +10,9 @@
  */
 
 export const LEGAL_VERSIONS = {
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
-    terms: '2026-12-15',
+    terms: '2026-12-26',
     refunds: '2026-12-15',
     copyright: '2026-10-20',
 } as const;
@@ -23,7 +23,7 @@ export const LEGAL_VERSIONS = {
  * refunds, so LEGAL_VERSIONS above keeps the base stamps either way.
  */
 export const SHARE_V2_LEGAL_VERSIONS = {
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
 } as const;
 

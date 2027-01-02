@@ -22,9 +22,9 @@ import {
  * pinning the literals makes every bump a deliberate edit here too.
  */
 const PUBLISHED_VERSIONS = {
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
-    terms: '2026-12-15',
+    terms: '2026-12-26',
     refunds: '2026-12-15',
     copyright: '2026-10-20',
 };
@@ -32,7 +32,7 @@ const PUBLISHED_VERSIONS = {
 /** The stamps a build with VITE_FEATURE_SHARE_V2 on publishes. */
 const PUBLISHED_SHARE_V2_VERSIONS = {
     ...PUBLISHED_VERSIONS,
-    privacy: '2026-12-03',
+    privacy: '2026-12-26',
     children: '2026-12-03',
 };
 
@@ -88,9 +88,9 @@ describe('LEGAL_VERSIONS', () => {
         const on = await loadWithShareV2(true);
         expect(on.LEGAL_VERSIONS).toEqual(PUBLISHED_SHARE_V2_VERSIONS);
         expect(on.LEGAL_LAST_UPDATED).toEqual({
-            privacy: '3 December 2026',
+            privacy: '26 December 2026',
             children: '3 December 2026',
-            terms: '15 December 2026',
+            terms: '26 December 2026',
             refunds: '15 December 2026',
             copyright: '20 October 2026',
         });

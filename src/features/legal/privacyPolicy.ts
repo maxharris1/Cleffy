@@ -329,7 +329,7 @@ export const PRIVACY_POLICY: LegalDocument = {
                     'A teacher who creates a student account confirms that the student meets the minimum age for the student’s country, and is responsible for having the authority to create it — for example the consent of the student’s parent or guardian, or of the school.',
                     'For a student account we hold only what the teacher enters (a name, the student’s country and, optionally, the student’s or a parent’s email address), the teacher’s age confirmation, the username and password the student chooses, and the student’s work on the scores assigned to them.',
                     'Student accounts never pay and are never shown advertising.',
-                    `A student account is managed by the teacher who created it. To have one deleted, ask the teacher, or contact us at ${emails.privacy}. When a teacher deletes a student, the student’s markings are removed from the teacher’s scores; when a teacher deletes their own account, the student accounts they created are deleted too.`,
+                    `A student account is managed by the teacher who created it. To have one deleted, ask the teacher, or contact us at ${emails.privacy}. When a teacher deletes a student, or deletes their own account, the student accounts concerned are deleted and the markings those students made are removed from every score.`,
                     // session.ts signOutKeepingChanges(): the outbox stays, stamped with the student.
                     'When a teacher archives a student or resets their access, the student is signed out on every device. Markings the student made that had not finished uploading stay on that device, where no other account can see them, and upload the next time the student signs in there.',
                 ),
@@ -390,7 +390,7 @@ export const PRIVACY_POLICY: LegalDocument = {
                 list(
                     'Any subscription is cancelled, so you will not be charged again.',
                     'Every score you own is deleted — its file, markings, history and share links — for you and for everyone you shared it with.',
-                    'Student accounts you created are deleted, with their assignments and your practice notes.',
+                    'Student accounts you created are deleted, with their assignments, your practice notes and every marking they made, on your scores and on other people’s.',
                     'If you own an Academy studio, it is closed and its teachers lose their seats.',
                     'You are removed from scores other people shared with you. Markings you made on those scores stay there, no longer attributed to you.',
                     'Your sign-in account is deleted, and the information Cleffy kept in that browser is cleared.',
