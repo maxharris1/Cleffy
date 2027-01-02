@@ -48,7 +48,18 @@ const reviewedLayoutSchema = z.strictObject({
 export type ReviewedLayout = z.infer<typeof reviewedLayoutSchema>;
 
 export type ReviewedLayoutRefusal =
-    'unsupported_score' | 'invalid_layout' | 'route_mismatch' | 'repeat_drift' | 'invalid_output';
+    | 'unsupported_score'
+    | 'invalid_layout'
+    | 'route_mismatch'
+    | 'repeat_drift'
+    | 'page_coverage'
+    | 'system_order'
+    | 'system_bounds'
+    | 'staff_bounds'
+    | 'bar_bounds'
+    | 'slot_order'
+    | 'missing_column'
+    | 'invalid_output';
 
 export class ReviewedLayoutRefused extends Error {
     readonly reason: ReviewedLayoutRefusal;
@@ -81,7 +92,7 @@ const parseUnpositionedScore = (input: ScoreData): ScoreData => {
     return score;
 };
 
-const checkPerformedRoute = ({ measures }: ScoreData): void => {
+const checkPerformedRoute = ({ measures, notes }: ScoreData): void => {
     const firstVisits: ScoreData['measures'] = [];
     measures.forEach((bar, i) => {
         const previous = measures[i - 1];
@@ -103,6 +114,11 @@ const checkPerformedRoute = ({ measures }: ScoreData): void => {
             throw new ReviewedLayoutRefused('unsupported_score', `Performed bar ${i} differs from its first visit`);
         }
     });
+    const start = measures[0]?.tick ?? 0;
+    const end = measures.reduce((tick, bar) => tick + bar.dTicks, start);
+    if (notes.some((note) => note.t < start || note.t >= end)) {
+        throw new ReviewedLayoutRefused('unsupported_score', 'A note starts outside the performed bars');
+    }
 };
 
 const checkRouteMatch = (score: ScoreData, layout: ReviewedLayout): void => {
@@ -122,19 +138,97 @@ const checkRouteMatch = (score: ScoreData, layout: ReviewedLayout): void => {
     }
 };
 
-const engravingOf = ({ page, sys, x0, x1, sl }: ReviewedLayout['measures'][number]) => ({ page, sys, x0, x1, sl });
+type ReviewedBar = ReviewedLayout['measures'][number];
 
-const checkRepeatIdentity = ({ measures }: ReviewedLayout): void => {
-    const firstVisits = new Map<number, ReturnType<typeof engravingOf>>();
+const engravingOf = ({ page, sys, x0, x1, sl }: ReviewedBar) => ({ page, sys, x0, x1, sl });
+
+const collectPrintedBars = ({ measures }: ReviewedLayout): ReviewedBar[] => {
+    const firstVisits = new Map<number, ReviewedBar>();
     measures.forEach((bar, i) => {
-        const engraving = engravingOf(bar);
         const first = firstVisits.get(bar.srcIndex);
         if (!first) {
-            firstVisits.set(bar.srcIndex, engraving);
-        } else if (!isDeepStrictEqual(engraving, first)) {
+            firstVisits.set(bar.srcIndex, bar);
+        } else if (!isDeepStrictEqual(engravingOf(bar), engravingOf(first))) {
             throw new ReviewedLayoutRefused('repeat_drift', `Performed bar ${i} moved since its first visit`);
         }
     });
+    return [...firstVisits.values()];
+};
+
+const checkPagesAndSystems = ({ pageCount, systems }: ReviewedLayout): void => {
+    systems.forEach((system, i) => {
+        if (system.page >= pageCount) {
+            throw new ReviewedLayoutRefused('page_coverage', `System ${i} is on a page past the page count`);
+        }
+        if (system.y0 >= system.y1) {
+            throw new ReviewedLayoutRefused('system_bounds', `System ${i} has no height`);
+        }
+        const previous = systems[i - 1];
+        if (!previous || system.page > previous.page) return;
+        if (system.page < previous.page || system.y0 < previous.y0) {
+            throw new ReviewedLayoutRefused('system_order', `System ${i} is printed before system ${i - 1}`);
+        }
+        if (system.y0 < previous.y1) {
+            throw new ReviewedLayoutRefused('system_bounds', `System ${i} overlaps system ${i - 1}`);
+        }
+    });
+    if (new Set(systems.map((system) => system.page)).size !== pageCount) {
+        throw new ReviewedLayoutRefused('page_coverage', 'A page has no system');
+    }
+};
+
+const checkStaffBands = ({ systems }: ReviewedLayout): void => {
+    systems.forEach(({ y0, y1, staves }, i) => {
+        if (!staves) return;
+        const valid =
+            staves.length > 0 &&
+            staves.every((band, j) => band.y0 >= (staves[j - 1]?.y1 ?? y0) && band.y0 < band.y1 && band.y1 <= y1);
+        if (!valid) {
+            throw new ReviewedLayoutRefused(
+                'staff_bounds',
+                `System ${i} staff bands are empty, overlapping, out of order or outside it`,
+            );
+        }
+    });
+};
+
+const checkBars = ({ systems }: ReviewedLayout, printedBars: ReviewedBar[]): void => {
+    printedBars.forEach((bar, i) => {
+        if (systems[bar.sys]?.page !== bar.page) {
+            throw new ReviewedLayoutRefused('system_order', `Printed bar ${i} has no system on its page`);
+        }
+        if (bar.x0 >= bar.x1) {
+            throw new ReviewedLayoutRefused('bar_bounds', `Printed bar ${i} has no width`);
+        }
+        const previous = printedBars[i - 1];
+        if (previous && (bar.sys < previous.sys || (bar.sys === previous.sys && bar.x0 < previous.x1))) {
+            throw new ReviewedLayoutRefused('bar_bounds', `Printed bar ${i} overlaps or precedes bar ${i - 1}`);
+        }
+    });
+    if (new Set(printedBars.map((bar) => bar.sys)).size !== systems.length) {
+        throw new ReviewedLayoutRefused('system_order', 'A system has no bars');
+    }
+};
+
+const checkSlots = (printedBars: ReviewedBar[]): void => {
+    printedBars.forEach(({ x0, x1, dTicks, sl = [] }, i) => {
+        const ordered = sl.every((slot, j) => {
+            const previous = sl[j - 1];
+            const advances = !previous || (slot.t > previous.t && slot.x > previous.x);
+            return advances && slot.t < dTicks && slot.x >= x0 && slot.x <= x1;
+        });
+        if (!ordered) {
+            throw new ReviewedLayoutRefused('slot_order', `Printed bar ${i} has columns out of order or outside it`);
+        }
+    });
+};
+
+const checkOnsetColumns = ({ notes }: ScoreData, { measures }: ReviewedLayout): void => {
+    const columnTicks = new Set(measures.flatMap(({ tick, sl = [] }) => sl.map((slot) => tick + slot.t)));
+    const missing = notes.find((note) => !columnTicks.has(note.t));
+    if (missing) {
+        throw new ReviewedLayoutRefused('missing_column', `No reviewed column for the onset at tick ${missing.t}`);
+    }
 };
 
 /**
@@ -160,7 +254,12 @@ export const attachReviewedLayout = (score: ScoreData, layout: ReviewedLayout): 
     }
     const reviewed = parsed.data;
     checkRouteMatch(unpositioned, reviewed);
-    checkRepeatIdentity(reviewed);
+    const printedBars = collectPrintedBars(reviewed);
+    checkPagesAndSystems(reviewed);
+    checkStaffBands(reviewed);
+    checkBars(reviewed, printedBars);
+    checkSlots(printedBars);
+    checkOnsetColumns(unpositioned, reviewed);
 
     const candidate: ScoreData = {
         ...unpositioned,
