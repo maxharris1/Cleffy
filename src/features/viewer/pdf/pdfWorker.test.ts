@@ -3,17 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const terminate = vi.hoisted(() => vi.fn());
 const pdfWorkerDestroy = vi.hoisted(() => vi.fn());
 const create = vi.hoisted(() => vi.fn(() => ({ destroy: pdfWorkerDestroy })));
+/** Every thread started, oldest first: a test fires `error` on one as the browser would. */
+const ports = vi.hoisted((): EventTarget[] => []);
 vi.mock('pdfjs-dist', () => ({ PDFWorker: { create } }));
 
 beforeEach(() => {
     terminate.mockClear();
     pdfWorkerDestroy.mockClear();
     create.mockClear();
+    ports.length = 0;
     // jsdom implements neither Worker nor module workers.
     vi.stubGlobal(
         'Worker',
-        class {
+        class extends EventTarget {
             terminate = terminate;
+            constructor() {
+                super();
+                ports.push(this);
+            }
         },
     );
 });
@@ -107,5 +114,54 @@ describe('warmPdfWorker', () => {
         vi.advanceTimersByTime(SPARE_WORKER_TTL_MS);
 
         expect(terminate).not.toHaveBeenCalled();
+    });
+
+    it('drops a warmed worker that fails, so the next createPdfWorker starts a fresh one', async () => {
+        const { createPdfWorker, warmPdfWorker } = await loadModule();
+        warmPdfWorker();
+
+        ports[0]!.dispatchEvent(new Event('error'));
+
+        expect(pdfWorkerDestroy).toHaveBeenCalledTimes(1);
+        expect(terminate).toHaveBeenCalledTimes(1);
+        createPdfWorker();
+        expect(ports).toHaveLength(2);
+        // Dropped once: a second event does not touch the worker now in use.
+        ports[0]!.dispatchEvent(new Event('error'));
+        expect(terminate).toHaveBeenCalledTimes(1);
+    });
+
+    it('can warm again after a failure, and the failed one’s expiry does not end the new one', async () => {
+        vi.useFakeTimers();
+        const { createPdfWorker, warmPdfWorker, SPARE_WORKER_TTL_MS } = await loadModule();
+        warmPdfWorker();
+        vi.advanceTimersByTime(SPARE_WORKER_TTL_MS / 2);
+
+        ports[0]!.dispatchEvent(new Event('error'));
+        expect(vi.getTimerCount()).toBe(0);
+
+        warmPdfWorker();
+        expect(ports).toHaveLength(2);
+        vi.advanceTimersByTime(SPARE_WORKER_TTL_MS / 2);
+        expect(terminate).toHaveBeenCalledTimes(1);
+        createPdfWorker();
+        expect(ports).toHaveLength(2);
+    });
+
+    it('leaves a taken worker alone when it reports an error', async () => {
+        const { createPdfWorker, warmPdfWorker } = await loadModule();
+        warmPdfWorker();
+        const removed = vi.spyOn(ports[0]!, 'removeEventListener');
+        createPdfWorker();
+        expect(removed).toHaveBeenCalledWith('error', expect.any(Function));
+        // A spare warmed since then is not dropped for it either.
+        warmPdfWorker();
+
+        ports[0]!.dispatchEvent(new Event('error'));
+
+        expect(pdfWorkerDestroy).not.toHaveBeenCalled();
+        expect(terminate).not.toHaveBeenCalled();
+        createPdfWorker();
+        expect(ports).toHaveLength(2);
     });
 });
