@@ -120,6 +120,10 @@ const SCORE_WARNING_COPY: Array<{ code: string; text: string }> = [
         text: 'Some pitches or note lengths were unclear. Check the notes and rhythm against the score.',
     },
     {
+        code: 'check_tie_stop',
+        text: 'Some tied notes may play again instead of staying held. Check them against the score.',
+    },
+    {
         code: 'multiple_movements_concatenated',
         text: 'The pieces in this file play back to back as one, so bar numbers restart partway through.',
     },
