@@ -1183,6 +1183,62 @@ describe('pulse through a short pickup', () => {
         expect(downbeat?.startedAt).toBeCloseTo(firstPulse + 4, 6);
     });
 
+    describe.each([
+        {
+            name: 'tick 480 of 1200 in 6/8',
+            num: 6,
+            den: 8,
+            bpm: 100,
+            interior: 480,
+            beat: 0.9,
+            clicks: 5,
+            beatsPerBar: 2,
+        },
+        {
+            name: 'tick 240 of 1200 in 4/4',
+            num: 4,
+            den: 4,
+            bpm: 50,
+            interior: 240,
+            beat: 1.2,
+            clicks: 9,
+            beatsPerBar: 4,
+        },
+    ])('paused around the interior beat at $name', ({ num, den, bpm, interior, beat, clicks, beatsPerBar }) => {
+        const BEAT_BLOCK = 255;
+        const resumeAfter = async (blocks: number, countIn: boolean) => {
+            const { ctx, engine } = makeEngine({ score: twoPassPickupScore(num, den, 1200), bpm });
+            await engine.play();
+            const pausedAt = (blocks * 128) / ctx.sampleRate;
+            await advance(ctx, pausedAt);
+            ctx.currentTime = pausedAt;
+            engine.pause();
+            const pausedTick = engine.getPositionTicks();
+            engine.setMetronome(true);
+            await engine.play({ countIn });
+            await advance(ctx, (clicks - 1) * beat + 0.1);
+            return { ctx, pausedTick, entry: pausedAt + START };
+        };
+
+        it.each([-1, 0, 1])('counts in evenly to the downbeat %i audio blocks from the beat', async (offset) => {
+            const { ctx, entry } = await resumeAfter(BEAT_BLOCK + offset, true);
+            expectHeard(ctx, grid(entry, beat, clicks, beatsPerBar));
+        });
+
+        it('clicks at the entry without a count-in when the beat had not sounded', async () => {
+            const { ctx, pausedTick, entry } = await resumeAfter(BEAT_BLOCK, false);
+            expect(pausedTick).toBeCloseTo(interior, 6);
+            expect(ctx.oscillators[0]?.startedAt).toBeCloseTo(entry, 6);
+            expect(ctx.oscillators[0]?.frequency.value).toBe(1300);
+        });
+
+        it('does not repeat the beat without a count-in when it had sounded', async () => {
+            const { ctx, pausedTick, entry } = await resumeAfter(BEAT_BLOCK + 1, false);
+            expect(pausedTick).toBeGreaterThan(interior + 1);
+            expect(ctx.oscillators[0]?.startedAt).toBeCloseTo(entry + beat - 128 / ctx.sampleRate, 6);
+        });
+    });
+
     it('counts into a later visit to the pickup', async () => {
         const { ctx, advanceTo } = await start(twoPassPickupScore(6, 8, 240), { countIn: true, from: 1680 });
         await advanceTo(START + 3.1);
