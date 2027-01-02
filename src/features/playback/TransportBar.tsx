@@ -301,7 +301,7 @@ const StaleAnalysisNotice = (props: { engineVersion: string | null; canManage: b
 };
 
 /** Persistent, collapsed disclosure of what the analysis could not do. */
-const ScoreWarnings = (props: { warnings: readonly string[] }) => {
+export const ScoreWarnings = (props: { warnings: readonly string[] }) => {
     const [open, setOpen] = useState(false);
     const present = SCORE_WARNING_COPY.filter((entry) => props.warnings.includes(entry.code));
     if (present.length === 0) {
