@@ -16,7 +16,9 @@ import { docDbTopic } from '@/sync/realtimeChannel';
  *   - A's history snapshot and the teacher's shared practice note land on the
  *     copy, and A claims a PDF export of it;
  *   - B is refused A's copy everywhere, and B's copy and the original stay clean;
- *   - the teacher's library lists the original and none of the copies.
+ *   - the teacher's library lists the original and none of the copies;
+ *   - the teacher's copy index (fetchCopyIndex) reads both copies through its
+ *     embedded documents read, and another teacher's comes back empty.
  *
  * Needs the local stack, so the root `npm run test` skips it unless the three
  * settings are there. CI runs it with CLEFFY_REQUIRE_LOCAL_DB=1:
@@ -38,6 +40,7 @@ const state = vi.hoisted(() => ({ client: null as SupabaseClient | null }));
 vi.mock('@/lib/supabase', () => ({ getSupabase: () => state.client }));
 
 import { listNotes, createNote, todayIsoDate } from '@/features/notes/notesService';
+import { fetchCopyIndex } from '@/features/roster/copyIndex';
 import { fetchMyAssignments } from '@/features/student/studentApi';
 
 const PDF_BYTES = new Uint8Array(readFileSync('e2e-fixtures/one-page-score.pdf'));
@@ -332,6 +335,39 @@ describe.skipIf(!REQUIRED && (!URL || !ANON_KEY || !SERVICE_KEY))(
             expect(error).toBeNull();
             const ids = ((data as { documents: Array<{ id: string }> }).documents ?? []).map((row) => row.id);
             expect(ids).toEqual([originalId]);
+        });
+
+        it("the teacher's copy index reads each copy through the embedded document, and another teacher's is empty", async () => {
+            const raw = await teacher
+                .from('assignments')
+                .select('document_id, documents(copy_of, copy_kind)')
+                .in('document_id', [copyA, copyB]);
+            expect(raw.error).toBeNull();
+            const documents = { copy_of: originalId, copy_kind: 'student' };
+            expect(new Map(raw.data!.map((row) => [row.document_id, row.documents]))).toEqual(
+                new Map([
+                    [copyA, documents],
+                    [copyB, documents],
+                ]),
+            );
+
+            state.client = teacher;
+            const index = await fetchCopyIndex();
+            expect(new Set(index.byCopy.keys())).toEqual(new Set([copyA, copyB]));
+            expect(index.byCopy.get(copyA)).toMatchObject({
+                originalId,
+                kind: 'student',
+                members: [{ studentUserId: studentAId }],
+            });
+            expect(new Set(index.byOriginal.get(originalId)!.map(({ id }) => id))).toEqual(new Set([copyA, copyB]));
+
+            const password = `pw-${randomUUID()}`;
+            const otherEmail = `student-copy-other-teacher-${randomUUID()}@example.invalid`;
+            await createAccount(otherEmail, password, {});
+            state.client = await signIn(otherEmail, password);
+            const others = await fetchCopyIndex();
+            expect(others.byCopy.size).toBe(0);
+            expect(others.byOriginal.size).toBe(0);
         });
     },
 );

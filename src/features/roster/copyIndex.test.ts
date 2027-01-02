@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     buildCopyIndex,
@@ -273,21 +273,34 @@ describe('copiesOfScore', () => {
     });
 });
 
-const transport = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+interface AssignedRow {
+    document_id: string;
+    student_user_id: string;
+    documents: { copy_of: string | null; copy_kind: CopyKind | null } | null;
+}
+
+const MAX_ROWS = 1000;
+
+/** What the fake PostgREST answers the assignments read with: rows, or a refusal. */
+const server: { assignments: AssignedRow[]; refusal: string | null } = { assignments: [], refusal: null };
+const requests: URL[] = [];
+
+const transport = async (input: RequestInfo | URL): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    requests.push(url);
     if (url.pathname.endsWith('/assignments')) {
-        return Response.json([...assigned('g1', 'u-leo', 'u-chloe'), ...assigned('c1', 'u-ana')]);
+        if (server.refusal !== null) {
+            return Response.json({ message: server.refusal }, { status: 400 });
+        }
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const limit = Math.min(Number(url.searchParams.get('limit') ?? MAX_ROWS), MAX_ROWS);
+        return Response.json(server.assignments.slice(offset, offset + limit));
     }
     if (url.pathname.endsWith('/managed_students')) {
         return Response.json(roster.map((row) => ({ ...row, archived_at: null })));
     }
-    if (url.pathname.endsWith('/documents')) {
-        const ids = (url.searchParams.get('id') ?? '').replace(/^in\.\(|\)$/g, '').split(',');
-        const rows = [copyRow('g1', 'group', 'o1'), copyRow('c1', 'student', 'o1')];
-        return Response.json(rows.filter((row) => ids.includes(row.id)));
-    }
     return new Response('not found', { status: 404 });
-});
+};
 
 const client = createClient('http://postgrest.test', 'anon-key', {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -297,6 +310,20 @@ const client = createClient('http://postgrest.test', 'anon-key', {
 vi.mock('@/lib/supabase', () => ({ getSupabase: () => client }));
 
 describe('fetchCopyIndex', () => {
+    const given = (documents: AssignedRow['documents'], documentId: string, ...students: string[]): AssignedRow[] =>
+        assigned(documentId, ...students).map((row) => ({ ...row, documents }));
+
+    const requestsTo = (table: string) => requests.filter(({ pathname }) => pathname.endsWith(`/${table}`));
+
+    beforeEach(() => {
+        requests.length = 0;
+        server.refusal = null;
+        server.assignments = [
+            ...given({ copy_of: 'o1', copy_kind: 'group' }, 'g1', 'u-leo', 'u-chloe'),
+            ...given({ copy_of: 'o1', copy_kind: 'student' }, 'c1', 'u-ana'),
+        ];
+    });
+
     it('labels every copy the teacher assigned from the live rows', async () => {
         const index = await fetchCopyIndex();
 
@@ -304,5 +331,55 @@ describe('fetchCopyIndex', () => {
         expect(index.byStudent.get('r-leo')?.map((found) => copyMenuDetail(found, 'r-leo'))).toEqual([
             'Shared with Chloe',
         ]);
+    });
+
+    it('reads the copy columns with the assignments, not in a second documents request', async () => {
+        await fetchCopyIndex();
+
+        expect(requestsTo('documents')).toEqual([]);
+        expect(requestsTo('assignments').map(({ searchParams }) => searchParams.get('select'))).toEqual([
+            'document_id,student_user_id,documents(copy_of,copy_kind)',
+        ]);
+        expect(requests).toHaveLength(2);
+    });
+
+    it('makes one copy of a group copy that several members were given', async () => {
+        const index = await fetchCopyIndex();
+
+        expect([...index.byCopy.keys()]).toEqual(['g1', 'c1']);
+        expect(index.byOriginal.get('o1')?.map(({ id }) => id)).toEqual(['g1', 'c1']);
+        expect(index.byCopy.get('g1')?.members).toEqual([member('Chloe'), member('Leo')]);
+    });
+
+    it('skips an assignment whose document cannot be read', async () => {
+        server.assignments = [...given(null, 'hidden', 'u-dev'), ...server.assignments];
+
+        const index = await fetchCopyIndex();
+
+        expect([...index.byCopy.keys()]).toEqual(['g1', 'c1']);
+        expect(index.byStudent.has('r-dev')).toBe(false);
+    });
+
+    it('pages past 1,000 assignments, newest first with id as the tie-break', async () => {
+        server.assignments = Array.from({ length: MAX_ROWS + 1 }, (_, n) =>
+            given({ copy_of: `o${n}`, copy_kind: 'student' }, `c${n}`, 'u-leo'),
+        ).flat();
+
+        const index = await fetchCopyIndex();
+
+        expect(index.byCopy.size).toBe(MAX_ROWS + 1);
+        expect(index.byOriginal.get(`o${MAX_ROWS}`)?.map(copyLabel)).toEqual(['Leo’s copy']);
+        const pages = requestsTo('assignments').map(({ searchParams }) => searchParams);
+        expect(pages.map((params) => params.get('offset'))).toEqual(['0', String(MAX_ROWS)]);
+        expect(pages.map((params) => params.get('order'))).toEqual([
+            'created_at.desc,id.asc',
+            'created_at.desc,id.asc',
+        ]);
+    });
+
+    it('says score copies could not be loaded when the read is refused', async () => {
+        server.refusal = 'permission denied';
+
+        await expect(fetchCopyIndex()).rejects.toThrow('Could not load score copies: permission denied');
     });
 });
