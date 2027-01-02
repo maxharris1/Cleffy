@@ -22,6 +22,7 @@ vi.mock('@/features/playback/scoreAnalysisService', async (importOriginal) => ({
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
+const DROPPED_PITCH_REASON = 'Playback skips notes with unreadable pitches. Check the notes against the score.';
 
 const makeLongBarScore = (overrides: Partial<ScoreData> = {}): ScoreData => ({
     ...tinyScore,
@@ -460,6 +461,7 @@ describe('StudioBar review-before-play gate', () => {
             'uncertain_timed_note',
             /some pitches or note lengths were unclear\. check the notes and rhythm against the score\./i,
         ],
+        ['dropped_pitch', DROPPED_PITCH_REASON],
     ])('renders ReviewBeforePlay, disables Play, and guards engine.play() for %s', async (code, reasonPattern) => {
         const { engine } = renderStudioBar({ score: scoreWithWarnings([code]) });
 
@@ -515,29 +517,20 @@ describe('StudioBar review-before-play gate', () => {
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
 
-    it('previews a skipped-note score from the keyboard and asks again for a different score', async () => {
-        const { props, rerender } = renderStudioBar({ score: scoreWithWarnings(['missing_duration']) });
+    it.each(['missing_duration', 'uncertain_timed_note', 'dropped_pitch'])(
+        'previews a %s score from the keyboard and asks again for a different score',
+        async (code) => {
+            const { props, rerender } = renderStudioBar({ score: scoreWithWarnings([code]) });
 
-        screen.getByRole('button', { name: 'Preview anyway' }).focus();
-        await userEvent.keyboard(' ');
-        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+            screen.getByRole('button', { name: 'Preview anyway' }).focus();
+            await userEvent.keyboard(' ');
+            expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
 
-        rerender(<StudioBar {...props} score={scoreWithWarnings(['missing_duration'])} />);
-        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
-    });
-
-    it('previews an uncertain-note score from the keyboard and asks again for a different score', async () => {
-        const { props, rerender } = renderStudioBar({ score: scoreWithWarnings(['uncertain_timed_note']) });
-
-        screen.getByRole('button', { name: 'Preview anyway' }).focus();
-        await userEvent.keyboard(' ');
-        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
-
-        rerender(<StudioBar {...props} score={scoreWithWarnings(['uncertain_timed_note'])} />);
-        expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
-    });
+            rerender(<StudioBar {...props} score={scoreWithWarnings([code])} />);
+            expect(screen.getByRole('button', { name: 'Preview anyway' })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+        },
+    );
 
     it.each([
         ['clean analysis', []],
@@ -641,6 +634,7 @@ describe('StudioBar review-before-play gate', () => {
     it.each([
         ['long-bar', makeLongBarScore, LONG_BAR_REASON],
         ['consecutive-bar', makeCumulativeBarsScore, CUMULATIVE_BARS_REASON],
+        ['dropped-pitch', () => scoreWithWarnings(['dropped_pitch']), DROPPED_PITCH_REASON],
     ])(
         'shares %s review consent between Studio and Practice and resets on a new analysis',
         async (_label, makeScore, reason) => {

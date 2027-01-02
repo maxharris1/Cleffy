@@ -32,6 +32,7 @@ const METER_SUSPECT_REASON = "Some bars don't match their time signature. Rhythm
 const TIE_STOP_COPY = 'Some tied notes may play again instead of staying held. Check them against the score.';
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
+const DROPPED_PITCH_REASON = 'Playback skips notes with unreadable pitches. Check the notes against the score.';
 const SIX_BARS = [2080, 2080, 2080, 1920, 1920, 1920].map((dTicks) => ({ dTicks }));
 const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 
@@ -794,6 +795,7 @@ describe('review before playing an uncertain score', () => {
             'uncertain_timed_note',
             /some pitches or note lengths were unclear\. check the notes and rhythm against the score\./i,
         ],
+        ['dropped_pitch', DROPPED_PITCH_REASON],
     ])('blocks Play for %s until Preview anyway is chosen', async (code, reasonPattern) => {
         const { engine } = renderBar({ state: readyState([code]) });
 
@@ -902,35 +904,23 @@ describe('review before playing an uncertain score', () => {
         expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
     });
 
-    it('previews a skipped-note score from the keyboard and asks again for a different score', async () => {
-        const { props, rerender } = renderBar({ state: readyState(['missing_duration']) });
-        const preview = () => screen.getByRole('button', { name: /preview anyway/i });
-        const play = () => screen.getByRole('button', { name: 'Play' });
-        for (const key of ['{Enter}', ' ']) {
+    it.each(['missing_duration', 'uncertain_timed_note', 'dropped_pitch'])(
+        'previews a %s score from the keyboard and asks again for a different score',
+        async (code) => {
+            const { props, rerender } = renderBar({ state: readyState([code]) });
+            const preview = () => screen.getByRole('button', { name: /preview anyway/i });
+            const play = () => screen.getByRole('button', { name: 'Play' });
+            for (const key of ['{Enter}', ' ']) {
+                expect(play()).toBeDisabled();
+                preview().focus();
+                await userEvent.keyboard(key);
+                expect(play()).toBeEnabled();
+                rerender(<TransportBar {...props} state={readyState([code])} />);
+                expect(preview()).toBeInTheDocument();
+            }
             expect(play()).toBeDisabled();
-            preview().focus();
-            await userEvent.keyboard(key);
-            expect(play()).toBeEnabled();
-            rerender(<TransportBar {...props} state={readyState(['missing_duration'])} />);
-            expect(preview()).toBeInTheDocument();
-        }
-        expect(play()).toBeDisabled();
-    });
-
-    it('previews an uncertain-note score from the keyboard and resets approval for another score', async () => {
-        const { props, rerender } = renderBar({ state: readyState(['uncertain_timed_note']) });
-        const preview = () => screen.getByRole('button', { name: /preview anyway/i });
-        const play = () => screen.getByRole('button', { name: 'Play' });
-        for (const key of ['{Enter}', ' ']) {
-            expect(play()).toBeDisabled();
-            preview().focus();
-            await userEvent.keyboard(key);
-            expect(play()).toBeEnabled();
-            rerender(<TransportBar {...props} state={readyState(['uncertain_timed_note'])} />);
-            expect(preview()).toBeInTheDocument();
-        }
-        expect(play()).toBeDisabled();
-    });
+        },
+    );
 
     it('clears consent across a regeneration cycle', async () => {
         const initial = readyState(['meter_suspect']);
@@ -1070,9 +1060,38 @@ describe('shared playback helpers', () => {
             ['measure_geometry_mismatch', 'uncertain_timed_note'],
             /^Some pitches or note lengths were unclear\. Check the notes and rhythm against the score\.$/,
         ],
+        [['dropped_pitch', 'missing_duration'], /skips notes with unreadable lengths/i],
+        [['dropped_pitch', 'measure_geometry_mismatch'], /stopped lining up with the page/i],
+        [['dropped_pitch', 'uncertain_timed_note'], /some pitches or note lengths were unclear/i],
+        [['dropped_pitch', 'meter_suspect'], METER_SUSPECT_REASON],
+        [['dropped_pitch', 'check_pickup'], PICKUP_REASON],
+        [['dropped_pitch', 'repeats_ignored'], /first and second endings/i],
+        [
+            ['repeats_unrolled', 'dropped_pitch'],
+            /^Playback skips notes with unreadable pitches\. Check the notes against the score\.$/,
+        ],
     ])('ranks the review reasons among %j', (warnings, reason) => {
         expect(reviewBeforePlayReason(withWarnings(warnings))).toMatch(reason);
         expect(reviewBeforePlayReason(withWarnings([...warnings].reverse()))).toMatch(reason);
+    });
+
+    it.each([
+        [['dropped_pitch', 'measure_overfull'], 'a long bar', [1920, 2400, 1920], LONG_BAR_REASON],
+        [
+            ['dropped_pitch', 'measure_overfull'],
+            'consecutive long bars',
+            SIX_BARS.map((bar) => bar.dTicks),
+            CUMULATIVE_BARS_REASON,
+        ],
+        [['dropped_pitch', 'measure_overfull'], 'no long bar', [1920, 1920, 1920], DROPPED_PITCH_REASON],
+    ])('ranks the review reasons among %j with %s', (warnings, _label, bars, reason) => {
+        for (const order of [warnings, [...warnings].reverse()]) {
+            const score = makeMeasuresScore(
+                bars.map((dTicks) => ({ dTicks })),
+                { warnings: order },
+            );
+            expect(reviewBeforePlayReason(score)).toBe(reason);
+        }
     });
 
     it('requests review for uncertain_timed_note even on a single overfull bar', () => {
