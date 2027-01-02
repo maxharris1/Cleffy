@@ -3336,6 +3336,8 @@ describe('CallPeerEngine with linked FakePeerConnections', () => {
 
         expect(camA.stop).toHaveBeenCalledTimes(1);
         expect(camB.stop).toHaveBeenCalledTimes(1);
+        // Let the hangup reach the teacher here, or its re-arm starts a timer on the next test's fake clock.
+        await settle();
     });
 
     it('leave() during a pending device switch stops the new tracks and frees the next call to switch', async () => {
