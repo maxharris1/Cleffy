@@ -27,6 +27,24 @@ import { parseScoreData, type ScoreData, type ScoreMeasure } from '@/types/score
 
 const { measures, notes, timeSignatures } = tinyScore;
 
+const meteredScore = (num: number, den: number, bars: [n: number, dTicks: number][]): ScoreData => {
+    let end = 0;
+    const metered = bars.map(([n, dTicks]): ScoreMeasure => {
+        const tick = end;
+        end += dTicks;
+        return { n, tick, dTicks, page: 0, sys: 0, x0: 0, x1: 1 };
+    });
+    return { ...tinyScore, timeSignatures: [{ tick: 0, num, den }], totalTicks: end, measures: metered, notes: [] };
+};
+
+const beatsOf = (score: ScoreData, index: number) => {
+    const measure = score.measures[index];
+    if (!measure) {
+        throw new Error(`no measure at index ${index}`);
+    }
+    return beatsForMeasure(measure, score.timeSignatures);
+};
+
 describe('tinyScore fixture', () => {
     it('round-trips through parseScoreData', () => {
         expect(parseScoreData(JSON.parse(JSON.stringify(tinyScore)))).toEqual(tinyScore);
@@ -225,6 +243,43 @@ describe('beatsForMeasure', () => {
         }
         expect(beatsForMeasure(pickup, timeSignatures)).toEqual([{ tick: 0, accent: false }]);
     });
+
+    it.each([
+        { name: 'half a beat in 4/4', num: 4, den: 4, dTicks: 240, ticks: [] },
+        { name: 'a third of a beat in 6/8', num: 6, den: 8, dTicks: 240, ticks: [] },
+        { name: 'one and a third beats in 6/8', num: 6, den: 8, dTicks: 960, ticks: [240] },
+        { name: 'two and a half beats in 4/4', num: 4, den: 4, dTicks: 1200, ticks: [240, 720] },
+        { name: 'two whole beats in 4/4', num: 4, den: 4, dTicks: 960, ticks: [0, 480] },
+    ])('counts a pickup of $name back from its barline', ({ num, den, dTicks, ticks }) => {
+        const bar = num * ticksPerBeat(den);
+        const score = meteredScore(num, den, [
+            [0, dTicks],
+            [1, bar],
+            [0, dTicks],
+            [1, bar],
+        ]);
+        const unaccented = (from: number) => ticks.map((tick) => ({ tick: from + tick, accent: false }));
+        expect(beatsOf(score, 0)).toEqual(unaccented(0));
+        expect(beatsOf(score, 2)).toEqual(unaccented(dTicks + bar));
+    });
+
+    it('starts a positively numbered short bar on its left edge', () => {
+        const score = meteredScore(4, 4, [
+            [1, 1920],
+            [2, 720],
+        ]);
+        expect(beatsOf(score, 1)).toEqual([
+            { tick: 1920, accent: false },
+            { tick: 2400, accent: false },
+        ]);
+    });
+
+    it('accents a full bar numbered 0', () => {
+        expect(beatsOf(meteredScore(6, 8, [[0, 1440]]), 0)).toEqual([
+            { tick: 0, accent: true },
+            { tick: 720, accent: false },
+        ]);
+    });
 });
 
 describe('countInClicks', () => {
@@ -256,6 +311,44 @@ describe('countInClicks', () => {
         const clicks = countInClicks(tinyScore, 480 + 960);
         expect(clicks.map((c) => c.offsetTicks)).toEqual([2880, 2400, 1920, 1440, 960, 480]);
         expect(clicks.filter((c) => c.accent).map((c) => c.offsetTicks)).toEqual([2880, 960]);
+    });
+
+    it.each([
+        { name: 'the top of a 6/8 pickup', num: 6, den: 8, dTicks: 240, rel: 0, clicks: 4 },
+        { name: 'the top of a 4/4 pickup', num: 4, den: 4, dTicks: 240, rel: 0, clicks: 8 },
+        { name: 'tick 99.84 of 240', num: 4, den: 4, dTicks: 240, rel: 99.84, clicks: 8 },
+        { name: 'the last tick of 240', num: 4, den: 4, dTicks: 240, rel: 239.5, clicks: 8 },
+        { name: 'before an interior beat', num: 6, den: 8, dTicks: 960, rel: 100.5, clicks: 3 },
+        { name: 'on an interior beat', num: 6, den: 8, dTicks: 960, rel: 240, clicks: 3 },
+        { name: 'after an interior beat', num: 6, den: 8, dTicks: 960, rel: 240.25, clicks: 4 },
+    ])('counts two bars to the barline from $name', ({ num, den, dTicks, rel, clicks }) => {
+        const bar = num * ticksPerBeat(den);
+        const beat = clickBeatTicks({ tick: 0, num, den });
+        const score = meteredScore(num, den, [
+            [0, dTicks],
+            [1, bar],
+            [0, dTicks],
+            [1, bar],
+        ]);
+        for (const pickupStart of [0, dTicks + bar]) {
+            const startTick = pickupStart + rel;
+            const ticksToBarline = dTicks - rel;
+            expect(countInClicks(score, startTick)).toEqual(
+                Array.from({ length: clicks }, (_, i) => ({
+                    offsetTicks: expect.closeTo(2 * bar - i * beat - ticksToBarline, 6),
+                    accent: i * beat === 0 || i * beat === bar,
+                })),
+            );
+        }
+    });
+
+    it('snaps an off-beat entry to a positively numbered short bar down to the beat', () => {
+        const score = meteredScore(4, 4, [
+            [1, 1920],
+            [2, 240],
+            [3, 1920],
+        ]);
+        expect(countInClicks(score, 1920).map((c) => c.offsetTicks)).toEqual([3360, 2880, 2400, 1920, 1440, 960, 480]);
     });
 });
 
