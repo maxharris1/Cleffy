@@ -84,6 +84,10 @@ const expectRefusal = (reason: ReviewedLayoutRefusal, mutate: Mutate) => {
 
 const extra = (target: object | undefined) => Object.assign(target!, { reviewer: 'x' });
 
+/** `JSON.parse` creates this own key, and zod drops it without an unrecognized-key issue. */
+const extraProto = (target: object | undefined) =>
+    Object.defineProperty(target!, '__proto__', { value: 1, enumerable: true, configurable: true, writable: true });
+
 describe('attachReviewedLayout contract', () => {
     it('returns a new schema-valid score keeping every musical field and warning except no_geometry', () => {
         const score = makeScore();
@@ -155,6 +159,35 @@ describe('attachReviewedLayout contract', () => {
         ['a layout staff band', 'invalid_layout', (_, l) => extra(l.systems[0]!.staves![0])],
         ['a layout slot', 'invalid_layout', (_, l) => extra(l.measures[4]!.sl![0])],
     ])('refuses extra fields on %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it.each<Case>([
+        ['the score', 'unsupported_score', (s) => extraProto(s)],
+        ['a score measure', 'unsupported_score', (s) => extraProto(s.measures[4])],
+        ['a score note', 'unsupported_score', (s) => extraProto(s.notes[0])],
+        ['the layout', 'invalid_layout', (_, l) => extraProto(l)],
+        ['a layout measure', 'invalid_layout', (_, l) => extraProto(l.measures[4])],
+        ['a layout system', 'invalid_layout', (_, l) => extraProto(l.systems[0])],
+        ['a layout staff band', 'invalid_layout', (_, l) => extraProto(l.systems[0]!.staves![0])],
+        ['a layout slot', 'invalid_layout', (_, l) => extraProto(l.measures[4]!.sl![0])],
+    ])('refuses an own __proto__ key on %s with %s', (_name, reason, mutate) => expectRefusal(reason, mutate));
+
+    it('refuses an own __proto__ key parsed from layout JSON', () => {
+        const layout = JSON.parse(`{"__proto__":1,${JSON.stringify(makeLayout()).slice(1)}`) as ReviewedLayout;
+        expect(Object.keys(layout)).toContain('__proto__');
+        expect(() => attachReviewedLayout(makeScore(), layout)).toThrow(ReviewedLayoutRefused);
+    });
+
+    it('accepts a layout read from JSON, with or without staff bands and chord columns', () => {
+        const full = makeLayout();
+        const bare = makeLayout();
+        bare.systems.forEach((system) => delete system.staves);
+        bare.measures.forEach((bar) => delete bar.sl);
+        for (const layout of [full, bare]) {
+            const out = attachReviewedLayout(makeScore(), JSON.parse(JSON.stringify(layout)) as ReviewedLayout);
+            expect(out.systems).toStrictEqual(layout.systems);
+            expect(out.measures).toStrictEqual(layout.measures);
+        }
+    });
 
     it.each<Case>([
         ['version 2', 'unsupported_score', (s) => (s.version = 2)],

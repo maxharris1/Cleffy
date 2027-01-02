@@ -154,6 +154,10 @@ export const attachReviewedLayout = (score: ScoreData, layout: ReviewedLayout): 
     if (!parsed.success) {
         throw new ReviewedLayoutRefused('invalid_layout', `Invalid layout: ${parsed.error.issues[0]?.message}`);
     }
+    // strictObject drops an own `__proto__` key instead of reporting it.
+    if (!isDeepStrictEqual(parsed.data, layout)) {
+        throw new ReviewedLayoutRefused('invalid_layout', 'Layout does not match the reviewed layout contract exactly');
+    }
     const reviewed = parsed.data;
     checkRouteMatch(unpositioned, reviewed);
     checkRepeatIdentity(reviewed);
