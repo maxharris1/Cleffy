@@ -1353,12 +1353,18 @@ const scanPart = (part: Elem, ctx: PartContext): RawMeasure[] => {
                         }
                     }
                     if (qbpm === null) {
-                        const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
-                        const perMinute = metronome ? childText(metronome, 'per-minute') : null;
-                        const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
-                        if (Number.isFinite(parsed) && parsed > 0) {
-                            qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                        const tied = tiedMetronomeBpm(child);
+                        if (tied !== null) {
+                            qbpm = tied;
                             tempoSrc = 'metronome';
+                        } else {
+                            const metronome = child.getElementsByTagName('metronome').item(0) as Elem | null;
+                            const perMinute = metronome ? childText(metronome, 'per-minute') : null;
+                            const parsed = perMinute ? Number.parseFloat(perMinute) : NaN;
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                                qbpm = Math.round(parsed * beatUnitToQuarters(metronome));
+                                tempoSrc = 'metronome';
+                            }
                         }
                     }
                     if (qbpm !== null) {
@@ -2594,6 +2600,111 @@ const beatUnitToQuarters = (metronome: Elem | null): number => {
         add /= 2;
     }
     return factor;
+};
+
+const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
+
+const hasNonWhitespaceText = (parent: Elem): boolean => {
+    for (let i = 0; i < parent.childNodes.length; i++) {
+        const node = parent.childNodes[i];
+        if (node && (node.nodeType === 3 || node.nodeType === 4) && !XML_WHITESPACE_RE.test(node.nodeValue ?? '')) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const dottedBeatUnitQuarters = (unitEl: Elem, dots: readonly Elem[]): number | null => {
+    const raw = unitEl.textContent ?? '';
+    if (childElements(unitEl).length > 0 || NON_XML_SPACE_RE.test(raw)) {
+        return null;
+    }
+    const unit = raw.trim().toLowerCase();
+    const base = Object.hasOwn(BEAT_UNIT_QUARTERS, unit) ? BEAT_UNIT_QUARTERS[unit] : undefined;
+    if (base === undefined) {
+        return null;
+    }
+    let quarters = base;
+    let add = base / 2;
+    for (const dot of dots) {
+        if (childElements(dot).length > 0 || (dot.textContent ?? '') !== '') {
+            return null;
+        }
+        quarters += add;
+        add /= 2;
+    }
+    return quarters;
+};
+
+const beatUnitTiedGroupQuarters = (group: Elem): number | null => {
+    if (hasNonWhitespaceText(group)) {
+        return null;
+    }
+    const [unitEl, ...dots] = childElements(group);
+    if (!unitEl || unitEl.nodeName !== 'beat-unit' || dots.some((el) => el.nodeName !== 'beat-unit-dot')) {
+        return null;
+    }
+    return dottedBeatUnitQuarters(unitEl, dots);
+};
+
+const exactPositiveNumber = (element: Elem): number | null => {
+    const text = element.textContent ?? '';
+    if (childElements(element).length > 0 || !STANDALONE_SOUND_TEMPO_RE.test(text) || NON_XML_SPACE_RE.test(text)) {
+        return null;
+    }
+    const value = Number(text);
+    return Number.isFinite(value) && value > 0 ? value : null;
+};
+
+/** @see https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/beat-unit-tied/ */
+const tiedMetronomeBpm = (direction: Elem): number | null => {
+    const allMetronomes = direction.getElementsByTagName('metronome');
+    if (allMetronomes.length !== 1) {
+        return null;
+    }
+    const metronome = allMetronomes.item(0) as Elem | null;
+    if (
+        !metronome ||
+        metronome.parentNode?.nodeName !== 'direction-type' ||
+        metronome.parentNode.parentNode !== direction ||
+        hasNonWhitespaceText(metronome)
+    ) {
+        return null;
+    }
+    const children = childElements(metronome);
+    const primaryUnit = children[0];
+    if (!primaryUnit || primaryUnit.nodeName !== 'beat-unit') {
+        return null;
+    }
+    let index = 1;
+    const primaryDots: Elem[] = [];
+    for (let el = children[index]; el?.nodeName === 'beat-unit-dot'; el = children[++index]) {
+        primaryDots.push(el);
+    }
+    const primaryQuarters = dottedBeatUnitQuarters(primaryUnit, primaryDots);
+    if (primaryQuarters === null) {
+        return null;
+    }
+    let totalQuarters = primaryQuarters;
+    let tiedCount = 0;
+    for (let el = children[index]; el?.nodeName === 'beat-unit-tied'; el = children[++index]) {
+        const tiedQuarters = beatUnitTiedGroupQuarters(el);
+        if (tiedQuarters === null) {
+            return null;
+        }
+        totalQuarters += tiedQuarters;
+        tiedCount++;
+    }
+    const perMinuteEl = children[index];
+    if (tiedCount === 0 || !perMinuteEl || perMinuteEl.nodeName !== 'per-minute' || index !== children.length - 1) {
+        return null;
+    }
+    const rate = exactPositiveNumber(perMinuteEl);
+    if (rate === null) {
+        return null;
+    }
+    const qbpm = rate * totalQuarters;
+    return Number.isFinite(qbpm) ? Math.round(qbpm) : null;
 };
 
 /**
