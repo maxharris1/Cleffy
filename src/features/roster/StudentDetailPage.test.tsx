@@ -38,6 +38,7 @@ vi.mock('@/features/roster/rosterService', () => ({
     listAssignmentsForStudent: (...args: unknown[]) => listAssignmentsForStudent(...args),
     listAssignmentsForStudents: (...args: unknown[]) => listAssignmentsForStudents(...args),
     documentThumbRevs: (...args: unknown[]) => documentThumbRevs(...args),
+    readAssignmentsByStudent: (...args: unknown[]) => listAssignmentsForStudents(...args),
     setAssignmentAccess: (...args: unknown[]) => setAssignmentAccess(...args),
     unassignScore: (...args: unknown[]) => unassignScore(...args),
     fetchStudentTimeline: (...args: unknown[]) => fetchStudentTimeline(...args),

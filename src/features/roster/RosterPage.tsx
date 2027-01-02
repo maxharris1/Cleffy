@@ -19,9 +19,9 @@ import {
 import {
     attestationFor,
     attestationProblem,
-    listAssignmentsForStudents,
     listRoster,
     provisionStudent,
+    readAssignmentsByStudent,
     type ProvisionOptions,
     type RosterAssignment,
 } from '@/features/roster/rosterService';
@@ -71,7 +71,7 @@ const noRosterOnThisPlan = (tier: EffectiveTier): LimitReachedError =>
         tier: tier === 'student' ? 'free' : tier,
     });
 
-const countsOf = (grouped: Map<string, RosterAssignment[]>): Array<[string, number]> =>
+const countsOf = (grouped: Map<string, Pick<RosterAssignment, 'assignment'>[]>): Array<[string, number]> =>
     [...grouped.entries()].map(([id, rows]) => [id, rows.length]);
 
 /** The newest counts known, with the cache basis they were read against. */
@@ -113,7 +113,7 @@ export const RosterPage = () => {
         useOutletContext<LibraryOutletContext>();
 
     const [students, setStudents] = useState<ManagedStudentRow[] | null>(null);
-    const [assignments, setAssignments] = useState<Map<string, RosterAssignment[]>>(new Map());
+    const [assignments, setAssignments] = useState<Map<string, Pick<RosterAssignment, 'assignment'>[]>>(new Map());
     /**
      * Counts from the Dexie snapshot, shown until the network's assignments
      * arrive (then null). Without them every cached row would read "No scores"
@@ -151,7 +151,7 @@ export const RosterPage = () => {
         // Read before the request, so a count change acknowledged meanwhile outranks this batch.
         const batchBasis = readRosterCacheBasis(userId);
         // A refresh after an add re-reads only the roster, so this batch is the newest whatever the roster read did.
-        listAssignmentsForStudents().then(
+        readAssignmentsByStudent().then(
             (grouped) => {
                 if (!mounted) {
                     return;
@@ -590,7 +590,7 @@ const StudentRow = ({
 }: {
     student: ManagedStudentRow;
     index: number;
-    assignments: RosterAssignment[];
+    assignments: Pick<RosterAssignment, 'assignment'>[];
     /** Snapshot count while the network's assignments are still out (else undefined). */
     cachedCount?: number;
 }) => {

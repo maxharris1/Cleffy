@@ -412,6 +412,20 @@ export const documentThumbRevs = async (documentIds: string[]): Promise<Map<stri
 };
 
 /**
+ * The rows of listAssignmentsForStudents without their score titles, which
+ * cost a second round of requests: enough for counts and due dates.
+ */
+export const readAssignmentsByStudent = async (): Promise<Map<string, Pick<RosterAssignment, 'assignment'>[]>> => {
+    const grouped = new Map<string, Pick<RosterAssignment, 'assignment'>[]>();
+    for (const assignment of await readAssignments()) {
+        const forStudent = grouped.get(assignment.student_user_id) ?? [];
+        forStudent.push({ assignment });
+        grouped.set(assignment.student_user_id, forStudent);
+    }
+    return grouped;
+};
+
+/**
  * Every assignment the teacher owns, grouped by the student it belongs to.
  *
  * No teacher filter: the assignments policy already resolves to "mine as the

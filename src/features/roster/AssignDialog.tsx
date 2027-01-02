@@ -318,8 +318,8 @@ const ACCESS_HINT: Record<AssignmentAccess, Record<CopyKind, string>> = {
  * itself for an assignment written before the copy model.
  *
  * Read from the teacher's whole assignment map rather than a per-document
- * query: it is the same call the roster page makes, rosters are dozens of rows
- * at most, and it keeps the service surface to the one grouped read.
+ * query: rosters are dozens of rows at most. The roster page groups the same
+ * rows with readAssignmentsByStudent, which leaves out the copyOf matched here.
  */
 const assignedStudentIds = async (documentId: string): Promise<Set<string>> => {
     const held = new Set<string>();
