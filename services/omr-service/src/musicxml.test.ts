@@ -2685,6 +2685,10 @@ describe('explicit cue notes', () => {
         const TWELVE_CUES = pitched('B', 4, 1, { cue: true }).repeat(12);
         const cueOnly: TestPart = { name: 'Piano I', measures: [attrs(2) + TWELVE_CUES] };
         const grandPiano: TestPart = { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF] };
+        const withDamage = (valid: string, damaged: string): TestPart => ({
+            name: 'Piano II',
+            measures: [(attrs(2) + DOTTED_HALF).replace(valid, damaged)],
+        });
         const singleStaffPiano: TestPart = { name: 'Piano II', measures: [attrs(1) + DOTTED_HALF] };
 
         const attacksOf = (score: Pick<MusicalScore, 'notes'>): Array<{ t: number; p: number; h: number }> =>
@@ -2737,6 +2741,26 @@ describe('explicit cue notes', () => {
             const winner = { ...cueOnly, measures: [attrs(2) + GRACE + TWELVE_CUES.repeat(2) + GRACE + rest(4)] };
             const parsed = parseMusicXmlString(scoreOf(winner, grandPiano));
             expect(attacksOf(parsed)).toEqual(SOUNDING_ALTERNATIVE);
+        });
+
+        it.each<[string, TestPart, number]>([
+            ['no declared staff count', withDamage('<staves>2</staves>', ''), 67],
+            ['no declared divisions', withDamage('<divisions>4</divisions>', ''), 67],
+            ['padded and signed numbers', withDamage('<octave>4</octave>', '<octave> +4 </octave>'), 67],
+            ['a whole decimal duration', withDamage('<duration>12</duration>', '<duration>12.0</duration>'), 67],
+            ['a flat', withDamage('<octave>', '<alter>-1</alter><octave>'), 66],
+            ['a fractional alter', withDamage('<octave>', '<alter>0.5</alter><octave>'), 68],
+            ['the lowest octave', withDamage('<octave>4</octave>', '<octave>0</octave>'), 19],
+            ['the highest octave', withDamage('<octave>4</octave>', '<octave>9</octave>'), 127],
+        ])('still recovers an alternative with %s', (_label, alternative, pitch) => {
+            const parsed = parseMusicXmlString(scoreOf(cueOnly, alternative));
+            expect(attacksOf(parsed)).toEqual([{ t: 0, p: pitch, h: 0 }]);
+        });
+
+        it('recovers on a valid note that follows a damaged one', () => {
+            const damaged = DOTTED_HALF.replace('<duration>12<', '<duration>12abc<');
+            const alternative = { name: 'Piano II', measures: [attrs(2) + damaged, DOTTED_HALF] };
+            expect(parseMusicXmlString(scoreOf(cueOnly, alternative)).notes).not.toEqual([]);
         });
 
         const fidelityCases: Array<[string, TestPart, TestPart, Array<{ t: number; p: number; h: number }>]> = [
@@ -2845,16 +2869,43 @@ describe('explicit cue notes', () => {
                 'duration that rounds to no ticks under divisions from an earlier measure',
                 { name: 'Piano II', measures: [attrs(2, 10000) + rest(30000), pitched('G', 4, 1)] },
             ],
+            ...['0', '-1', '2.5', '2abc', '', '2</staves><staves>2'].map((staves): [string, TestPart] => [
+                `staff count "${staves}"`,
+                withDamage('<staves>2</staves>', `<staves>${staves}</staves>`),
+            ]),
+            [
+                'an invalid staff count after a valid one',
+                { name: 'Piano II', measures: [attrs(2) + DOTTED_HALF, attrs(0) + DOTTED_HALF] },
+            ],
+            ...['12abc', '12.5', '-12', '', '12</duration><duration>12'].map((duration): [string, TestPart] => [
+                `duration "${duration}"`,
+                withDamage('<duration>12</duration>', `<duration>${duration}</duration>`),
+            ]),
+            ...['4abc', '4.5', '-1', '', '4</octave><octave>4'].map((octave): [string, TestPart] => [
+                `octave "${octave}"`,
+                withDamage('<octave>4</octave>', `<octave>${octave}</octave>`),
+            ]),
+            ...['1abc', 'abc', '', '1</alter><alter>1'].map((alter): [string, TestPart] => [
+                `alter "${alter}"`,
+                withDamage('<octave>', `<alter>${alter}</alter><octave>`),
+            ]),
+            ['two steps', withDamage('<step>G</step>', '<step>G</step><step>A</step>')],
+            ...['4abc', '0', '-4', '', '4</divisions><divisions>4'].map((divisions): [string, TestPart] => [
+                `divisions "${divisions}"`,
+                withDamage('<divisions>4</divisions>', `<divisions>${divisions}</divisions>`),
+            ]),
             ['only rests', { name: 'Piano II', measures: [attrs(2) + rest(12)] }],
             ['only cues', { name: 'Piano II', measures: [attrs(2) + pitched('G', 4, 12, { cue: true })] }],
             ['only grace notes', { name: 'Piano II', measures: [attrs(2) + GRACE + rest(12)] }],
         ])('still fails safely when the alternative has %s', (_label, alternative) => {
-            const parsed = parseMusicXmlString(scoreOf(cueOnly, alternative));
-            expect(parsed.notes).toEqual([]);
-            expect(parsed.warnings).toEqual(['multi_part_collapsed']);
-            expect(() => buildScoreData(parsed, syntheticGeometry)).toThrow(
-                new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
-            );
+            const xml = scoreOf(cueOnly, alternative);
+            for (const parsed of [parseMusicXmlString(xml), parseMxlFiles([mxlOf(xml)])]) {
+                expect(parsed.notes).toEqual([]);
+                expect(parsed.warnings).toEqual(['multi_part_collapsed']);
+                expect(() => buildScoreData(parsed, syntheticGeometry)).toThrow(
+                    new JobError(ERROR_CODES.noStavesFound, 'No playable notes recognized'),
+                );
+            }
         });
 
         it.each<[string, TestPart[], Array<{ t: number; p: number; h: number }>]>([

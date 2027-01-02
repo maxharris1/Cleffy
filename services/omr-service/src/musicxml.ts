@@ -720,6 +720,12 @@ export const normalizeLineEndings = (xml: string): string => xml.replace(/\r\n?/
 
 const firstChild = (parent: Elem, name: string): Elem | null => childElements(parent, name)[0] ?? null;
 
+/** Null when the child is missing or repeated. */
+const soleChild = (parent: Elem, name: string): Elem | null => {
+    const [only, ...rivals] = childElements(parent, name);
+    return only && rivals.length === 0 ? only : null;
+};
+
 const childText = (parent: Elem, name: string): string | null => {
     const el = firstChild(parent, name);
     return el ? (el.textContent ?? '').trim() : null;
@@ -1038,34 +1044,55 @@ const countPartPitches = (part: Elem): Pick<PartCandidate, 'pitchedNotes' | 'cue
 const isCueOnly = (c: PartCandidate): boolean => c.pitchedNotes > 0 && c.cuePitchedNotes === c.pitchedNotes;
 
 const isPlayableKeyboard = (c: PartCandidate): boolean =>
-    c.nameScore > 0 && SOLE_KEYBOARD_NAME_RE.test(c.name) && c.staves <= 2 && hasSoundingNote(c.part);
+    c.nameScore > 0 &&
+    SOLE_KEYBOARD_NAME_RE.test(c.name) &&
+    hasOneOrTwoStaves(c.part) &&
+    hasUndamagedSoundingNote(c.part);
 
-/** Whether scanPart would emit at least one main note: real pitch, nonzero ticks, not a cue. */
-const hasSoundingNote = (part: Elem): boolean => {
-    let divisions = 1;
+/** Every declared count must be exactly 1 or 2; a part that declares none has one staff. */
+const hasOneOrTwoStaves = (part: Elem): boolean =>
+    childElements(part, 'measure')
+        .flatMap((measure) => childElements(measure, 'attributes'))
+        .filter((attributes) => firstChild(attributes, 'staves') !== null)
+        .every((attributes) => isIntegerWithin(soleChild(attributes, 'staves'), 1, 2));
+
+/**
+ * Whether scanPart would emit at least one main note whose pitch and length are read whole. scanPart
+ * also plays `12abc` as 12, which is too weak a reason to switch parts.
+ */
+const hasUndamagedSoundingNote = (part: Elem): boolean => {
+    let divisions: number | null = 1;
     for (const measure of childElements(part, 'measure')) {
         for (const child of childElements(measure)) {
             if (child.nodeName === 'attributes') {
-                const declaredDivisions = childInt(child, 'divisions');
-                if (declaredDivisions && declaredDivisions > 0) {
-                    divisions = declaredDivisions;
+                const declarations = childElements(child, 'divisions');
+                if (declarations.length > 0) {
+                    divisions = exactDivisions(declarations);
                 }
-            } else if (child.nodeName === 'note') {
+            } else if (child.nodeName === 'note' && divisions !== null) {
                 if (firstChild(child, 'rest') || firstChild(child, 'grace') || firstChild(child, 'cue')) {
                     continue;
                 }
-                const pitch = firstChild(child, 'pitch');
-                if (
-                    pitch &&
-                    midiFromPitch(pitch) !== null &&
-                    ticksOf(childInt(child, 'duration') ?? 0, divisions) > 0
-                ) {
+                const pitch = soleChild(child, 'pitch');
+                const durationEl = soleChild(child, 'duration');
+                const duration = durationEl && exactInteger(durationEl, WHOLE_DECIMAL_RE);
+                if (pitch && isUndamagedPitch(pitch) && duration !== null && ticksOf(duration, divisions) > 0) {
                     return true;
                 }
             }
         }
     }
     return false;
+};
+
+const isUndamagedPitch = (pitch: Elem): boolean => {
+    const alter = soleChild(pitch, 'alter');
+    return (
+        soleChild(pitch, 'step') !== null &&
+        isIntegerWithin(soleChild(pitch, 'octave'), 0, 9) &&
+        (alter ? SIGNED_DECIMAL_RE.test(alter.textContent ?? '') : firstChild(pitch, 'alter') === null) &&
+        midiFromPitch(pitch) !== null
+    );
 };
 
 interface PartContext {
@@ -1228,6 +1255,7 @@ const standaloneSoundTempo = (sound: Elem): number | null => {
 };
 
 const SIGNED_INTEGER_RE = /^\s*[+-]?\d+\s*$/;
+const SIGNED_DECIMAL_RE = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)\s*$/;
 const WHOLE_DECIMAL_RE = /^\s*\+?\d+(\.0*)?\s*$/;
 /** XML numbers may be padded only with these four; `\s` also matches no-break and other Unicode spaces. */
 const NON_XML_SPACE_RE = /[^\S \t\r\n]/;
@@ -1240,6 +1268,11 @@ const exactInteger = (element: Elem, pattern: RegExp): number | null => {
     }
     const value = Number(text);
     return Number.isSafeInteger(value) ? value : null;
+};
+
+const isIntegerWithin = (element: Elem | null, min: number, max: number): boolean => {
+    const value = element && exactInteger(element, SIGNED_INTEGER_RE);
+    return value !== null && value >= min && value <= max;
 };
 
 /** Null when damaged: `childInt` still reads `8?` as 8 for notes, but an offset must not rely on it. */
