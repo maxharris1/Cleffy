@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +23,8 @@ const CURRENT_ENGINE = `audiveris-5.6.1+svc-${CURRENT_ENGINE_GENERATION}`;
 const LONG_BAR_REASON = 'A long bar may put later notes off the beat. Check the rhythm before playing.';
 const CUMULATIVE_BARS_REASON = 'Several bars run long in a row. Check the beat before playing.';
 const DROPPED_PITCH_REASON = 'Playback skips notes with unreadable pitches. Check the notes against the score.';
+const TIE_STOP_COPY = 'Some tied notes may play again instead of staying held. Check them against the score.';
+const METER_SUSPECT_COPY = "Some bars don't match their time signature. Rhythms in that section may be off.";
 
 const makeLongBarScore = (overrides: Partial<ScoreData> = {}): ScoreData => ({
     ...tinyScore,
@@ -750,6 +752,87 @@ describe('StudioBar review-before-play gate', () => {
         rerender(<StudioBar {...props} score={second.score} tick={0} />);
         expect(first.getReads()).toBe(1);
         expect(second.getReads()).toBe(1);
+    });
+});
+
+describe('StudioBar score warnings disclosure', () => {
+    it('discloses check_tie_stop collapsed by default and expands to exact copy while Play stays enabled', async () => {
+        const { engine } = renderStudioBar({ score: { ...tinyScore, warnings: ['check_tie_stop'] } });
+
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeEnabled();
+
+        const toggle = screen.getByRole('button', { name: '1 thing to know about this play-along' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(TIE_STOP_COPY)).toBeNull();
+
+        await userEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(
+            within(screen.getByRole('list'))
+                .getAllByRole('listitem')
+                .map((li) => li.textContent),
+        ).toEqual([TIE_STOP_COPY]);
+        expect(play).toBeEnabled();
+
+        await userEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText(TIE_STOP_COPY)).toBeNull();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders plural disclosure copy for multiple non-blocking warnings', async () => {
+        renderStudioBar({ score: { ...tinyScore, warnings: ['repeats_unrolled', 'grace_notes_skipped'] } });
+
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+
+        const toggle = screen.getByRole('button', { name: '2 things to know about this play-along' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+        await userEvent.click(toggle);
+        expect(
+            within(screen.getByRole('list'))
+                .getAllByRole('listitem')
+                .map((li) => li.textContent),
+        ).toEqual([
+            'Repeats and endings are played as written, so bar numbers go back on each repeat.',
+            'Some grace notes had nothing to attach to and were left out.',
+        ]);
+    });
+
+    it('renders no ScoreWarnings disclosure when warnings is empty', () => {
+        renderStudioBar({ score: { ...tinyScore, warnings: [] } });
+
+        expect(screen.queryByRole('button', { name: /things? to know about this play-along/i })).toBeNull();
+        expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('keeps ScoreWarnings collapsed below ReviewBeforePlay before and after Preview anyway', async () => {
+        const { engine } = renderStudioBar({ score: { ...tinyScore, warnings: ['meter_suspect'] } });
+
+        const play = screen.getByRole('button', { name: 'Play' });
+        expect(play).toBeDisabled();
+
+        const preview = screen.getByRole('button', { name: 'Preview anyway' });
+        const toggle = screen.getByRole('button', { name: '1 thing to know about this play-along' });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(preview.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        await userEvent.click(preview);
+        expect(screen.queryByRole('button', { name: 'Preview anyway' })).toBeNull();
+        expect(play).toBeEnabled();
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+        await userEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(within(screen.getByRole('list')).getByText(METER_SUSPECT_COPY)).toBeInTheDocument();
+
+        await userEvent.click(play);
+        expect(engine.play).toHaveBeenCalledTimes(1);
     });
 });
 

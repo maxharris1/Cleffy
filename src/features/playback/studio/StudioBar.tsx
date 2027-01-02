@@ -8,6 +8,7 @@ import {
     defaultLoopRange,
     ReviewBeforePlay,
     reviewBeforePlayReason,
+    ScoreWarnings,
     WARNING_COPY,
 } from '@/features/playback/TransportBar';
 import { BPM_MAX, BPM_MIN, useViewerStore } from '@/state/store';
@@ -344,6 +345,7 @@ export const StudioBar = ({
                 ) : null}
 
                 {blocked ? <ReviewBeforePlay reason={reviewReason} onPreview={approveReview} /> : null}
+                <ScoreWarnings warnings={score.warnings} />
 
                 {loopRange ? (
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-accent/30 bg-accent-soft/50 px-2 py-1 pointer-coarse:gap-y-3">
