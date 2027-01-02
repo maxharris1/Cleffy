@@ -358,6 +358,95 @@ describe('StudioBar playback and practice bindings', () => {
     });
 });
 
+describe('StudioBar while paused ahead of the stored bar', () => {
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const loopRange = () => useViewerStore.getState().loopRange;
+    const pauseAt = (storedIndex: number, overrides: Partial<StudioBarProps>) => {
+        setStore(() => {
+            useViewerStore.getState().setPlaybackStatus('paused');
+            useViewerStore.getState().setCurrentMeasureIndex(storedIndex);
+        });
+        return renderStudioBar(overrides);
+    };
+    const startHereFrom = (range: { a: number; b: number }) => {
+        setStore(() => useViewerStore.getState().setLoopRange(range));
+        press('Start here');
+        return loopRange();
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([shift, shift + 0.25])(
+        'loops from the second-pass pickup at tick %s before and after the stored bar catches up',
+        (tick) => {
+            const { engine, props, rerender } = pauseAt(8, { score: repeatedScore, tick });
+            const scheduled = [
+                vi.spyOn(window, 'requestAnimationFrame'),
+                vi.spyOn(globalThis, 'setTimeout'),
+                vi.spyOn(globalThis, 'setInterval'),
+            ];
+            expect(screen.getByText('m. 0 (2nd) / 2')).toBeInTheDocument();
+
+            press('Loop a few bars');
+            expect(loopRange()).toEqual({ a: 9, b: 11 });
+
+            setStore(() => useViewerStore.getState().setCurrentMeasureIndex(9));
+            rerender(<StudioBar {...props} />);
+            expect(loopRange()).toEqual({ a: 9, b: 11 });
+            expect(screen.getByText('m. 0 (2nd) / 2')).toBeInTheDocument();
+
+            for (const call of [...scheduled, ...Object.values(engine)]) {
+                expect(call).not.toHaveBeenCalled();
+            }
+        },
+    );
+
+    it.each([shift, shift + 0.25])('starts an existing loop at the second-pass pickup at tick %s', (tick) => {
+        pauseAt(8, { score: repeatedScore, tick });
+        expect(startHereFrom({ a: 0, b: 11 })).toEqual({ a: 9, b: 11 });
+    });
+
+    it('keeps the fractional tick just before the seam in the prior bar', () => {
+        pauseAt(8, { score: repeatedScore, tick: shift - 0.25 });
+        expect(screen.getByText('m. 8 / 2')).toBeInTheDocument();
+        press('Loop a few bars');
+        expect(loopRange()).toEqual({ a: 8, b: 8 });
+        expect(startHereFrom({ a: 0, b: 11 })).toEqual({ a: 8, b: 11 });
+    });
+
+    it.each([
+        { move: 'an ordinary forward crossing', stored: 1, tick: 2400.25, bar: 2, end: 5 },
+        { move: 'a backwards jump', stored: 5, tick: 1000, bar: 1, end: 4 },
+        { move: 'the same bar', stored: 3, tick: 5000, bar: 3, end: 6 },
+        { move: 'a position past the last bar', stored: 2, tick: tinyScore.totalTicks + 500, bar: 8, end: 8 },
+    ])('follows the held tick after $move', ({ stored, tick, bar, end }) => {
+        pauseAt(stored, { tick });
+        expect(screen.getByText(`m. ${bar} / 8`)).toBeInTheDocument();
+        press('Loop a few bars');
+        expect(loopRange()).toEqual({ a: bar, b: end });
+        expect(startHereFrom({ a: 0, b: 8 })).toEqual({ a: bar, b: 8 });
+    });
+
+    it('shows no bar and makes no loop on an empty score', () => {
+        setStore(() => useViewerStore.getState().setPlaybackStatus('paused'));
+        renderStudioBar({ score: { ...tinyScore, measures: [] } });
+        expect(screen.getByText('m. – / –')).toBeInTheDocument();
+        press('Loop a few bars');
+        expect(loopRange()).toBeNull();
+    });
+
+    it.each(['idle', 'loading', 'counting', 'playing', 'ended'] as const)(
+        'keeps the stored bar ahead of the tick while %s',
+        (status) => {
+            pauseAt(5, { tick: 2400 });
+            setStore(() => useViewerStore.getState().setPlaybackStatus(status));
+            expect(screen.getByText('m. 5 / 8')).toBeInTheDocument();
+            press('Loop a few bars');
+            expect(loopRange()).toEqual({ a: 5, b: 8 });
+        },
+    );
+});
+
 describe('StudioBar review-before-play gate', () => {
     const scoreWithWarnings = (warnings: string[]): ScoreData => ({ ...tinyScore, warnings });
 
