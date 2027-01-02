@@ -600,6 +600,8 @@ export class SyncEngine {
     private releaseViewerLock: (() => void) | null = null;
     private repairListener = (message: SyncMessage) => this.onMessage(message);
     private readonly pages = new Map<string, AnnotationStore>();
+    /** A seam: the tests compare against batches in strict queue order. */
+    private takeBatch = takeHomogeneousBatch;
 
     constructor(
         private deps: {
@@ -615,8 +617,8 @@ export class SyncEngine {
             onHeld?: (hold: SyncHold) => void;
             /**
              * Set by a driver nobody is watching (the background drain). A
-             * refusal then changes nothing: the op and everything queued
-             * after it stay, no mark is rolled back, the pass stops, and the
+             * refusal then changes nothing: the op and everything still
+             * queued stay, no mark is rolled back, the pass stops, and the
              * refused op is reported here. Rolled back where no one sees it,
              * the marks would just vanish; left queued, they meet the refusal
              * again in the score's viewer or at sign-out, which say so.
@@ -1152,7 +1154,7 @@ export class SyncEngine {
                 continue;
             }
 
-            const batch = takeHomogeneousBatch(ops, FLUSH_BATCH_SIZE);
+            const batch = this.takeBatch(ops, FLUSH_BATCH_SIZE);
             const result = await this.push(batch);
 
             if (result.error?.kind === 'reject' && batch.length > 1) {
@@ -1955,23 +1957,32 @@ export const createSupabaseAnnotationsApi = (supabase: TypedSupabaseClient): Ann
     };
 };
 
-/** Leading run of same op family (create vs mutate), capped at `limit`. */
+/**
+ * The next ops to send in one request, at most `limit`: the leading run of one
+ * family (create vs mutate). A run of creates also reaches past erases of other
+ * marks, or drawing and erasing by turns would cost a request a turn.
+ *
+ * That is the only reordering: new ink goes up ahead of an older erase, never
+ * an erase ahead of ink queued before it, so a drain cut short leaves the
+ * server with an extra mark rather than one missing. Creates, edits and
+ * restores keep their order among themselves: the server numbers writes as
+ * they land, and a device opening the score draws the marks in that order.
+ */
 const takeHomogeneousBatch = (ops: PendingOp[], limit: number): PendingOp[] => {
-    const first = ops[0];
-    if (!first) {
-        return [];
-    }
-    const wantCreate = first.type === 'create';
+    const wantCreate = ops[0]?.type === 'create';
     const batch: PendingOp[] = [];
+    const erasesPassed = new Set<string>();
     for (const op of ops) {
         if (batch.length >= limit) {
             break;
         }
-        const isCreate = op.type === 'create';
-        if (isCreate !== wantCreate) {
+        if ((op.type === 'create') === wantCreate && !erasesPassed.has(op.annotationId)) {
+            batch.push(op);
+        } else if (wantCreate && op.type === 'delete') {
+            erasesPassed.add(op.annotationId);
+        } else {
             break;
         }
-        batch.push(op);
     }
     return batch;
 };
