@@ -19,6 +19,7 @@ const good = (): Record<string, Chunk> => ({
     'index.js': chunk({ isEntry: true, dynamicImports: ['ShareLinkPage.js'] }),
     'ShareLinkPage.js': chunk({ dynamicImports: ['LinkViewerPage.js'] }),
     'LinkViewerPage.js': chunk({ modules: [VIEWER, FAKE] }),
+    'ViewerPage.js': chunk({ modules: ['/repo/src/features/viewer/ViewerPage.tsx'] }),
 });
 
 describe('bundleProblems', () => {
@@ -60,5 +61,26 @@ describe('bundleProblems', () => {
         ]);
         delete chunks['LinkViewerPage.js'];
         expect(bundleProblems({ chunks }, small)[0]).toMatch(/not its own lazy chunk/);
+    });
+
+    it('fails pdf-lib in a chunk the viewer loads statically, and passes it behind a dynamic import', () => {
+        const chunks = good();
+        const page = chunks['ViewerPage.js']!;
+        chunks['pdf-lib.js'] = chunk({ modules: ['/repo/node_modules/pdf-lib/es/index.js'] });
+        chunks['ViewerPage.js'] = { ...page, dynamicImports: ['pdf-lib.js'] };
+        expect(bundleProblems({ chunks }, small)).toEqual([]);
+
+        chunks['ViewerPage.js'] = { ...page, imports: ['pdf-lib.js'] };
+        expect(bundleProblems({ chunks }, small)).toEqual([
+            'pdf-lib is in pdf-lib.js, which src/features/viewer/ViewerPage.tsx loads statically.',
+        ]);
+    });
+
+    it('fails when no chunk holds the viewer page, so a rename cannot switch its rule off', () => {
+        const chunks = good();
+        delete chunks['ViewerPage.js'];
+        expect(bundleProblems({ chunks }, small)).toEqual([
+            'No chunk holds src/features/viewer/ViewerPage.tsx: update its rule in scripts/ci/bundleRules.mjs.',
+        ]);
     });
 });

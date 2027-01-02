@@ -29,6 +29,21 @@ const walk = (chunks, roots, { dynamic, skip = null }) => {
     return seen;
 };
 
+/**
+ * `library` in the chunks a page loads before it can draw. A page with no
+ * chunk is a problem too: renamed, it would otherwise pass unchecked.
+ */
+const pageProblems = (chunks, page, library) => {
+    const names = Object.keys(chunks);
+    const roots = names.filter((name) => chunks[name].modules.some((id) => id.endsWith(`/${page}`)));
+    if (roots.length === 0) {
+        return [`No chunk holds ${page}: update its rule in scripts/ci/bundleRules.mjs.`];
+    }
+    return [...walk(chunks, roots, { dynamic: false })]
+        .filter((name) => chunks[name].modules.some((id) => id.includes(`/node_modules/${library}/`)))
+        .map((name) => `${library} is in ${name}, which ${page} loads statically.`);
+};
+
 /** Every broken rule, as a sentence; empty when the bundle is fine. */
 export const bundleProblems = (report, gzipSizeOf) => {
     const { chunks } = report;
@@ -59,5 +74,7 @@ export const bundleProblems = (report, gzipSizeOf) => {
     if (size > VIEWER_GZIP_BUDGET) {
         problems.push(`The /s viewer chunk is ${size} bytes gzipped, over its ${VIEWER_GZIP_BUDGET}-byte budget.`);
     }
+    // The viewer needs pdf-lib only to export the notebook as a PDF.
+    problems.push(...pageProblems(chunks, 'src/features/viewer/ViewerPage.tsx', 'pdf-lib'));
     return problems;
 };

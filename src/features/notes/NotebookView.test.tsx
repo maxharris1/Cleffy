@@ -555,6 +555,25 @@ describe('Notebook score export', () => {
         expect(exportPdf.deliverPdf).not.toHaveBeenCalled();
     });
 
+    it('says so and does not spend an export when the PDF library cannot be loaded', async () => {
+        const error = new TypeError('Failed to fetch dynamically imported module: https://x/assets/pdf-lib-old.js');
+        const { user, checkbox, dialog, submit } = await openExport();
+        await user.click(checkbox);
+        // A thenable, because Vitest wraps an error the factory itself throws.
+        vi.doMock('pdf-lib', () => ({ then: () => Promise.reject(error) }) as never);
+        try {
+            await submit();
+            expect(
+                await dialog.findByText('Part of Cleffy could not be loaded. Check your connection, then reload.'),
+            ).toBeVisible();
+        } finally {
+            vi.doUnmock('pdf-lib');
+        }
+        expect(exportClaim.claimPdfExport).not.toHaveBeenCalled();
+        expect(exportPdf.deliverPdf).not.toHaveBeenCalled();
+        expect(dialog.getByRole('button', { name: 'Export PDF' })).toBeEnabled();
+    });
+
     it('never claims a failed build and keeps the claim for a cancelled share', async () => {
         vi.mocked(exportPdf.buildAnnotatedPdf).mockRejectedValueOnce(new Error('Missing score'));
         vi.mocked(exportPdf.deliverPdf).mockResolvedValueOnce('cancelled');
