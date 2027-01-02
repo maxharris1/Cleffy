@@ -5777,7 +5777,10 @@ describe('control edits from the startup status callback', () => {
 
     describe('counting in to an entry past the end of the loop', () => {
         const entry = 4 * BEAT;
-        const loopTo = (endTick: number, startTick = 0): Edit => (engine) => engine.setLoop({ startTick, endTick });
+        const loopTo =
+            (endTick: number, startTick = 0): Edit =>
+            (engine) =>
+                engine.setLoop({ startTick, endTick });
         const faster: Edit = (engine) => engine.setBpm(120);
         const inOrder =
             (...steps: Edit[]): Edit =>
