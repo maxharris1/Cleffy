@@ -44,6 +44,8 @@ export interface StudioProps {
     readonly getEngine: () => PlaybackEngine | null;
     readonly onClose: () => void;
     readonly guide?: StudioGuideRenderer;
+    /** Development only. Omit it to use the installed piano; pass null to offer none. */
+    readonly piano?: StudioGuideRenderer | null;
     readonly returnFocusTo?: RefObject<HTMLElement | null>;
     readonly warning?: string | null;
     readonly onDismissWarning?: () => void;
@@ -52,6 +54,12 @@ export interface StudioProps {
 }
 
 type PianoMode = 'hands' | 'queued' | 'piano';
+
+interface PianoChoice {
+    readonly mode: PianoMode;
+    readonly score: ScoreData;
+    readonly piano: StudioGuideRenderer | null;
+}
 
 const isBusy = (status: PlaybackStatus) => status === 'playing' || status === 'counting' || status === 'loading';
 
@@ -177,6 +185,7 @@ export const Studio = ({
     getEngine,
     onClose,
     guide,
+    piano,
     returnFocusTo,
     warning,
     onDismissWarning,
@@ -189,11 +198,14 @@ export const Studio = ({
     const busy = useViewerStore((s) => isBusy(s.playbackStatus));
     const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
     const [installedPiano] = useState(getLocalPiano);
-    const localPiano = guide || reducedMotion ? null : installedPiano;
-    const [pianoMode, setPianoMode] = useState<PianoMode>('hands');
-    if (!localPiano && pianoMode !== 'hands') {
-        setPianoMode('hands');
+    const offeredPiano = piano === undefined ? installedPiano : piano;
+    const localPiano = !import.meta.env.DEV || guide || reducedMotion ? null : offeredPiano;
+    const [pianoChoice, setPianoChoice] = useState<PianoChoice>({ mode: 'hands', score, piano: localPiano });
+    if (pianoChoice.score !== score || pianoChoice.piano !== localPiano) {
+        setPianoChoice({ mode: 'hands', score, piano: localPiano });
     }
+    const pianoMode = pianoChoice.mode;
+    const setPianoMode = (mode: PianoMode) => setPianoChoice((choice) => ({ ...choice, mode }));
     const waitingForPause = pianoMode === 'queued' && busy;
     const openPiano = pianoMode === 'hands' || waitingForPause ? null : localPiano;
     const Guide = guide ?? openPiano ?? PitchHandReadout;
