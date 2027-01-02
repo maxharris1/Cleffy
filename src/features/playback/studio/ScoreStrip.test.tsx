@@ -1549,6 +1549,24 @@ describe('same-page line changes', () => {
         expect(strip.moveTo(2)).toBe('glide');
     });
 
+    it('snaps to a replacement score instead of gliding from the old one', async () => {
+        const replacement = structuredClone(fiveLines);
+        const { rasters, value } = fakePdf();
+        const view = await mount(value, at(2 * 1920, fiveLines));
+        await rasters[0]!.finish();
+
+        view.showNow(at(1920, replacement));
+        expect(view.sheet()).toHaveClass('transition-none');
+        const replaced = view.sheet().style.transform;
+
+        view.showNow(at(2 * 1920, replacement));
+        expect(view.sheet()).toHaveClass('transition-transform');
+        cleanup();
+
+        const fresh = await mount(value, at(1920, replacement));
+        expect(replaced).toBe(fresh.sheet().style.transform);
+    });
+
     it('reads no layout on ticks or line changes', async () => {
         const strip = await open(fiveLines, 1);
         const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect');
