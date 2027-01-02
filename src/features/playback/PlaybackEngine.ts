@@ -17,10 +17,11 @@ import type { ScoreData, ScoreNote } from '@/types/scoreData';
 
 /**
  * Web Audio playback of a ScoreData: classic lookahead scheduler (25 ms tick,
- * 120 ms horizon, 240 ms for metronome clicks within the current pass) feeding
- * sampled piano notes into per-hand gain buses, plus a synthesized click bus for
- * metronome and count-in, and an anchor-swap mechanism that makes BPM changes,
- * seeks, count-in, and seamless A-B loop wraps all the same operation.
+ * 120 ms horizon, 240 ms for notes and metronome clicks within the current pass,
+ * with notes capped 120 ms before a loop return) feeding sampled piano notes into
+ * per-hand gain buses, plus a synthesized click bus for metronome and count-in,
+ * and an anchor-swap mechanism that makes BPM changes, seeks, count-in, and
+ * seamless A-B loop wraps all the same operation.
  * DOM/React-free; the caller owns AudioContext creation timing (iOS requires
  * it inside the user's tap).
  */
@@ -883,6 +884,19 @@ export class PlaybackEngine {
         return this.loop ? HORIZON_S : LINEAR_NOTE_HORIZON_S;
     }
 
+    /** Notes queued right up to a return could still sound after a tempo edit and then a loop cut. */
+    private earlyNoteHorizon(now: number): number {
+        const inPass = now + LINEAR_NOTE_HORIZON_S;
+        if (!this.loop) {
+            return inPass;
+        }
+        const required = now + HORIZON_S;
+        if (this.pendingAnchor) {
+            return required;
+        }
+        return Math.max(required, Math.min(inPass, this.timeOfTick(this.loop.endTick) - HORIZON_S));
+    }
+
     private holdFraction(tick: number, now: number): number {
         // Playback ends on reaching the final barline, so a hold there never starts.
         if (tick >= this.score.totalTicks) {
@@ -1010,12 +1024,11 @@ export class PlaybackEngine {
             }
         }
         const horizon = now + HORIZON_S;
-        const noteHorizon = now + this.noteLookahead;
 
         for (let wraps = 0; wraps < 4; wraps++) {
             const regionEnd = this.loop ? this.loop.endTick : this.score.totalTicks;
 
-            this.scheduleNotesUpTo(regionEnd, horizon, now, noteHorizon);
+            this.scheduleNotesUpTo(regionEnd, horizon, now, this.earlyNoteHorizon(now));
             if (this.metronome) {
                 this.scheduleBeatsUpTo(regionEnd, this.pendingAnchor ? horizon : now + CLICK_HORIZON_S, now);
             }
