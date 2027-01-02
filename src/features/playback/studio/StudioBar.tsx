@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackEngine } from '@/features/playback/PlaybackEngine';
 import { measureIndexAtTick, stepMeasure } from '@/features/playback/scoreTime';
@@ -170,6 +170,7 @@ const TempoControl = ({
     cue: TempoCue | null;
 }) => {
     const [draft, setDraft] = useState<string | null>(null);
+    const cancellingRef = useRef(false);
     const cueDescriptionId = useId();
     const activeCue = draft === null && cue !== null ? TEMPO_CUE_COPY[cue] : null;
     const [heldCue, setHeldCue] = useState(cue);
@@ -203,10 +204,20 @@ const TempoControl = ({
                 max={BPM_MAX}
                 value={draft ?? String(bpm)}
                 onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ''))}
-                onBlur={(e) => commit(e.target.value)}
+                onBlur={(e) => {
+                    if (!cancellingRef.current) {
+                        commit(e.target.value);
+                    }
+                }}
                 onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                         e.currentTarget.blur();
+                    } else if (e.key === 'Escape' && draft !== null) {
+                        e.preventDefault();
+                        setDraft(null);
+                        cancellingRef.current = true;
+                        e.currentTarget.blur();
+                        cancellingRef.current = false;
                     } else if (e.key === 'ArrowUp') {
                         e.preventDefault();
                         setDraft(null);
