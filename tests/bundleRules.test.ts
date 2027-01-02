@@ -16,6 +16,7 @@ const chunk = (over: Partial<Chunk> = {}): Chunk => ({
 const small = () => 1000;
 
 const good = (): Record<string, Chunk> => ({
+    'AssignmentsPage.js': chunk({ modules: ['/repo/src/features/student/AssignmentsPage.tsx'] }),
     'index.js': chunk({ isEntry: true, dynamicImports: ['ShareLinkPage.js'] }),
     'ShareLinkPage.js': chunk({ dynamicImports: ['LinkViewerPage.js'] }),
     'LinkViewerPage.js': chunk({ modules: [VIEWER, FAKE] }),
@@ -24,6 +25,28 @@ const good = (): Record<string, Chunk> => ({
 describe('bundleProblems', () => {
     it('passes fake-indexeddb in the lazy /s viewer chunk', () => {
         expect(bundleProblems({ chunks: good() }, small)).toEqual([]);
+    });
+
+    it('fails pdf.js in a chunk the student home page loads statically, and passes it behind a dynamic import', () => {
+        const chunks = good();
+        const page = chunks['AssignmentsPage.js']!;
+        chunks['ShareExportMenu.js'] = chunk({ dynamicImports: ['pdf.js'] });
+        chunks['pdf.js'] = chunk({ modules: ['/repo/node_modules/pdfjs-dist/build/pdf.mjs'] });
+        chunks['AssignmentsPage.js'] = { ...page, imports: ['ShareExportMenu.js'] };
+        expect(bundleProblems({ chunks }, small)).toEqual([]);
+
+        chunks['ShareExportMenu.js'] = chunk({ imports: ['pdf.js'] });
+        expect(bundleProblems({ chunks }, small)).toEqual([
+            'pdfjs-dist is in pdf.js, which src/features/student/AssignmentsPage.tsx loads statically.',
+        ]);
+    });
+
+    it('fails when no chunk holds the student home page, so a rename cannot switch its rule off', () => {
+        const chunks = good();
+        delete chunks['AssignmentsPage.js'];
+        expect(bundleProblems({ chunks }, small)).toEqual([
+            'No chunk holds src/features/student/AssignmentsPage.tsx: update its rule in scripts/ci/bundleRules.mjs.',
+        ]);
     });
 
     it('fails fake-indexeddb in the entry or a chunk it imports statically', () => {
