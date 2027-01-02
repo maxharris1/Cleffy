@@ -741,6 +741,61 @@ describe('reply ownership', () => {
         },
     );
 
+    it('shows backlog_full when a full read after a click made during the cache lookup finds the same row', async () => {
+        const row = readyRow();
+        fake.row = row;
+        const releaseCache = hold<void>('cache');
+        const releaseFull = hold<Row>('full');
+        const { result } = renderAnalysis();
+        await settle();
+        expect(result.current.state).toEqual({ kind: 'none' });
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(cacheLookups).toBe(1);
+
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseCache();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
+        await releaseFull(row);
+        act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at: String(row?.updated_at) })));
+        await settle();
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await releaseInvoke(refused('backlog_full'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'backlog_full' });
+    });
+
+    it('shows backlog_full when the cache lookup the click was made during finds the same score', async () => {
+        const row = readyRow();
+        const updatedAt = String(row?.updated_at);
+        fake.row = row;
+        await getDb().scoreCache.put({
+            docId: DOC,
+            status: 'ready',
+            error: null,
+            score: tinyScore,
+            engineVersion: 'audiveris-test',
+            bpmDefault: 96,
+            fetchedAt: updatedAt,
+            serverUpdatedAt: updatedAt,
+        });
+        const releaseCache = hold<void>('cache');
+        const { result } = renderAnalysis();
+        await settle();
+        expect(result.current.state).toEqual({ kind: 'none' });
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(cacheLookups).toBe(1);
+
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseCache();
+        expect(reads).toEqual([{ kind: 'status', id: DOC }]);
+        expect(result.current.state).toMatchObject({ kind: 'ready', bpmDefault: 96 });
+
+        await releaseInvoke(refused('backlog_full'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'backlog_full' });
+    });
+
     const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
     const failedRow = (error: string, updated_at = now()): Row => ({
         ...readyRow(),
