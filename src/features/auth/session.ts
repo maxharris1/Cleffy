@@ -1,10 +1,11 @@
 import { clearAccountMemory } from '@/lib/accountMemory';
-import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
+import { isAuthRetryableFetchError, type AuthChangeEvent, type Session } from '@supabase/supabase-js';
 import { useEffect, useState } from 'react';
 
 import type { Attest16Gate, LinkGuestGate } from '@/features/auth/ageCheck';
 import { emailCodeProblem, isNewEmailCodeSignUp, normalizeEmailCode } from '@/features/auth/emailCode';
-import { isAuthSessionKey, localStorageKeys } from '@/features/auth/authStorage';
+import { isAuthSessionKey, readStoredAccount, readStoredSessions } from '@/features/auth/authStorage';
+import { onRefreshUnreachable } from '@/features/auth/sessionRefresh';
 import { clearAllHotCaches, clearHotCaches } from '@/features/library/libraryHotCache';
 import { readAttribution } from '@/lib/attribution';
 import { perfMark } from '@/lib/perf';
@@ -17,7 +18,11 @@ import { noteAccountSignedIn } from '@/sync/inkRecoverySignal';
 
 export interface SessionState {
     session: Session | null;
-    /** True until the initial getSession() resolves. */
+    /**
+     * True until the initial getSession() resolves, or its refresh first finds
+     * the server out of reach. `session` can be set meanwhile: a stored one
+     * whose expired token is still being refreshed.
+     */
     loading: boolean;
     /** Latest auth event from onAuthStateChange (null until the first event). */
     lastEvent: AuthChangeEvent | null;
@@ -55,6 +60,15 @@ const captchaOptions = (captchaToken?: string | null): { captchaToken: string } 
  */
 export const SESSION_EXPIRY_SKEW_S = 30;
 
+const sessionExpired = ({ expires_at }: Session, nowMs: number = Date.now()): boolean =>
+    !(
+        typeof expires_at === 'number' &&
+        Number.isFinite(expires_at) &&
+        expires_at * 1000 > nowMs + SESSION_EXPIRY_SKEW_S * 1000
+    );
+
+const isOffline = (): boolean => typeof navigator !== 'undefined' && navigator.onLine === false;
+
 /**
  * Synchronously read a persisted Supabase session from localStorage so F5
  * reloads paint the app shell and cached scores on Frame 1 without flashing
@@ -68,45 +82,12 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
         if (typeof window !== 'undefined' && window.location.pathname.startsWith('/auth/callback')) {
             return null;
         }
-        const storage = globalThis.localStorage;
-        if (!storage) {
-            return null;
+        const stored = readStoredSessions();
+        const live = stored.find((session) => !sessionExpired(session, nowMs));
+        if (live) {
+            return live;
         }
-        let sawExpired = false;
-        for (const key of localStorageKeys()) {
-            if (!isAuthSessionKey(key)) {
-                continue;
-            }
-            const raw = storage.getItem(key);
-            if (!raw) {
-                continue;
-            }
-            const parsed: unknown = JSON.parse(raw);
-            if (!parsed || typeof parsed !== 'object') {
-                continue;
-            }
-            const candidate = parsed as Partial<Session>;
-            if (
-                typeof candidate.access_token === 'string' &&
-                candidate.access_token.length > 0 &&
-                typeof candidate.refresh_token === 'string' &&
-                candidate.refresh_token.length > 0 &&
-                candidate.user &&
-                typeof candidate.user.id === 'string' &&
-                candidate.user.id.length > 0
-            ) {
-                const expiresAt = candidate.expires_at;
-                if (
-                    typeof expiresAt === 'number' &&
-                    Number.isFinite(expiresAt) &&
-                    expiresAt * 1000 > nowMs + SESSION_EXPIRY_SKEW_S * 1000
-                ) {
-                    return candidate as Session;
-                }
-                sawExpired = true;
-            }
-        }
-        if (sawExpired) {
+        if (stored.length > 0) {
             clearAllHotCaches();
         }
     } catch {
@@ -123,15 +104,20 @@ export const readStoredSessionSync = (nowMs: number = Date.now()): Session | nul
  */
 let knownSession: Session | null | undefined = undefined;
 
+/** knownSession has expired, and its refresh has neither landed nor failed yet. */
+let awaitingRefresh = false;
+
 /** Test-only reset for module-level cached session state. */
 export const __resetKnownSessionForTests = (): void => {
     knownSession = undefined;
+    awaitingRefresh = false;
 };
 
 const rememberSession = (session: Session | null): void => {
     const previousUserId = knownSession?.user.id ?? null;
     if (knownSession && knownSession.user.id !== session?.user.id) clearAccountMemory();
     knownSession = session;
+    awaitingRefresh = false;
     if (session) {
         if (previousUserId && previousUserId !== session.user.id) {
             clearHotCaches(previousUserId);
@@ -144,6 +130,13 @@ const rememberSession = (session: Session | null): void => {
     }
 };
 
+/**
+ * The auth client also hands out the restore cookie's session as it is stored
+ * (authStorage's compactAuthSession: no user, no access token) when its refresh
+ * got no answer. That is nobody signed in yet.
+ */
+const withUser = (session: Session | null): Session | null => (session?.user ? session : null);
+
 const sameSession = (a: Session | null, b: Session | null): boolean =>
     a === b ||
     (a !== null &&
@@ -152,17 +145,38 @@ const sameSession = (a: Session | null, b: Session | null): boolean =>
         a.user.id === b.user.id &&
         a.expires_at === b.expires_at);
 
+/** Every mounted useSession, for a change the auth client does not announce. */
+const sessionWatchers = new Set<() => void>();
+
+const announceSession = (session: Session | null): void => {
+    rememberSession(session);
+    sessionWatchers.forEach((watcher) => watcher());
+};
+
+// The refresh cannot reach the server, which says nothing about the account:
+// it stays signed in on what this device holds, and the auth client goes on
+// retrying. A refusal, whenever one comes, arrives as SIGNED_OUT.
+onRefreshUnreachable(() => {
+    const account = knownSession === undefined || awaitingRefresh ? readStoredAccount() : null;
+    if (account) {
+        announceSession(account);
+    }
+});
+
 /** Reactive Supabase session. */
 export const useSession = (): SessionState => {
     const [state, setState] = useState<SessionState>(() => {
         if (knownSession !== undefined) {
-            return { session: knownSession, loading: false, lastEvent: null };
+            return { session: knownSession, loading: awaitingRefresh, lastEvent: null };
         }
-        const stored = readStoredSessionSync();
+        // Offline there is no refresh to wait for: an expired token is no
+        // reason to lock the account out of what is on its own device.
+        const stored = (isOffline() ? readStoredAccount() : null) ?? readStoredSessionSync();
         if (stored) {
             rememberSession(stored);
+            awaitingRefresh = sessionExpired(stored);
             perfMark('session-known');
-            return { session: stored, loading: false, lastEvent: null };
+            return { session: stored, loading: awaitingRefresh, lastEvent: null };
         }
         return { session: null, loading: true, lastEvent: null };
     });
@@ -170,6 +184,13 @@ export const useSession = (): SessionState => {
     useEffect(() => {
         const supabase = getSupabase();
         let mounted = true;
+        const settle = (session: Session | null): void => {
+            if (mounted) {
+                setState((prev) =>
+                    !prev.loading && sameSession(prev.session, session) ? prev : { ...prev, session, loading: false },
+                );
+            }
+        };
 
         void supabase.auth
             .getSession()
@@ -177,31 +198,27 @@ export const useSession = (): SessionState => {
                 if (knownSession === undefined) {
                     perfMark('session-known');
                 }
-                const resolved = error ? null : data.session;
+                // Unreachable is not refused: see onRefreshUnreachable above.
+                const unanswered = isAuthRetryableFetchError(error);
+                const resolved = error ? (unanswered ? readStoredAccount() : null) : withUser(data.session);
                 rememberSession(resolved);
-                if (mounted) {
-                    setState((prev) =>
-                        !prev.loading && sameSession(prev.session, resolved)
-                            ? prev
-                            : { ...prev, session: resolved, loading: false },
-                    );
-                }
+                settle(resolved);
             })
             .catch(() => {
                 if (knownSession === undefined) {
                     perfMark('session-known');
                 }
                 rememberSession(null);
-                if (mounted) {
-                    setState((prev) =>
-                        !prev.loading && prev.session === null ? prev : { ...prev, session: null, loading: false },
-                    );
-                }
+                settle(null);
             });
         const {
             data: { subscription },
-        } = supabase.auth.onAuthStateChange((event, session) => {
-            const nextSession = event === 'SIGNED_OUT' ? null : session;
+        } = supabase.auth.onAuthStateChange((event, authSession) => {
+            const session = withUser(authSession);
+            // INITIAL_SESSION is also null when the refresh got no answer. A
+            // refused session has left storage by then; one still there was not.
+            const stored = event === 'INITIAL_SESSION' && !session ? readStoredAccount() : null;
+            const nextSession = event === 'SIGNED_OUT' ? null : (session ?? stored);
             rememberSession(nextSession);
             if (mounted) {
                 setState((prev) =>
@@ -211,9 +228,21 @@ export const useSession = (): SessionState => {
                 );
             }
         });
+        const onAnnounced = () => settle(knownSession ?? null);
+        sessionWatchers.add(onAnnounced);
+        // Another tab signed out while neither could refresh: its auth client
+        // may be mid-retry and broadcast nothing (signOutThisDevice).
+        const onStorage = ({ key, newValue }: StorageEvent) => {
+            if (key && isAuthSessionKey(key) && newValue === null && knownSession && sessionExpired(knownSession)) {
+                announceSession(null);
+            }
+        };
+        window.addEventListener('storage', onStorage);
         return () => {
             mounted = false;
             subscription.unsubscribe();
+            sessionWatchers.delete(onAnnounced);
+            window.removeEventListener('storage', onStorage);
         };
     }, []);
 
@@ -461,6 +490,12 @@ const SIGN_OUT_SYNC_TIMEOUT_MS = 8000;
 /** How long sign-out waits for pending lesson-history snapshots. */
 const SIGN_OUT_SNAPSHOT_TIMEOUT_MS = 3000;
 
+/** How long sign-out waits for an expired session's refresh before it signs out here only. */
+const SIGN_OUT_REFRESH_TIMEOUT_MS = 5000;
+
+/** How long an auth client with nothing stored gets to answer before it counts as busy. */
+const SIGN_OUT_IDLE_TIMEOUT_MS = 500;
+
 /**
  * How long an ended sign-in's sign-out (signOutKeepingChanges,
  * signOutDeletedAccount) waits on this device's storage in all — writing
@@ -495,12 +530,28 @@ const within = async <T>(work: Promise<T>, ms: number, fallback: T): Promise<T> 
 };
 
 /**
+ * The session as the auth client has it, for sign-out: an expired one is
+ * refreshed first, but waited for no longer than `ms`, and not at all offline.
+ */
+const refreshedSession = async (supabase: TypedSupabaseClient, ms: number): Promise<Session | null> => {
+    const lookUp = async () => (await supabase.auth.getSession()).data.session;
+    if (!knownSession || !sessionExpired(knownSession)) {
+        return lookUp();
+    }
+    return isOffline() ? null : within(lookUp(), ms, null);
+};
+
+/**
  * The account signed in in this tab, for clearing what is its own at
  * sign-out: the stored session's, else the last one this tab saw (an
  * expired session whose refresh failed reads as none). Undefined when
  * neither says.
  */
 export const signedInUserId = async (): Promise<string | undefined> => {
+    if (knownSession && sessionExpired(knownSession)) {
+        // Asking would wait on a refresh, up to ~25 s when it cannot land.
+        return knownSession.user.id;
+    }
     try {
         const { data } = await getSupabase().auth.getSession();
         if (data.session) {
@@ -570,8 +621,7 @@ const syncOutboxBeforeSignOut = async (timeoutMs: number): Promise<SignOutSyncRe
     }
     try {
         const supabase = getSupabase();
-        const { data } = await supabase.auth.getSession();
-        userId = data.session?.user.id ?? null;
+        userId = (await refreshedSession(supabase, timeoutMs))?.user.id ?? null;
         if (!userId) {
             return { pending, refused };
         }
@@ -623,12 +673,23 @@ const syncOutboxBeforeSignOut = async (timeoutMs: number): Promise<SignOutSyncRe
  * useSession, realtime's token and getSession() all read signed-out in this
  * tab without a reload. The server-side refresh token is left to expire, as it
  * would after an ended sign-in. Never throws.
+ *
+ * With an expired token that a refresh has not replaced, the first sign-out is
+ * skipped: the auth client would hold it for up to ~25 s of refresh retries,
+ * long enough to close the app on a session still stored. The second is too
+ * while the client is still retrying: queued behind that, it could end
+ * the next account's sign-in instead.
  */
 const signOutThisDevice = async (supabase: TypedSupabaseClient): Promise<void> => {
     let failure: unknown;
     try {
-        const { error } = await supabase.auth.signOut({ scope: 'local' });
-        failure = error;
+        const expired = knownSession && sessionExpired(knownSession);
+        if (expired && !(await refreshedSession(supabase, SIGN_OUT_REFRESH_TIMEOUT_MS))) {
+            failure = new Error('The expired session could not be refreshed');
+        } else {
+            const { error } = await supabase.auth.signOut({ scope: 'local' });
+            failure = error;
+        }
     } catch (err) {
         failure = err ?? new Error('Sign-out threw');
     }
@@ -639,7 +700,15 @@ const signOutThisDevice = async (supabase: TypedSupabaseClient): Promise<void> =
     const { forgetStoredSessions } = await import('@/features/auth/authStorage');
     forgetStoredSessions();
     try {
-        await supabase.auth.signOut({ scope: 'local' });
+        // With nothing stored this answers at once, unless a retry holds it.
+        const idle = await within(
+            supabase.auth.getSession().then(() => true),
+            SIGN_OUT_IDLE_TIMEOUT_MS,
+            false,
+        );
+        if (idle) {
+            await supabase.auth.signOut({ scope: 'local' });
+        }
     } catch {
         // Storage is already empty, so the next load starts signed out.
     }
@@ -686,7 +755,7 @@ export const signOut = async (): Promise<void> => {
     // §device-storage) is now what the code does.
     await signOutThisDevice(getSupabase());
     noteLibraryMutation();
-    rememberSession(null);
+    announceSession(null);
     await clearAccountCachesFromDevice({ userId });
 };
 
@@ -786,7 +855,7 @@ const signOutEndedSignIn = async (
     const { count, keepCloudAnnotations } = await settle(userId, bounded);
     await signOutThisDevice(supabase);
     noteLibraryMutation();
-    rememberSession(null);
+    announceSession(null);
     await bounded(clearAccountCachesFromDevice({ keepCloudAnnotations, userId: userId ?? undefined }), undefined);
     return count;
 };

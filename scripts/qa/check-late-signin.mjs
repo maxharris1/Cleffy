@@ -190,7 +190,7 @@ const config = {
         __SENTRY_DSN__: '""',
         __APP_RELEASE__: '""',
         'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(api),
-        'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify('synthetic'),
+        'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify('synthetic-anon-key'),
     },
     build: { outDir, copyPublicDir: false, minify: false, reportCompressedSize: false },
     preview: { host: '127.0.0.1', port: 0 },

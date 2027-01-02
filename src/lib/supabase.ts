@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 import { createAuthStorage } from '@/features/auth/authStorage';
-import { fetchNotingRetryAfter } from '@/lib/retryAfter';
+import { createSessionFetch, refreshOnReconnect } from '@/features/auth/sessionRefresh';
 import { supabaseEnvPrefixFor } from '@/lib/supabasePreconnectOrigins';
 import type { Database } from '@/types/database';
 
@@ -105,13 +105,15 @@ export const getSupabase = (): TypedSupabaseClient => {
             storage: createAuthStorage(),
         },
         // Keeps the Retry-After of a throttled response for the sync engine's
-        // backoff; supabase-js does not surface response headers itself.
-        global: { fetch: fetchNotingRetryAfter },
+        // backoff; supabase-js does not surface response headers itself. Also
+        // holds requests back while a stored sign-in waits for its refresh.
+        global: { fetch: createSessionFetch(anonKey) },
         realtime: {
             // Live ink streams at up to ~20 events/s per writer; the realtime-js
             // default client-side throttle (10/s) would silently degrade it.
             params: { eventsPerSecond: 40 },
         },
     });
+    refreshOnReconnect(client);
     return client;
 };
