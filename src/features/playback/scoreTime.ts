@@ -200,18 +200,22 @@ export interface BeatTick {
     accent: boolean;
 }
 
+const isShortPickup = (measure: ScoreMeasure, fullBar: number): boolean => measure.n === 0 && measure.dTicks < fullBar;
+
 /**
- * Metronome beats within a measure, anchored to its barline. Pickups and
- * short/irregular bars get beats but no downbeat accent (a pickup is not
- * beat one).
+ * Metronome beats within a measure. A short pickup counts back from the
+ * barline it leads into; every other bar counts from its own start. Pickups
+ * and short/irregular bars get no downbeat accent (a pickup is not beat one).
  */
 export const beatsForMeasure = (measure: ScoreMeasure, timeSignatures: readonly ScoreTimeSig[]): BeatTick[] => {
     const sig = timeSigAt(timeSignatures, measure.tick);
     const beat = clickBeatTicks(sig);
-    const isFullBar = measure.dTicks >= barTicks(sig);
+    const fullBar = barTicks(sig);
+    const isFullBar = measure.dTicks >= fullBar;
+    const firstBeat = measure.tick + (isShortPickup(measure, fullBar) ? measure.dTicks % beat : 0);
     const beats: BeatTick[] = [];
     for (let k = 0; k < MAX_BEATS_PER_MEASURE; k++) {
-        const tick = measure.tick + k * beat;
+        const tick = firstBeat + k * beat;
         if (tick >= measure.tick + measure.dTicks) {
             break;
         }
@@ -231,7 +235,8 @@ export interface CountInClick {
  * of the entry bar that precede the entry point. Starting on a downbeat
  * gives the classic single bar; starting on a pickup (which occupies the END
  * of its notated bar) counts "ONE two three four, ONE two three…" so the
- * player comes in on the right beat.
+ * player comes in on the right beat. Off-beat entries snap down to the beat,
+ * except in a short pickup, where the clicks stay on the coming barline's pulse.
  */
 export const countInClicks = (score: ScoreData, startTick: number): CountInClick[] => {
     const sig = timeSigAt(score.timeSignatures, startTick);
@@ -242,16 +247,16 @@ export const countInClicks = (score: ScoreData, startTick: number): CountInClick
     const measure = score.measures[measureIndexAtTick(score.measures, startTick)];
     if (measure) {
         const shortfall = Math.max(0, fullBar - measure.dTicks);
-        posInBar = Math.max(0, Math.min(fullBar - 1, shortfall + (startTick - measure.tick)));
+        const entry = Math.max(0, shortfall + (startTick - measure.tick));
+        posInBar = isShortPickup(measure, fullBar)
+            ? Math.min(fullBar, entry)
+            : Math.floor(Math.min(fullBar - 1, entry) / beat) * beat;
     }
-    // Snap odd entry points down onto the beat grid.
-    posInBar = Math.floor(posInBar / beat) * beat;
 
-    const entryBarStart = posInBar;
-    const preBarStart = posInBar + fullBar;
+    const beatsPerBar = Math.round(fullBar / beat);
     const clicks: CountInClick[] = [];
-    for (let offset = preBarStart; offset > 0; offset -= beat) {
-        clicks.push({ offsetTicks: offset, accent: offset === preBarStart || offset === entryBarStart });
+    for (let k = beatsPerBar; posInBar + k * beat > 0; k--) {
+        clicks.push({ offsetTicks: posInBar + k * beat, accent: k === beatsPerBar || k === 0 });
     }
     return clicks;
 };

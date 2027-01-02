@@ -1,4 +1,5 @@
 import { act, render, renderHook, waitFor } from '@testing-library/react';
+import { startTransition, useEffect, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { tinyScore } from '@/features/playback/fixtures/tinyScore';
@@ -637,6 +638,59 @@ describe('reply ownership', () => {
         expect(result.current.state).toEqual({ kind: 'pending' });
     });
 
+    it('keeps newer progress when a generate() refusal arrives late', async () => {
+        const { result } = renderAnalysis();
+        await settle();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        act(() => result.current.applyBroadcast(broadcast({ status: 'processing', progress: 0.5 })));
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(processing(0.5));
+    });
+
+    it('keeps a newer ready event when a generate() refusal arrives before its score', async () => {
+        const { result } = renderAnalysis();
+        await settle();
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        rows = { [DOC]: readyRow() };
+        const releaseFull = hold<Row>('full');
+        act(() => result.current.applyBroadcast(broadcast({ status: 'ready' })));
+        await settle();
+        expect(reads).toContainEqual({ kind: 'full', id: DOC });
+
+        await releaseInvoke(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'pending' });
+        await releaseFull(readyRow());
+        expect(result.current.state.kind).toBe('ready');
+    });
+
+    it('keeps newer progress from a status read when a generate() refusal arrives late', async () => {
+        const { result } = renderAnalysis();
+        await settle();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        rows = { [DOC]: processingRow(4) };
+        act(() => result.current.refresh());
+        await settle();
+        expect(result.current.state).toEqual(processing(4));
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual(processing(4));
+    });
+
+    it('still shows a refusal when a status read from before the click returned in between', async () => {
+        const releaseStatus = hold<Row>('status');
+        const { result } = renderAnalysis();
+        const releaseInvoke = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await releaseStatus({ status: 'failed', error: 'internal', progress: null, updated_at: now() });
+
+        await releaseInvoke(refused('too_large'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'too_large' });
+    });
+
     it.each<[string, ScoreAnalysisState]>([
         ['already_running', { kind: 'pending' }],
         ['backlog_full', { kind: 'failed', code: 'backlog_full' }],
@@ -646,6 +700,16 @@ describe('reply ownership', () => {
         fake.invoke = refused(code);
         await act(() => result.current.generate());
         expect(result.current.state).toEqual(expected);
+    });
+
+    it('waits for a slow full read before reading the settled state', async () => {
+        rows = { [DOC]: readyRow() };
+        slowFullMs = 60;
+        const releaseFull = hold<Row>('full');
+        const { result } = renderAnalysis();
+        await settle();
+        await releaseFull(readyRow());
+        expect(result.current.state.kind).toBe('ready');
     });
 
     it.each(['backlog_full', 'service_unreachable'])(
@@ -866,6 +930,52 @@ describe('what counts as newer than a Generate request', () => {
         expect(result.current.state).toEqual({ kind: 'pending' });
         return { result, release };
     };
+
+    it('shows backlog_full after a poll re-read the same ready row', async () => {
+        const { result, release } = await generateFrom(readyRow());
+        await poll();
+        expect(result.current.state.kind).toBe('ready');
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('keeps the ready score when the poll read a later row', async () => {
+        const row = readyRow();
+        const { result, release } = await generateFrom(row);
+        fake.row = { ...row, updated_at: laterThan(row) };
+        await poll();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state.kind).toBe('ready');
+    });
+
+    it('shows backlog_full after a late copy of the broadcast already on screen', async () => {
+        const row = readyRow();
+        const { result, release } = await generateFrom(row);
+        act(() => result.current.applyBroadcast(broadcast({ status: 'ready', updated_at: String(row?.updated_at) })));
+        await settle();
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(backlogFull);
+    });
+
+    it('shows a refusal after a poll re-read a failure first heard by broadcast', async () => {
+        fake.row = processingRow(4);
+        const { result } = renderAnalysis();
+        await settle();
+        const failedAt = laterThan(fake.row);
+        act(() =>
+            result.current.applyBroadcast(broadcast({ status: 'failed', error: 'internal', updated_at: failedAt })),
+        );
+        fake.row = { status: 'failed', error: 'internal', progress: null, updated_at: failedAt };
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        await poll();
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+    });
 
     it('shows backlog_full when the click came before the first read, which a poll then repeated', async () => {
         fake.row = readyRow();
@@ -1287,4 +1397,94 @@ describe('what counts as newer than a Generate request', () => {
             expect(result.current.state).toEqual({ kind: 'processing', progress: 4 });
         },
     );
+
+    it('shows a refusal when a poll after a Retry repeats the stale job already on screen', async () => {
+        const row = processingRow(4);
+        const { result, release } = await generateFrom({ ...row, updated_at: laterThan(row, -30 * 60_000) });
+        await poll();
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+    });
+
+    it('shows a refusal when the first row a poll found is a stale job', async () => {
+        hold<Row>('status');
+        const { result } = renderAnalysis();
+        const release = hold<FakeState['invoke']>('invoke');
+        act(() => void result.current.generate());
+        const row = processingRow(4);
+        fake.row = { ...row, updated_at: laterThan(row, -30 * 60_000) };
+        await poll();
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'stale' });
+
+        await release(refused('service_unreachable'));
+        expect(result.current.state).toEqual({ kind: 'failed', code: 'service_unreachable' });
+    });
+
+    it.each<[string, string, string, ScoreAnalysisState]>([
+        ['keeps a failure', '.123101', '.123999', { kind: 'failed', code: 'internal' }],
+        ['keeps a failure', '', '.000001', { kind: 'failed', code: 'internal' }],
+        ['shows a refusal over a failure', '.123999', '.123101', backlogFull],
+        ['shows a refusal over a failure', '.1231', '.123100', backlogFull],
+    ])('%s when the row goes from "%s" to "%s" within one second', async (_name, before, after, expected) => {
+        const second = now().slice(0, 19);
+        const failedRow = { status: 'failed', error: 'stale', progress: null, updated_at: `${second}${before}+00:00` };
+        const { result, release } = await generateFrom(failedRow);
+        const updated_at = `${second}${after}+00:00`;
+        act(() => result.current.applyBroadcast(broadcast({ status: 'failed', error: 'internal', updated_at })));
+
+        await release(refused('backlog_full'));
+        expect(result.current.state).toEqual(expected);
+    });
+});
+
+describe('a reply landing between the commit and its passive effects', () => {
+    const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    afterEach(() => {
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+    });
+
+    it.each<[string, { docId: string; enabled: boolean }, ScoreAnalysisState]>([
+        ['disabling', { docId: DOC, enabled: false }, { kind: 'unavailable' }],
+        ['switching document', { docId: OTHER, enabled: true }, { kind: 'none' }],
+    ])('is dropped after %s', async (_name, target, expected) => {
+        let releaseOld: (row: Row) => void = () => undefined;
+        holds.push({ kind: 'status', reply: new Promise<Row>((done) => (releaseOld = done)) });
+        let shown: ScoreAnalysisState | null = null;
+        let passiveEffectsRan = false;
+        let change: (next: typeof target) => void = () => undefined;
+
+        const Probe = () => {
+            const [props, setProps] = useState({ docId: DOC, enabled: true });
+            const { state } = useScoreAnalysis(props.docId, props.enabled);
+            useLayoutEffect(() => {
+                shown = state;
+                change = setProps;
+            }, [state]);
+            useLayoutEffect(() => {
+                if (props !== target) {
+                    return;
+                }
+                releaseOld({ status: 'failed', error: 'old reply', progress: null, updated_at: now() });
+                // Outlast React's 5 ms slice, so it yields before running passive effects.
+                const until = performance.now() + 20;
+                while (performance.now() < until);
+            }, [props]);
+            useEffect(() => {
+                passiveEffectsRan = props === target;
+            }, [props]);
+            return null;
+        };
+        render(<Probe />);
+        const neverSettles = new Promise<Row>(() => undefined);
+        holds.push({ kind: 'status', reply: neverSettles });
+
+        // act() would flush passive effects together with the commit.
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+        startTransition(() => change(target));
+        await waitFor(() => expect(passiveEffectsRan).toBe(true));
+        await nextTask();
+        expect(shown).toEqual(expected);
+    });
 });

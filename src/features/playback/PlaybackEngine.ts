@@ -33,6 +33,7 @@ const START_DELAY_S = 0.08;
 const CLICK_STOP_S = 0.09;
 const MIN_NOTE_S = 0.05;
 const END_ROUNDING_S = 1e-9;
+const TICK_ROUNDING = 1e-7;
 const RELEASE_TAU_S = 0.06;
 const RELEASE_STOP_S = 0.35;
 const RENDER_BLOCK_FRAMES = 128;
@@ -341,7 +342,10 @@ export class PlaybackEngine {
         if (!this.ctx || (this.status !== 'playing' && this.status !== 'counting')) {
             return;
         }
-        this.pausedTick = this.getPositionTicks();
+        const position = this.getPositionTicks();
+        const wholeTick = Math.round(position);
+        // Clock rounding can land a hair past a beat, and resuming there would drop its click.
+        this.pausedTick = Math.abs(position - wholeTick) < TICK_ROUNDING ? wholeTick : position;
         this.pausedHoldFraction = this.holdFraction(this.pausedTick, this.ctx.currentTime);
         this.stopScheduler();
         this.cancelActiveNotes();
