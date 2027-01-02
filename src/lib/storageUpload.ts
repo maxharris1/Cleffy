@@ -105,6 +105,8 @@ export const uploadPdfToStorage = async (
             endpoint: `${projectUrl}/storage/v1/upload/resumable`,
             retryDelays: [0, 1000, 3000, 5000, 10000],
             chunkSize: 6 * 1024 * 1024, // Supabase requires exactly 6MB chunks
+            // A finished upload must not pass for this one: the object may have been replaced since.
+            removeFingerprintOnSuccess: true,
             headers: { authorization: `Bearer ${accessToken}`, 'x-upsert': 'true' },
             metadata: {
                 bucketName: 'scores',
@@ -122,13 +124,19 @@ export const uploadPdfToStorage = async (
                 }
             },
         });
-        // Resume a previous attempt of the same file when possible.
-        void upload.findPreviousUploads().then((previous) => {
-            const first = previous[0];
-            if (first) {
-                upload.resumeFromPreviousUpload(first);
-            }
-            upload.start();
-        });
+        // Resume an interrupted attempt at this same object. The client knows
+        // earlier uploads by the file alone, and resuming one finishes it at
+        // the path it began with: a retry under a new score id would send the
+        // bytes to the score that was rolled back.
+        void upload
+            .findPreviousUploads()
+            .catch(() => [])
+            .then((previous) => {
+                const samePath = previous.find((attempt) => attempt.metadata['objectName'] === objectPath);
+                if (samePath) {
+                    upload.resumeFromPreviousUpload(samePath);
+                }
+                upload.start();
+            });
     });
 };
