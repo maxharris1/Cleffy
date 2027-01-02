@@ -87,11 +87,11 @@ run_step() {
 
 wait_for() {
     local url="$1" method="$2" out code body
-    for _ in $(seq 1 90); do
+    for _ in $(seq 1 450); do
         out="$(curl -s -m 5 -X "$method" -w '\n%{http_code}' "$url" || true)"
         code="${out##*$'\n'}"
         [ "$code" != 000 ] && break
-        sleep 1
+        sleep 0.2
     done
     if [ "$code" = 000 ]; then echo "$url did not answer"; return 1; fi
     if [[ "$code" == 2[0-9][0-9] ]]; then echo "$url answered $code"; return 0; fi
@@ -402,6 +402,7 @@ stop_stripe_listen() {
 }
 
 start_functions() {
+    local pid
     stop_pidfile "$LANE_DIR/functions.pid"
     rm -f "$LANE_DIR/functions.url"
     (drop_lane_unsafe_settings
@@ -413,7 +414,13 @@ start_functions() {
         "$LANE_DIR/supabase/functions" "$(start_json API_URL)" "$LANE_DIR/functions.url" \
         >"$LANE_DIR/logs/functions-server.log" 2>&1 </dev/null &
         echo $! >"$LANE_DIR/functions.pid")
-    for _ in $(seq 1 30); do [ -s "$LANE_DIR/functions.url" ] && cat "$LANE_DIR/functions.url" && return 0; sleep 1; done
+    pid="$(cat "$LANE_DIR/functions.pid")"
+    for _ in $(seq 1 150); do
+        [ -s "$LANE_DIR/functions.url" ] && cat "$LANE_DIR/functions.url" && return 0
+        # A server that has exited will never write its URL.
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+    done
     cat "$LANE_DIR/logs/functions-server.log"
     return 1
 }
